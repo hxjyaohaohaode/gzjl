@@ -1240,7 +1240,7 @@ function ProjectTeamPanel({
               onChange={(event) => setPublicActivityVisible(event.target.checked)}
               type="checkbox"
             />
-            <span>允许同项目成员看到公开工作动态</span>
+            <span>允许同项目成员在项目详情中查看公开记录</span>
           </label>
           <Button
             disabled={

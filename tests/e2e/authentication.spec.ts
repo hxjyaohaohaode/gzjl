@@ -5838,6 +5838,7 @@ test("employees can open organization content without timing or attachment metad
   await expect(page.getByText("产品经理 · 产品设计")).toBeVisible();
   await expect(page.getByText("完成移动端流程核对")).toBeVisible();
   await expect(page.getByText("全组织", { exact: true })).toBeVisible();
+  await expect(page.getByText("查看全体成员已提交的工作内容与结果，不展示提交时间、工作时段或时长。", { exact: true })).toBeVisible();
   await expect(page.locator(".team-activity-layout time")).toHaveCount(0);
   await expect(page.locator(".fx-swim-block")).toHaveCount(0);
   await expect(page.getByLabel("团队动态开始日期")).toHaveCount(0);
