@@ -193,37 +193,32 @@ test("notification filters use organization-day boundaries and long messages nev
   expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
 
-test("team filters update the collection without replacing its frame and swimlane readouts show actual work", async ({ page }, testInfo) => {
+test("team content filters preserve the frame and never display timing even for owners", async ({ page }, testInfo) => {
   await workspace(page);
   const teamRecords = records.map((item,index) => ({ ...item, membershipId: memberId, displayName: "可见协作者", activityAt: item.endAt, hasFullTiming: true, projectName: index % 2 ? "接口项目" : "视觉项目" }));
   const members = [{ membershipId: memberId, displayName: "可见协作者", avatarUrl: null, positionTitle: "开发", professionalIdentities: [], projectNames: ["接口项目", "视觉项目"], lastActivity: teamRecords[0] }];
   let params: URLSearchParams | undefined;
   await page.route("**/api/team-activity**", (route) => { params = new URL(route.request().url()).searchParams; return route.fulfill({ json: { scope: "organization", members, items: teamRecords.filter((item) => (!params?.get("project") || item.projectName === params.get("project")) && (!params?.get("q") || item.content.includes(params.get("q")!))) } }); });
   await page.goto("/team"); await expect(page.locator(".team-activity-item")).toHaveCount(8);
-  for (const label of ["团队动态开始日期", "团队动态结束日期"]) {
-    const fieldHeight = await page.getByLabel(label).evaluate((element) => element.getBoundingClientRect().height);
-    expect(fieldHeight).toBeGreaterThanOrEqual(38);
-    expect(fieldHeight).toBeLessThanOrEqual(56);
-    if (page.viewportSize()!.width < 768) {
-      const gap = await page.getByLabel(label).evaluate((element) => element.parentElement!.getBoundingClientRect().width - element.getBoundingClientRect().width);
-      expect(Math.abs(gap)).toBeLessThanOrEqual(1);
-    }
-  }
+  await expect(page.getByLabel("团队动态开始日期")).toHaveCount(0);
+  await expect(page.getByLabel("团队动态结束日期")).toHaveCount(0);
+  await expect(page.locator(".team-activity-layout time")).toHaveCount(0);
+  await expect(page.locator(".fx-swim-block")).toHaveCount(0);
   await page.screenshot({ path: testInfo.outputPath("team-filter-layout.png") });
   const feedDimensions = await page.locator(".team-activity-feed").evaluate((element) => ({ feed: element.getBoundingClientRect().width, container: element.parentElement!.getBoundingClientRect().width, list: element.querySelector(".fx-team-feed-list")!.getBoundingClientRect().width }));
   expect(Math.abs(feedDimensions.feed - feedDimensions.container)).toBeLessThanOrEqual(1);
   expect(Math.abs(feedDimensions.feed - feedDimensions.list)).toBeLessThanOrEqual(1);
   const frame = await page.locator(".fx-page-content").elementHandle();
   await page.getByLabel("筛选动态项目").selectOption("接口项目");
-  await page.getByLabel("团队动态开始日期").fill("2026-10-12");
-  await expect.poll(() => params?.get("from")).toBe("2026-10-11T16:00:00.000Z");
+  await expect.poll(() => params?.get("project")).toBe("接口项目");
   await expect(page.locator(".team-activity-item")).toHaveCount(6);
   expect(await frame!.evaluate((element) => element.isConnected)).toBe(true);
-  const block = page.locator(".fx-swim-block").first(); await block.focus();
-  await expect(page.getByRole("tooltip")).toContainText("已完成第");
-  const ticks = await page.locator(".fx-swim-ruler > div > span").allTextContents();
-  expect(ticks.every((tick) => /^\d{2}:00$/.test(tick))).toBe(true);
-  await block.click(); await expect(page.getByRole("dialog", { name: "可见协作者 · 工作动态" })).toContainText("已完成第");
+  await page.locator(".team-activity-summary").first().click();
+  const detail = page.getByRole("region", { name: "完整工作内容" });
+  await expect(detail).toContainText("已完成第");
+  await expect(detail).not.toContainText(/完整时段|净工时|\d{2}:00/);
+  expect(params?.has("from")).toBe(false);
+  expect(params?.has("to")).toBe(false);
 });
 
 test("member inspector uses compact retained sections rather than one long form", async ({ page }) => {

@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, gte, ilike, inArray, isNull, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, ilike, inArray, isNull, lt, or, type SQL } from "drizzle-orm";
 import type { Database } from "@workbench/db";
 import {
   organizations,
@@ -624,221 +624,73 @@ export class AnalyticsService {
     };
   }
 
-  async teamActivity(actor: AnalyticsActor, limit: number, filters: { from?: string | undefined; to?: string | undefined; memberId?: string | undefined; project?: string | undefined; q?: string | undefined } = {}) {
+  async teamActivity(
+    actor: AnalyticsActor,
+    limit = 30,
+    filters: { memberId?: string | undefined; project?: string | undefined; q?: string | undefined } = {},
+  ) {
     const pattern = filters.q ? `%${filters.q.replace(/[\\%_]/g, "\\$&")}%` : null;
-    const activityConditions = [filters.from ? gte(workSessions.endAt, new Date(filters.from)) : undefined, filters.to ? lt(workSessions.endAt, new Date(filters.to)) : undefined,
-      filters.memberId ? eq(workSessions.membershipId, filters.memberId) : undefined,
-      filters.project === "__unlinked" ? isNull(projects.name) : filters.project ? eq(projects.name, filters.project) : undefined,
-      pattern ? or(ilike(workSessions.content, pattern), ilike(workSessions.result, pattern), ilike(users.displayName, pattern), ilike(projects.name, pattern)) : undefined];
-    const canViewOrganizationWork = actor.grants.some(
-      (grant) =>
-        grant.permission === "work.view_full_scope" &&
-        grant.scopeKind === "organization",
-    );
-    const publicGrants = actor.grants.filter(
-      (grant) => grant.permission === "work.view_project_public",
-    );
+    const memberProjectRows = await this.db
+      .select({
+        membershipId: orgMemberships.id,
+        displayName: users.displayName,
+        avatarUrl: users.avatarUrl,
+        positionTitle: orgMemberships.positionTitle,
+        projectName: projects.name,
+      })
+      .from(orgMemberships)
+      .innerJoin(users, eq(users.id, orgMemberships.userId))
+      .leftJoin(projectMembers, and(
+        eq(projectMembers.membershipId, orgMemberships.id),
+        isNull(projectMembers.leftAt),
+      ))
+      .leftJoin(projects, and(
+        eq(projects.id, projectMembers.projectId),
+        eq(projects.organizationId, actor.organizationId),
+        isNull(projects.deletedAt),
+      ))
+      .where(and(
+        eq(orgMemberships.organizationId, actor.organizationId),
+        eq(orgMemberships.status, "active"),
+        isNull(orgMemberships.leftAt),
+      ));
 
-    const actorProjectRows = canViewOrganizationWork
-      ? []
-      : await this.db
-          .select({ projectId: projectMembers.projectId })
-          .from(projectMembers)
-          .innerJoin(projects, eq(projects.id, projectMembers.projectId))
-          .where(
-            and(
-              eq(projects.organizationId, actor.organizationId),
-              eq(projectMembers.membershipId, actor.membershipId),
-              isNull(projectMembers.leftAt),
-              isNull(projects.deletedAt),
-            ),
-          );
-    const organizationPublicGrant = publicGrants.some(
-      (grant) => grant.scopeKind === "organization",
-    );
-    const grantedProjectIds = new Set(
-      publicGrants.flatMap((grant) =>
-        grant.scopeKind === "project" && grant.scopeId ? [grant.scopeId] : [],
-      ),
-    );
-    const visibleProjectIds = actorProjectRows
-      .map((row) => row.projectId)
-      .filter(
-        (projectId) => organizationPublicGrant || grantedProjectIds.has(projectId),
-      );
-
-    const memberProjectRows = canViewOrganizationWork
-      ? await this.db
-          .select({
-            membershipId: orgMemberships.id,
-            displayName: users.displayName,
-            avatarUrl: users.avatarUrl,
-            positionTitle: orgMemberships.positionTitle,
-            projectId: projects.id,
-            projectName: projects.name,
-          })
-          .from(orgMemberships)
-          .innerJoin(users, eq(users.id, orgMemberships.userId))
-          .leftJoin(
-            projectMembers,
-            and(
-              eq(projectMembers.membershipId, orgMemberships.id),
-              isNull(projectMembers.leftAt),
-            ),
-          )
-          .leftJoin(projects, eq(projects.id, projectMembers.projectId))
-          .where(
-            and(
-              eq(orgMemberships.organizationId, actor.organizationId),
-              eq(orgMemberships.status, "active"),
-              isNull(orgMemberships.leftAt),
-            ),
-          )
-      : visibleProjectIds.length
-        ? await this.db
-            .select({
-              membershipId: orgMemberships.id,
-              displayName: users.displayName,
-              avatarUrl: users.avatarUrl,
-              positionTitle: orgMemberships.positionTitle,
-              projectId: projects.id,
-              projectName: projects.name,
-            })
-            .from(projectMembers)
-            .innerJoin(projects, eq(projects.id, projectMembers.projectId))
-            .innerJoin(
-              orgMemberships,
-              eq(orgMemberships.id, projectMembers.membershipId),
-            )
-            .innerJoin(users, eq(users.id, orgMemberships.userId))
-            .where(
-              and(
-                inArray(projectMembers.projectId, visibleProjectIds),
-                isNull(projectMembers.leftAt),
-                eq(projects.organizationId, actor.organizationId),
-                isNull(projects.deletedAt),
-                eq(orgMemberships.status, "active"),
-                isNull(orgMemberships.leftAt),
-              ),
-            )
-        : [];
-
-    const fullActivityRows = canViewOrganizationWork
-      ? await this.db
-          .select({
-            id: workSessions.id,
-            membershipId: workSessions.membershipId,
-            displayName: users.displayName,
-            content: workSessions.content,
-            result: workSessions.result,
-            startAt: workSessions.startAt,
-            endAt: workSessions.endAt,
-            netSeconds: workSessions.netSeconds,
-            visibility: workSessions.visibility,
-            projectName: projects.name,
-          })
-          .from(workSessions)
-          .innerJoin(
-            orgMemberships,
-            eq(orgMemberships.id, workSessions.membershipId),
-          )
-          .innerJoin(users, eq(users.id, orgMemberships.userId))
-          .leftJoin(
-            projectNodes,
-            eq(projectNodes.id, workSessions.primaryProjectNodeId),
-          )
-          .leftJoin(projects, eq(projects.id, projectNodes.projectId))
-          .where(
-            and(
-              eq(workSessions.organizationId, actor.organizationId),
-              eq(workSessions.recordKind, "fact"),
-              isNull(workSessions.deletedAt),
-              ...activityConditions,
-            ),
-          )
-          .orderBy(desc(workSessions.endAt), desc(workSessions.id))
-          .limit(limit)
-      : [];
-    const publicActivityRows =
-      !canViewOrganizationWork && visibleProjectIds.length
-        ? await this.db
-            .select({
-              id: workSessions.id,
-              membershipId: workSessions.membershipId,
-              displayName: users.displayName,
-              content: workSessions.content,
-              result: workSessions.result,
-              startAt: workSessions.startAt,
-              endAt: workSessions.endAt,
-              netSeconds: workSessions.netSeconds,
-              visibility: workSessions.visibility,
-              projectName: projects.name,
-              isPrimary: workSessionProjectLinks.isPrimary,
-            })
-            .from(workSessionProjectLinks)
-            .innerJoin(
-              workSessions,
-              eq(workSessions.id, workSessionProjectLinks.workSessionId),
-            )
-            .innerJoin(projects, eq(projects.id, workSessionProjectLinks.projectId))
-            .innerJoin(
-              projectMembers,
-              and(
-                eq(projectMembers.projectId, workSessionProjectLinks.projectId),
-                eq(projectMembers.membershipId, workSessions.membershipId),
-              ),
-            )
-            .innerJoin(
-              orgMemberships,
-              eq(orgMemberships.id, workSessions.membershipId),
-            )
-            .innerJoin(users, eq(users.id, orgMemberships.userId))
-            .where(
-              and(
-                inArray(workSessionProjectLinks.projectId, visibleProjectIds),
-                eq(workSessions.organizationId, actor.organizationId),
-                eq(workSessions.visibility, "project_visible"),
-                eq(workSessions.recordKind, "fact"),
-                isNull(workSessions.deletedAt),
-                isNull(projectMembers.leftAt),
-                eq(projectMembers.publicActivityVisible, true),
-                isNull(projects.deletedAt),
-                eq(orgMemberships.status, "active"),
-                isNull(orgMemberships.leftAt),
-                ...activityConditions,
-              ),
-            )
-            .orderBy(desc(workSessions.endAt), desc(workSessions.id))
-            .limit(Math.min(1_000, limit * 10))
-        : [];
-
-    const publicRowsById = new Map<string, (typeof publicActivityRows)[number]>();
-    for (const row of publicActivityRows) {
-      const existing = publicRowsById.get(row.id);
-      if (!existing || (!existing.isPrimary && row.isPrimary)) {
-        publicRowsById.set(row.id, row);
-      }
-    }
-    const activities = canViewOrganizationWork
-      ? fullActivityRows.map((row) => ({
-          ...row,
-          activityAt: row.endAt,
-          hasFullTiming: true as const,
-        }))
-      : [...publicRowsById.values()].slice(0, limit).map((row) => ({
-          id: row.id,
-          membershipId: row.membershipId,
-          displayName: row.displayName,
-          content: row.content,
-          result: row.result,
-          projectName: row.projectName,
-          activityAt: row.endAt,
-          hasFullTiming: false as const,
-          startAt: null,
-          endAt: null,
-          netSeconds: null,
-          visibility: null,
-        }));
+    // Submitted work content is shared across the organization. Select only
+    // content fields: even owners and the author receive no timing metadata.
+    // Drafts, plans and deleted records remain outside the team feed.
+    const activities = await this.db
+      .select({
+        id: workSessions.id,
+        membershipId: workSessions.membershipId,
+        displayName: users.displayName,
+        content: workSessions.content,
+        result: workSessions.result,
+        projectName: projects.name,
+      })
+      .from(workSessions)
+      .innerJoin(orgMemberships, and(
+        eq(orgMemberships.id, workSessions.membershipId),
+        eq(orgMemberships.organizationId, actor.organizationId),
+      ))
+      .innerJoin(users, eq(users.id, orgMemberships.userId))
+      .leftJoin(projectNodes, eq(projectNodes.id, workSessions.primaryProjectNodeId))
+      .leftJoin(projects, and(
+        eq(projects.id, projectNodes.projectId),
+        eq(projects.organizationId, actor.organizationId),
+        isNull(projects.deletedAt),
+      ))
+      .where(and(
+        eq(workSessions.organizationId, actor.organizationId),
+        eq(workSessions.recordKind, "fact"),
+        eq(workSessions.submissionStatus, "submitted"),
+        isNull(workSessions.deletedAt),
+        filters.memberId ? eq(workSessions.membershipId, filters.memberId) : undefined,
+        filters.project === "__unlinked" ? isNull(projects.name)
+          : filters.project ? eq(projects.name, filters.project) : undefined,
+        pattern ? or(ilike(workSessions.content, pattern), ilike(workSessions.result, pattern), ilike(users.displayName, pattern), ilike(projects.name, pattern)) : undefined,
+      ))
+      .orderBy(desc(workSessions.endAt), desc(workSessions.id))
+      .limit(limit);
 
     const membersById = new Map<
       string,
@@ -896,7 +748,7 @@ export class AnalyticsService {
     }
 
     return {
-      scope: canViewOrganizationWork ? ("organization" as const) : ("shared_projects" as const),
+      scope: "organization" as const,
       items: activities,
       members: [...membersById.values()]
         .map((member) => ({

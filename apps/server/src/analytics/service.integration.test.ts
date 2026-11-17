@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Database } from "@workbench/db";
 import {
@@ -186,6 +187,7 @@ async function seedVisibilityScenario(db: Database) {
         result: `${input.content}结果`,
         primaryProjectNodeId: node!.id,
         visibility: input.visibility,
+        submissionStatus: "submitted" as const,
       })),
     )
     .returning();
@@ -238,6 +240,14 @@ async function seedVisibilityScenario(db: Database) {
   };
 }
 
+function expectContentOnly(result: Awaited<ReturnType<AnalyticsService["teamActivity"]>>) {
+  const expectedKeys = ["id", "membershipId", "displayName", "content", "result", "projectName"].sort();
+  for (const item of [...result.items, ...result.members.flatMap((member) => member.lastActivity ? [member.lastActivity] : [])]) {
+    expect(Object.keys(item).sort()).toEqual(expectedKeys);
+  }
+  expect(JSON.stringify(result)).not.toMatch(/activityAt|startAt|endAt|createdAt|updatedAt|submittedAt|netSeconds|grossSeconds|hasFullTiming/);
+}
+
 describe("analytics and project work visibility", () => {
   it("keeps employee analytics strictly on the employee's own fact rows", async () => {
     const db = await createTestDatabase();
@@ -262,71 +272,90 @@ describe("analytics and project work visibility", () => {
     expect(JSON.stringify(summary)).not.toContain("协作者私密记录");
   });
 
-  it("shows shared-project public activity and last work time without leaking intervals or duration", async () => {
+  it("shares submitted content with every member, independent of project membership and grants", async () => {
     const db = await createTestDatabase();
     const seeded = await seedVisibilityScenario(db);
+    await db.delete(projectMembers).where(eq(projectMembers.membershipId, seeded.actor.id));
     const result = await new AnalyticsService(db).teamActivity(
-      seeded.employeeActor,
-      50,
-    );
-
-    expect(result.scope).toBe("shared_projects");
-    expect(result.items.map((item) => item.content)).toEqual([
-      "协作者公开记录",
-      "本人公开记录",
-    ]);
-    expect(
-      result.items.every(
-        (item) =>
-          item.hasFullTiming === false &&
-          item.startAt === null &&
-          item.endAt === null &&
-          item.netSeconds === null,
-      ),
-    ).toBe(true);
-    const coworker = result.members.find(
-      (member) => member.membershipId === seeded.coworker.id,
-    );
-    expect(coworker).toMatchObject({
-      displayName: "公开协作者",
-      professionalIdentities: ["产品设计"],
-      projectNames: ["权限项目"],
-      lastActivity: {
-        content: "协作者公开记录",
-        activityAt: new Date("2026-09-04T05:00:00.000Z"),
-        startAt: null,
-        netSeconds: null,
-      },
-    });
-    expect(
-      result.members.find((member) => member.membershipId === seeded.hidden.id)
-        ?.lastActivity,
-    ).toBeNull();
-    expect(JSON.stringify(result)).not.toContain("协作者私密记录");
-    expect(JSON.stringify(result)).not.toContain("关闭公开动态后的记录");
-  });
-
-  it("lets the Owner inspect all organization facts with full timing", async () => {
-    const db = await createTestDatabase();
-    const seeded = await seedVisibilityScenario(db);
-    const result = await new AnalyticsService(db).teamActivity(
-      seeded.ownerActor,
+      { ...seeded.employeeActor, grants: [] },
       50,
     );
 
     expect(result.scope).toBe("organization");
-    expect(result.items).toHaveLength(5);
-    expect(result.items.every((item) => item.hasFullTiming)).toBe(true);
-    expect(result.items.find((item) => item.content === "协作者私密记录"))
-      .toMatchObject({ netSeconds: 3_600 });
+    expect(result.items.map((item) => item.content)).toEqual([
+      "关闭公开动态后的记录",
+      "协作者私密记录",
+      "协作者公开记录",
+      "本人公开记录",
+      "本人私密记录",
+    ]);
+    expect(result.members).toHaveLength(3);
+    expect(result.members.find((member) => member.membershipId === seeded.coworker.id))
+      .toMatchObject({
+        displayName: "公开协作者",
+        professionalIdentities: ["产品设计"],
+        projectNames: ["权限项目"],
+        lastActivity: { content: "协作者私密记录" },
+      });
+    expect(result.members.find((member) => member.membershipId === seeded.hidden.id)
+      ?.lastActivity?.content).toBe("关闭公开动态后的记录");
+    expectContentOnly(result);
   });
 
-  it("filters older team activity before the limit and retains visibility boundaries", async () => {
-    const db = await createTestDatabase(); const seeded = await seedVisibilityScenario(db); const service = new AnalyticsService(db);
-    const filtered = await service.teamActivity(seeded.employeeActor, 1, { memberId: seeded.coworker.id, q: "协作者公开", from: "2026-09-04T00:00:00Z", to: "2026-09-05T00:00:00Z", project: "权限项目" });
-    expect(filtered.items).toHaveLength(1); expect(filtered.items[0]).toMatchObject({ content: "协作者公开记录", hasFullTiming: false, startAt: null, netSeconds: null });
-    expect((await service.teamActivity(seeded.employeeActor, 100, { q: "协作者私密记录" })).items).toEqual([]);
-    expect((await service.teamActivity(seeded.ownerActor, 100, { q: "协作者私密记录" })).items).toHaveLength(1);
+  it("omits timing for owners and authors too", async () => {
+    const db = await createTestDatabase();
+    const seeded = await seedVisibilityScenario(db);
+    const service = new AnalyticsService(db);
+    const result = await service.teamActivity(seeded.ownerActor, 50);
+    expect(result.items).toHaveLength(5);
+    expect(result).toEqual(await service.teamActivity(seeded.employeeActor, 50));
+    expectContentOnly(result);
+  });
+
+  it("includes unlinked submitted work but excludes drafts, plans, deleted records and other organizations", async () => {
+    const db = await createTestDatabase();
+    const seeded = await seedVisibilityScenario(db);
+    const other = await seedVisibilityScenario(db);
+    const base = {
+      organizationId: seeded.organization.id,
+      membershipId: seeded.coworker.id,
+      startAt: new Date("2026-09-05T00:00:00Z"),
+      endAt: new Date("2026-09-05T01:00:00Z"),
+      timezone: "Asia/Shanghai",
+      grossSeconds: 3600,
+      netSeconds: 3600,
+      source: "manual" as const,
+      submissionStatus: "submitted" as const,
+    };
+    await db.insert(workSessions).values([
+      { ...base, content: "未关联项目的已提交工作" },
+      { ...base, content: "不可见的草稿", submissionStatus: "draft" },
+      { ...base, content: "不可见的计划", recordKind: "plan" },
+      { ...base, content: "不可见的删除记录", deletedAt: new Date() },
+      { ...base, organizationId: other.organization.id, membershipId: other.actor.id, content: "不可见的其他组织记录" },
+    ]);
+    const service = new AnalyticsService(db);
+    const result = await service.teamActivity({ ...seeded.employeeActor, grants: [] }, 100);
+    expect(result.items).toHaveLength(6);
+    expect(result.items[0]).toMatchObject({ content: "未关联项目的已提交工作", projectName: null });
+    expect(JSON.stringify(result)).not.toContain("不可见的");
+    expect(result.members).toHaveLength(3);
+    expect((await service.teamActivity(seeded.employeeActor, 100, { memberId: other.actor.id })).items).toEqual([]);
+    expect((await service.teamActivity(seeded.employeeActor, 100, { project: "__unlinked" })).items).toHaveLength(1);
+    expectContentOnly(result);
+  });
+
+  it("filters older content before applying the limit without revealing time", async () => {
+    const db = await createTestDatabase();
+    const seeded = await seedVisibilityScenario(db);
+    const service = new AnalyticsService(db);
+    const filtered = await service.teamActivity(seeded.employeeActor, 1, {
+      memberId: seeded.coworker.id, q: "协作者公开", project: "权限项目",
+    });
+    expect(filtered.items).toHaveLength(1);
+    expect(filtered.items[0]).toMatchObject({ content: "协作者公开记录" });
+    expectContentOnly(filtered);
+    expect((await service.teamActivity(seeded.employeeActor, 100, { q: "协作者私密记录" })).items).toHaveLength(1);
     expect((await service.teamActivity(seeded.ownerActor, 100, { q: "%" })).items).toEqual([]);
   });
 

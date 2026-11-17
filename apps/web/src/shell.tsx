@@ -297,7 +297,6 @@ const navigation: NavigationItem[] = [
     to: "/team",
     icon: Users,
     section: "workspace",
-    permission: "work.view_project_public",
   },
   {
     label: "数据分析",

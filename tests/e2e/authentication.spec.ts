@@ -5750,7 +5750,7 @@ test("project node schedule edits persist through the same versioned mutation", 
   await page.getByRole("button", { name: "保存节点版本" }).click();
 });
 
-test("employees see shared-project last work activity without coworkers' duration", async ({
+test("employees can open organization content without timing or attachment metadata", async ({
   page,
 }) => {
   await mockAuthenticatedWorkspace(page, { isOwner: false });
@@ -5760,7 +5760,7 @@ test("employees see shared-project last work activity without coworkers' duratio
   await page.route("**/api/team-activity?**", (route) =>
     route.fulfill({
       json: {
-        scope: "shared_projects",
+        scope: "organization",
         members: [
           {
             membershipId: "00000000-0000-4000-8000-000000000090",
@@ -5777,10 +5777,10 @@ test("employees see shared-project last work activity without coworkers' duratio
               result: "已提交验收",
               projectName: "工作台正式版",
               activityAt,
-              hasFullTiming: false,
-              startAt: null,
-              endAt: null,
-              netSeconds: null,
+              hasFullTiming: true,
+              startAt: "2026-09-04T03:00:00.000Z",
+              endAt: activityAt,
+              netSeconds: 7200,
             },
           },
         ],
@@ -5793,10 +5793,10 @@ test("employees see shared-project last work activity without coworkers' duratio
             result: "已提交验收",
             projectName: "工作台正式版",
             activityAt,
-            hasFullTiming: false,
-            startAt: null,
-            endAt: null,
-            netSeconds: null,
+            hasFullTiming: true,
+            startAt: "2026-09-04T03:00:00.000Z",
+            endAt: activityAt,
+            netSeconds: 7200,
           },
         ],
       },
@@ -5832,15 +5832,22 @@ test("employees see shared-project last work activity without coworkers' duratio
   await page.getByLabel("密码").fill("Employee-Secure-Password-123!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.getByRole("heading", { name: "林知夏，今天好" })).toBeVisible();
+  await expect(page.locator('a[href="/team"]').first()).toBeVisible();
   await page.goto("/team");
 
   await expect(page.getByText("产品经理 · 产品设计")).toBeVisible();
   await expect(page.getByText("完成移动端流程核对")).toBeVisible();
-  await expect(page.getByText(/最后工作.*09.*04.*13:00/).first()).toBeVisible();
+  await expect(page.getByText("全组织", { exact: true })).toBeVisible();
+  await expect(page.locator(".team-activity-layout time")).toHaveCount(0);
+  await expect(page.locator(".fx-swim-block")).toHaveCount(0);
+  await expect(page.getByLabel("团队动态开始日期")).toHaveCount(0);
   await expect(page.getByText(/2\s*小时/)).toHaveCount(0);
   await page.locator(".team-activity-summary").filter({ hasText: "完成移动端流程核对" }).click();
-  await expect.poll(() => evidenceFetched).toBe(true);
-  await expect(page.getByText("完整验收证据：移动端、平板端与桌面端均已逐项核对。", { exact: true })).toBeVisible();
+  const detail = page.getByRole("region", { name: "完整工作内容" });
+  await expect(detail).toContainText("完成移动端流程核对");
+  await expect(detail).toContainText("已提交验收");
+  await expect(detail).not.toContainText(/完整时段|净工时|13:00|03:00/);
+  expect(evidenceFetched).toBe(false);
 });
 
 test("approvers can inspect full work details and authorized evidence before deciding", async ({

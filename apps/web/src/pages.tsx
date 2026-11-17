@@ -1,8 +1,7 @@
 import { reducedMotion } from "./motion-preference.js";
 import { CompactDisclosure, CollectionPager, StepForm, WorkspaceDialog } from "./reference-primitives.js";
-import { pageSlice, shiftVisualDay } from "./work-visualization-model.js";
+import { pageSlice } from "./work-visualization-model.js";
 import { HomePulse, PersonalWorkHeatmap, WorkspacePaths } from "./workspace-insights.js";
-import { WorkSwimlane } from "./reference-charts.js";
 import { RegionTransition } from "./workspace-transition.js";
 import { AiChatViewport } from "./ai-chat-viewport.js";
 import { AnimatePresence, motion } from "motion/react";
@@ -6125,7 +6124,7 @@ export function WorkPage() {
 
 </div>
                 <Field
-                  hint="提交审核时至少一项证据必须对审核人可见；选择“仅自己”可保存草稿，但不能提交审核。"
+                  hint="提交后，工作内容与结果会在团队动态向全体成员展示，不公开时间与时长。此处控制记录详情与证据的可见范围；提交审核至少需要一项审核人可见的证据，选择“仅自己”只能保存草稿。"
                   label="可见范围" wizardStep={2}
                 >
                   <select
@@ -9951,11 +9950,6 @@ interface TeamActivity {
   displayName: string;
   content: string;
   result: string;
-  activityAt: string;
-  hasFullTiming: boolean;
-  startAt: string | null;
-  endAt: string | null;
-  netSeconds: number | null;
   projectName: string | null;
 }
 interface TeamMemberActivity {
@@ -9968,15 +9962,13 @@ interface TeamMemberActivity {
   lastActivity: TeamActivity | null;
 }
 interface TeamActivityResponse {
-  scope: "organization" | "shared_projects";
+  scope: "organization";
   items: TeamActivity[];
   members: TeamMemberActivity[];
 }
 export function TeamPage() {
   const [teamPage, setTeamPage] = useState(1);
   const [teamQuery, setTeamQuery] = useState("");
-  const [teamFrom, setTeamFrom] = useState("");
-  const [teamTo, setTeamTo] = useState("");
   const [teamMember, setTeamMember] = useState("");
   const [teamProject, setTeamProject] = useState("");
   const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null);
@@ -9989,25 +9981,19 @@ export function TeamPage() {
   if (teamQuery.trim()) params.set("q", teamQuery.trim());
   if (teamMember) params.set("memberId", teamMember);
   if (teamProject) params.set("project", teamProject);
-  if (teamFrom) params.set("from", zonedInputToDate(`${teamFrom}T00:00`, getOrganizationTimezone()).toISOString());
-  if (teamTo) params.set("to", zonedInputToDate(`${shiftVisualDay(teamTo, 1)}T00:00`, getOrganizationTimezone()).toISOString());
-  const filtered = Boolean(teamQuery.trim() || teamMember || teamProject || teamFrom || teamTo);
-  const invalidRange = Boolean(teamFrom && teamTo && teamFrom > teamTo);
-  const filteredData = useQuery({ queryKey: ["team-activity", params.toString()], queryFn: () => api<TeamActivityResponse>(`/api/team-activity?${params}`), enabled: filtered && !invalidRange, placeholderData: (previous) => previous ?? baseActivity.data });
+  const filtered = Boolean(teamQuery.trim() || teamMember || teamProject);
+  const filteredData = useQuery({ queryKey: ["team-activity", params.toString()], queryFn: () => api<TeamActivityResponse>(`/api/team-activity?${params}`), enabled: filtered, placeholderData: (previous) => previous ?? baseActivity.data });
   const activity = filtered ? filteredData : baseActivity;
-  const filteredActivity = invalidRange ? [] : (activity.data?.items ?? []).filter((item) => !teamQuery.trim() || `${item.displayName} ${item.content} ${item.result} ${item.projectName ?? ""}`.toLowerCase().includes(teamQuery.trim().toLowerCase()));
+  const filteredActivity = (activity.data?.items ?? []).filter((item) => !teamQuery.trim() || `${item.displayName} ${item.content} ${item.result} ${item.projectName ?? ""}`.toLowerCase().includes(teamQuery.trim().toLowerCase()));
   return (
     <>
-      <PageHeader title="团队动态" />
+      <PageHeader title="团队动态" description="查看全体成员已提交的工作内容与结果，不展示提交时间、工作时段或时长。" />
       <div className="fx-team-filters fx-record-filters" aria-label="团队动态筛选">
         <input aria-label="搜索团队动态" type="search" maxLength={200} placeholder="搜索工作内容、结果、成员或项目" value={teamQuery} onChange={(event) => { setTeamQuery(event.target.value); setTeamPage(1); }} />
         <select aria-label="筛选动态成员" value={teamMember} onChange={(event) => { setTeamMember(event.target.value); setTeamPage(1); }}><option value="">全部可见成员</option>{baseActivity.data?.members.map((member) => <option key={member.membershipId} value={member.membershipId}>{member.displayName}</option>)}</select>
         <select aria-label="筛选动态项目" value={teamProject} onChange={(event) => { setTeamProject(event.target.value); setTeamPage(1); }}><option value="">全部项目主体</option><option value="__unlinked">未关联项目</option>{[...new Set(baseActivity.data?.members.flatMap((member) => member.projectNames) ?? [])].map((name) => <option key={name}>{name}</option>)}</select>
-        <label>从<input type="date" aria-label="团队动态开始日期" value={teamFrom} max={teamTo || undefined} onChange={(event) => { setTeamFrom(event.target.value); setTeamPage(1); }} /></label>
-        <label>至<input type="date" aria-label="团队动态结束日期" value={teamTo} min={teamFrom || undefined} onChange={(event) => { setTeamTo(event.target.value); setTeamPage(1); }} /></label>
-        {filtered && <Button variant="ghost" size="compact" onClick={() => { setTeamQuery(""); setTeamMember(""); setTeamProject(""); setTeamFrom(""); setTeamTo(""); setTeamPage(1); }}>重置筛选</Button>}
+        {filtered && <Button variant="ghost" size="compact" onClick={() => { setTeamQuery(""); setTeamMember(""); setTeamProject(""); setTeamPage(1); }}>重置筛选</Button>}
       </div>
-      {invalidRange && <p role="alert" className="fx-filter-error">结束日期不能早于开始日期。</p>}
       {activity.isFetching && activity.data && <p role="status" className="fx-filter-note">正在更新筛选结果…</p>}
       {activity.isPending ? (
         <Card>
@@ -10015,12 +10001,11 @@ export function TeamPage() {
         </Card>
       ) : activity.data ? (
         <div className="team-activity-layout" aria-busy={activity.isFetching}>
-          <WorkSwimlane records={filteredActivity} renderDetail={(item) => <ReadOnlyEvidenceList sessionId={item.id} />} />
           <section className="team-member-overview" aria-label="可见协作成员">
             <div className="team-section-heading">
               <h2>协作成员</h2>
               <Badge tone="neutral">
-                {activity.data.scope === "organization" ? "全组织" : "同项目"}
+                全组织
               </Badge>
             </div>
             <div className="team-member-grid">
@@ -10041,11 +10026,7 @@ export function TeamPage() {
                         .slice(0, 2)
                         .join(" · ") || member.projectNames.slice(0, 2).join(" · ") || "项目成员"}
                     </small>
-                    <time dateTime={member.lastActivity?.activityAt}>
-                      {member.lastActivity
-                        ? `最后工作 ${formatDateTime(member.lastActivity.activityAt)}`
-                        : "暂无公开工作记录"}
-                    </time>
+                    <small>{member.lastActivity ? "已提交工作内容" : "暂无已提交工作记录"}</small>
                   </div>
                 </button>
               ))}
@@ -10053,7 +10034,7 @@ export function TeamPage() {
           </section>
 
           {activity.data.items.length ? (
-            <section className="team-activity-feed" aria-label="公开工作动态">
+            <section className="team-activity-feed" aria-label="团队工作内容">
               <div className="team-section-heading">
                 <h2>最近工作</h2>
               </div>
@@ -10082,11 +10063,7 @@ export function TeamPage() {
                       </span>
                       <span className="team-activity-content">{item.content}</span>
                       {item.result ? <small>结果：{item.result}</small> : null}
-                      <time dateTime={item.activityAt}>
-                        {item.hasFullTiming && item.startAt && item.netSeconds !== null
-                          ? `${formatDateTime(item.startAt)} · ${formatDuration(item.netSeconds)}`
-                          : `最后工作 ${formatDateTime(item.activityAt)}`}
-                      </time>
+
                     </span>
                     <ChevronRight
                       className={expandedActivityId === item.id ? "rotate-90" : ""}
@@ -10094,18 +10071,11 @@ export function TeamPage() {
                     />
                   </button>
                   <AnimatePresence initial={false}>{expandedActivityId === item.id ? (
-                    <motion.section className="team-activity-detail" aria-label="完整工作与附件详情" initial={{ opacity: 0, height: reducedMotion() ? "auto" : 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: reducedMotion() ? "auto" : 0 }} transition={{ duration: reducedMotion() ? 0 : .28 }}>
+                    <motion.section className="team-activity-detail" aria-label="完整工作内容" initial={{ opacity: 0, height: reducedMotion() ? "auto" : 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: reducedMotion() ? "auto" : 0 }} transition={{ duration: reducedMotion() ? 0 : .28 }}>
                       <dl className="approval-fact-grid">
                         <div><dt>工作内容</dt><dd>{item.content}</dd></div>
                         <div><dt>工作结果</dt><dd>{item.result || "未填写"}</dd></div>
-                        {item.hasFullTiming && item.startAt && item.endAt ? (
-                          <div><dt>完整时段</dt><dd>{formatDateTime(item.startAt)} – {formatDateTime(item.endAt)}</dd></div>
-                        ) : null}
-                        {item.netSeconds !== null ? (
-                          <div><dt>净工时</dt><dd>{formatDuration(item.netSeconds)}</dd></div>
-                        ) : null}
                       </dl>
-                      <ReadOnlyEvidenceList sessionId={item.id} />
                     </motion.section>
                   ) : null}</AnimatePresence>
                 </motion.article>
@@ -10117,9 +10087,9 @@ export function TeamPage() {
           ) : (
             <Card>
               <EmptyState
-                description={filtered ? "试着更换成员、日期、项目或搜索内容。" : "成员发布项目可见工作后会出现在这里。"}
+                description={filtered ? "试着更换成员、项目或搜索内容。" : "成员提交工作后，内容会出现在这里。"}
                 icon={<Users />}
-                title={filtered ? "所选范围暂无工作动态" : "暂无公开工作动态"}
+                title={filtered ? "所选范围暂无工作动态" : "暂无团队工作内容"}
               />
             </Card>
           )}

@@ -76,7 +76,7 @@ export const systemAccessRolePresets = [
     name: "Member",
     kind: "member",
     description:
-      "默认成员角色：维护本人工作与工资，并按项目授权查看同项目成员公开的工作动态。",
+      "默认成员角色：维护本人工作与工资，查看全组织已提交的工作内容；项目详情仍按项目授权读取。",
     permissions: [
       "work.view_own",
       "work.view_project_public",
