@@ -1,6 +1,7 @@
 import { reducedMotion } from "./motion-preference.js";
 import { CompactDisclosure, CollectionPager, StepForm, WorkspaceDialog } from "./reference-primitives.js";
-import { pageSlice } from "./work-visualization-model.js";
+import { pageSlice, visualDate } from "./work-visualization-model.js";
+import { WorkSwimlane } from "./reference-charts.js";
 import { HomePulse, PersonalWorkHeatmap, WorkspacePaths } from "./workspace-insights.js";
 import { RegionTransition } from "./workspace-transition.js";
 import { AiChatViewport } from "./ai-chat-viewport.js";
@@ -6124,7 +6125,7 @@ export function WorkPage() {
 
 </div>
                 <Field
-                  hint="提交后，工作内容与结果会在团队动态向全体成员展示，不公开时间与时长。此处控制记录详情与证据的可见范围；提交审核至少需要一项审核人可见的证据，选择“仅自己”只能保存草稿。"
+                  hint="提交后，全体成员可在团队动态查看工作内容和结果。时段与时长仅对有权限的管理人员开放。此处控制记录详情与证据的可见范围；提交审核至少需要一项审核人可见的证据，选择“仅自己”只能保存草稿。"
                   label="可见范围" wizardStep={2}
                 >
                   <select
@@ -9944,6 +9945,12 @@ export function LegacyCalendarPage() {
   );
 }
 
+interface TeamWorkTiming {
+  startAt: string;
+  endAt: string;
+  netSeconds: number;
+}
+
 interface TeamActivity {
   id: string;
   membershipId: string;
@@ -9951,6 +9958,7 @@ interface TeamActivity {
   content: string;
   result: string;
   projectName: string | null;
+  timing?: TeamWorkTiming;
 }
 interface TeamMemberActivity {
   membershipId: string;
@@ -9963,31 +9971,55 @@ interface TeamMemberActivity {
 }
 interface TeamActivityResponse {
   scope: "organization";
+  canViewTiming: boolean;
   items: TeamActivity[];
   members: TeamMemberActivity[];
 }
-export function TeamPage() {
+export function TeamPage({ me }: { me: Me }) {
   const [teamPage, setTeamPage] = useState(1);
   const [teamQuery, setTeamQuery] = useState("");
   const [teamMember, setTeamMember] = useState("");
   const [teamProject, setTeamProject] = useState("");
+  const [timelineDate, setTimelineDate] = useState("");
   const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null);
+  const timingGrants = me.permissions.filter((grant) => grant.permission === "work.view_full_scope")
+    .map(({ scopeKind, scopeId }) => `${scopeKind}:${scopeId ?? ""}`).sort();
+  const teamKey = ["team-activity", me.user.membershipId, timingGrants] as const;
   const baseActivity = useQuery({
-    queryKey: ["team-activity"],
-    queryFn: () =>
-      api<TeamActivityResponse>("/api/team-activity?limit=100"),
+    queryKey: teamKey,
+    queryFn: ({ signal }) => api<TeamActivityResponse>("/api/team-activity?limit=100", { signal }),
   });
-  const params = new URLSearchParams({ limit: "100" });
+  const params = new URLSearchParams();
   if (teamQuery.trim()) params.set("q", teamQuery.trim());
   if (teamMember) params.set("memberId", teamMember);
   if (teamProject) params.set("project", teamProject);
-  const filtered = Boolean(teamQuery.trim() || teamMember || teamProject);
-  const filteredData = useQuery({ queryKey: ["team-activity", params.toString()], queryFn: () => api<TeamActivityResponse>(`/api/team-activity?${params}`), enabled: filtered, placeholderData: (previous) => previous ?? baseActivity.data });
+  const filters = params.toString();
+  const filtered = Boolean(filters);
+  const filteredData = useQuery<TeamActivityResponse>({
+    queryKey: [...teamKey, filters],
+    queryFn: ({ signal }) => api<TeamActivityResponse>(`/api/team-activity?limit=100&${filters}`, { signal }),
+    enabled: filtered,
+    placeholderData: () => baseActivity.data,
+  });
   const activity = filtered ? filteredData : baseActivity;
+  const canViewTiming = timingGrants.length > 0 && baseActivity.data?.canViewTiming === true;
+  const showItemTiming = canViewTiming && activity.data?.canViewTiming === true;
+  const latestTiming = canViewTiming ? baseActivity.data?.items.find((item) => item.timing)?.timing : undefined;
+  const latestDay = latestTiming ? new Date(Date.parse(latestTiming.endAt) - 1) : new Date();
+  const selectedDate = timelineDate || visualDate(latestDay, getOrganizationTimezone());
+  params.set("date", selectedDate);
+  const timeline = useQuery({
+    queryKey: [...teamKey, "timeline", selectedDate, filters],
+    queryFn: ({ signal }) => api<{ items: Array<TeamActivity & TeamWorkTiming> }>(
+      `/api/team-activity/timeline?${params}`, { signal },
+    ),
+    enabled: canViewTiming,
+    retry: false,
+  });
   const filteredActivity = (activity.data?.items ?? []).filter((item) => !teamQuery.trim() || `${item.displayName} ${item.content} ${item.result} ${item.projectName ?? ""}`.toLowerCase().includes(teamQuery.trim().toLowerCase()));
   return (
     <>
-      <PageHeader title="团队动态" description="查看全体成员已提交的工作内容与结果，不展示提交时间、工作时段或时长。" />
+      <PageHeader title="团队动态" />
       <div className="fx-team-filters fx-record-filters" aria-label="团队动态筛选">
         <input aria-label="搜索团队动态" type="search" maxLength={200} placeholder="搜索工作内容、结果、成员或项目" value={teamQuery} onChange={(event) => { setTeamQuery(event.target.value); setTeamPage(1); }} />
         <select aria-label="筛选动态成员" value={teamMember} onChange={(event) => { setTeamMember(event.target.value); setTeamPage(1); }}><option value="">全部可见成员</option>{baseActivity.data?.members.map((member) => <option key={member.membershipId} value={member.membershipId}>{member.displayName}</option>)}</select>
@@ -10001,6 +10033,15 @@ export function TeamPage() {
         </Card>
       ) : activity.data ? (
         <div className="team-activity-layout" aria-busy={activity.isFetching}>
+          {canViewTiming && (
+            <WorkSwimlane
+              date={selectedDate}
+              onDateChange={setTimelineDate}
+              records={timeline.isSuccess ? timeline.data.items : []}
+              loading={timeline.isPending}
+              error={timeline.isError ? <ErrorMessage error={timeline.error} onRetry={() => void timeline.refetch()} retrying={timeline.isFetching} /> : null}
+            />
+          )}
           <section className="team-member-overview" aria-label="可见协作成员">
             <div className="team-section-heading">
               <h2>协作成员</h2>
@@ -10039,7 +10080,9 @@ export function TeamPage() {
                 <h2>最近工作</h2>
               </div>
               <div className="fx-team-feed-list">
-              {pageSlice(filteredActivity, teamPage, 8).map((item) => (
+              {pageSlice(filteredActivity, teamPage, 8).map((item) => {
+                const timing = showItemTiming ? item.timing : undefined;
+                return (
                 <motion.article layout="position" className="team-activity-item" key={item.id} transition={{ duration: reducedMotion() ? 0 : .4 }}>
                   <button
                     aria-expanded={expandedActivityId === item.id}
@@ -10063,7 +10106,7 @@ export function TeamPage() {
                       </span>
                       <span className="team-activity-content">{item.content}</span>
                       {item.result ? <small>结果：{item.result}</small> : null}
-
+                      {timing && <time dateTime={timing.startAt}>{formatDateTime(timing.startAt)} · {formatDuration(timing.netSeconds)}</time>}
                     </span>
                     <ChevronRight
                       className={expandedActivityId === item.id ? "rotate-90" : ""}
@@ -10075,11 +10118,16 @@ export function TeamPage() {
                       <dl className="approval-fact-grid">
                         <div><dt>工作内容</dt><dd>{item.content}</dd></div>
                         <div><dt>工作结果</dt><dd>{item.result || "未填写"}</dd></div>
+                        {timing && <>
+                          <div><dt>工作时段</dt><dd>{formatDateTime(timing.startAt)} – {formatDateTime(timing.endAt)}</dd></div>
+                          <div><dt>净工时</dt><dd>{formatDuration(timing.netSeconds)}</dd></div>
+                        </>}
                       </dl>
                     </motion.section>
                   ) : null}</AnimatePresence>
                 </motion.article>
-              ))}
+                );
+              })}
               {!filteredActivity.length && <p className="fx-chart-empty">没有符合筛选条件的工作动态。</p>}
               </div>
               <CollectionPager total={filteredActivity.length} page={teamPage} onChange={setTeamPage} size={8} label="团队动态分页" />
@@ -10093,6 +10141,7 @@ export function TeamPage() {
               />
             </Card>
           )}
+
         </div>
       ) : (
         <Card>

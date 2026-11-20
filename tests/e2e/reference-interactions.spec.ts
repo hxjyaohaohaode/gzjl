@@ -13,7 +13,7 @@ async function workspace(page: Page) {
   await page.routeWebSocket("**/api/realtime", (socket) => socket.send(JSON.stringify({ type: "realtime.ready" })));
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url()), path = url.pathname;
-    const json = path === "/api/me" ? { user: { id: "user", membershipId: memberId, organizationId: "org", displayName: "交互验收", timezone: "Asia/Shanghai", isOwner: true }, permissions: ["work.view_own", "members.manage", "work.review", "payroll.view_own", "analytics.view_team"].map((permission) => ({ permission, scopeKind: "organization", scopeId: null })) }
+    const json = path === "/api/me" ? { user: { id: "user", membershipId: memberId, organizationId: "org", displayName: "交互验收", timezone: "Asia/Shanghai", isOwner: true }, permissions: ["work.view_own", "work.view_full_scope", "members.manage", "work.review", "payroll.view_own", "analytics.view_team"].map((permission) => ({ permission, scopeKind: "organization", scopeId: null })) }
       : path === "/api/auth/csrf" ? { csrfToken: "interaction-test-token" }
       : path === "/api/timer" ? { timer: null }
       : path === "/api/work-sessions" ? { items: [...records, { ...record(30), recordKind: "plan", content: "未来计划不计热力" }], nextCursor: null }
@@ -193,32 +193,64 @@ test("notification filters use organization-day boundaries and long messages nev
   expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
 
-test("team content filters preserve the frame and never display timing even for owners", async ({ page }, testInfo) => {
+test("manager timing and the daily swimlane appear above the team content and follow its filters", async ({ page }, testInfo) => {
   await workspace(page);
-  const teamRecords = records.map((item,index) => ({ ...item, membershipId: memberId, displayName: "可见协作者", activityAt: item.endAt, hasFullTiming: true, projectName: index % 2 ? "接口项目" : "视觉项目" }));
+  const teamRecords = records.map((item, index) => ({
+    id: item.id, membershipId: memberId, displayName: "可见协作者", content: item.content,
+    result: item.result, projectName: index % 2 ? "接口项目" : "视觉项目",
+    timing: { startAt: item.startAt, endAt: item.endAt, netSeconds: item.netSeconds },
+  }));
   const members = [{ membershipId: memberId, displayName: "可见协作者", avatarUrl: null, positionTitle: "开发", professionalIdentities: [], projectNames: ["接口项目", "视觉项目"], lastActivity: teamRecords[0] }];
-  let params: URLSearchParams | undefined;
-  await page.route("**/api/team-activity**", (route) => { params = new URL(route.request().url()).searchParams; return route.fulfill({ json: { scope: "organization", members, items: teamRecords.filter((item) => (!params?.get("project") || item.projectName === params.get("project")) && (!params?.get("q") || item.content.includes(params.get("q")!))) } }); });
-  await page.goto("/team"); await expect(page.locator(".team-activity-item")).toHaveCount(8);
-  await expect(page.getByLabel("团队动态开始日期")).toHaveCount(0);
-  await expect(page.getByLabel("团队动态结束日期")).toHaveCount(0);
-  await expect(page.locator(".team-activity-layout time")).toHaveCount(0);
-  await expect(page.locator(".fx-swim-block")).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath("team-filter-layout.png") });
-  const feedDimensions = await page.locator(".team-activity-feed").evaluate((element) => ({ feed: element.getBoundingClientRect().width, container: element.parentElement!.getBoundingClientRect().width, list: element.querySelector(".fx-team-feed-list")!.getBoundingClientRect().width }));
-  expect(Math.abs(feedDimensions.feed - feedDimensions.container)).toBeLessThanOrEqual(1);
-  expect(Math.abs(feedDimensions.feed - feedDimensions.list)).toBeLessThanOrEqual(1);
+  let feedProject = "";
+  let timelineDate = "";
+  await page.route("**/api/team-activity?**", (route) => {
+    feedProject = new URL(route.request().url()).searchParams.get("project") ?? "";
+    return route.fulfill({ json: { scope: "organization", canViewTiming: true, members, items: teamRecords.filter((item) => !feedProject || item.projectName === feedProject) } });
+  });
+  await page.route("**/api/team-activity/timeline?**", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    timelineDate = params.get("date") ?? "";
+    const project = params.get("project");
+    const items = teamRecords.filter((item) => timelineDate === "2026-10-12" && (!project || item.projectName === project));
+    return route.fulfill({ json: { items: items.map(({ timing, ...content }) => ({ ...content, ...timing })) } });
+  });
+  await page.goto("/team");
+  await expect(page.locator(".team-activity-item")).toHaveCount(8);
+  const chart = page.getByRole("region", { name: "每日工作流水图" });
+  const blocks = chart.locator(".fx-swim-block");
+  await expect(blocks).toHaveCount(13);
+  const [first, second] = await Promise.all([blocks.nth(0).boundingBox(), blocks.nth(1).boundingBox()]);
+  expect(first!.y + first!.height).toBeLessThanOrEqual(second!.y);
+  expect(await chart.evaluate((node) => Boolean(node.compareDocumentPosition(document.querySelector(".team-activity-feed")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
   const frame = await page.locator(".fx-page-content").elementHandle();
   await page.getByLabel("筛选动态项目").selectOption("接口项目");
-  await expect.poll(() => params?.get("project")).toBe("接口项目");
+  await expect.poll(() => feedProject).toBe("接口项目");
   await expect(page.locator(".team-activity-item")).toHaveCount(6);
+  await expect(chart.locator(".fx-swim-block")).toHaveCount(6);
   expect(await frame!.evaluate((element) => element.isConnected)).toBe(true);
+
   await page.locator(".team-activity-summary").first().click();
   const detail = page.getByRole("region", { name: "完整工作内容" });
-  await expect(detail).toContainText("已完成第");
-  await expect(detail).not.toContainText(/完整时段|净工时|\d{2}:00/);
-  expect(params?.has("from")).toBe(false);
-  expect(params?.has("to")).toBe(false);
+  await expect(detail).toContainText("净工时");
+  await expect(detail).toContainText(/09:00.*10:00/);
+  const block = chart.locator(".fx-swim-block").first();
+  await block.focus();
+  await expect(page.getByRole("tooltip")).toContainText("已完成第");
+  await block.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "可见协作者 · 工作动态" });
+  await expect(dialog).toContainText(/09:00.*10:00/);
+  await expect(dialog).toContainText("净工时 1 小时");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.getByLabel("流水图日期").fill("2026-10-11");
+  await expect.poll(() => timelineDate).toBe("2026-10-11");
+  await expect(chart.getByText("当天没有符合条件的工作记录。")).toBeVisible();
+  await expect(page.locator(".team-activity-item")).toHaveCount(6);
+  await page.getByLabel("流水图日期").fill("2026-10-12");
+  await expect(chart.locator(".fx-swim-block")).toHaveCount(6);
+  await expect(chart).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("team-timeline.png") });
 });
 
 test("member inspector uses compact retained sections rather than one long form", async ({ page }) => {

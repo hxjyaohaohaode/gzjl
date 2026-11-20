@@ -10,6 +10,7 @@ import {
   memberIdentities,
   organizations,
   orgMemberships,
+  orgUnits,
   professionalIdentities,
   projectBranches,
   projectMembers,
@@ -241,6 +242,7 @@ async function seedVisibilityScenario(db: Database) {
 }
 
 function expectContentOnly(result: Awaited<ReturnType<AnalyticsService["teamActivity"]>>) {
+  expect(result.canViewTiming).toBe(false);
   const expectedKeys = ["id", "membershipId", "displayName", "content", "result", "projectName"].sort();
   for (const item of [...result.items, ...result.members.flatMap((member) => member.lastActivity ? [member.lastActivity] : [])]) {
     expect(Object.keys(item).sort()).toEqual(expectedKeys);
@@ -302,14 +304,38 @@ describe("analytics and project work visibility", () => {
     expectContentOnly(result);
   });
 
-  it("omits timing for owners and authors too", async () => {
+  it("restricts timing to the full-work grant and applies its department scope", async () => {
     const db = await createTestDatabase();
     const seeded = await seedVisibilityScenario(db);
+    const [unit] = await db.insert(orgUnits).values({ organizationId: seeded.organization.id, name: "审核组" }).returning();
+    await db.update(orgMemberships).set({ orgUnitId: unit!.id }).where(eq(orgMemberships.id, seeded.coworker.id));
     const service = new AnalyticsService(db);
-    const result = await service.teamActivity(seeded.ownerActor, 50);
-    expect(result.items).toHaveLength(5);
-    expect(result).toEqual(await service.teamActivity(seeded.employeeActor, 50));
-    expectContentOnly(result);
+    const analyticsOnly = {
+      ...seeded.employeeActor,
+      timezone: seeded.organization.timezone,
+      grants: [...seeded.employeeActor.grants, { permission: "analytics.view_team", scopeKind: "organization", scopeId: null } as const],
+    };
+    const employeeFeed = await service.teamActivity(analyticsOnly);
+    expectContentOnly(employeeFeed);
+    expect(await service.teamActivityTimeline(analyticsOnly, "2026-09-04")).toBeNull();
+
+    const ownerFeed = await service.teamActivity(seeded.ownerActor);
+    expect(ownerFeed.canViewTiming).toBe(true);
+    expect(ownerFeed.items.map((item) => item.content)).toEqual(employeeFeed.items.map((item) => item.content));
+    expect(ownerFeed.items.every((item) => "timing" in item)).toBe(true);
+    expect(ownerFeed.items.find((item) => item.content === "协作者公开记录"))
+      .toMatchObject({ timing: { startAt: expect.any(String), endAt: expect.any(String), netSeconds: 7_200 } });
+    const managerActor = {
+      ...analyticsOnly,
+      grants: [...analyticsOnly.grants, { permission: "work.view_full_scope", scopeKind: "org_unit", scopeId: unit!.id } as const],
+    };
+    const managerFeed = await service.teamActivity(managerActor);
+    expect(managerFeed.canViewTiming).toBe(true);
+    expect(managerFeed.items.map((item) => item.content)).toEqual(employeeFeed.items.map((item) => item.content));
+    expect(managerFeed.items.filter((item) => "timing" in item).map((item) => item.membershipId)).toEqual([seeded.coworker.id, seeded.coworker.id]);
+    expect(managerFeed.members.find((member) => member.membershipId === seeded.hidden.id)?.lastActivity).not.toHaveProperty("timing");
+    const timeline = await service.teamActivityTimeline(managerActor, "2026-09-04");
+    expect(timeline?.items.map((item) => item.content)).toEqual(["协作者公开记录", "协作者私密记录"]);
   });
 
   it("includes unlinked submitted work but excludes drafts, plans, deleted records and other organizations", async () => {
@@ -319,8 +345,8 @@ describe("analytics and project work visibility", () => {
     const base = {
       organizationId: seeded.organization.id,
       membershipId: seeded.coworker.id,
-      startAt: new Date("2026-09-05T00:00:00Z"),
-      endAt: new Date("2026-09-05T01:00:00Z"),
+      startAt: new Date("2026-09-04T15:30:00Z"),
+      endAt: new Date("2026-09-04T16:30:00Z"),
       timezone: "Asia/Shanghai",
       grossSeconds: 3600,
       netSeconds: 3600,
@@ -343,6 +369,23 @@ describe("analytics and project work visibility", () => {
     expect((await service.teamActivity(seeded.employeeActor, 100, { memberId: other.actor.id })).items).toEqual([]);
     expect((await service.teamActivity(seeded.employeeActor, 100, { project: "__unlinked" })).items).toHaveLength(1);
     expectContentOnly(result);
+
+    const owner = { ...seeded.ownerActor, timezone: seeded.organization.timezone };
+    const dayOne = await service.teamActivityTimeline(owner, "2026-09-04");
+    const dayTwo = await service.teamActivityTimeline(owner, "2026-09-05");
+    expect(dayOne?.items).toHaveLength(6);
+    expect(dayTwo?.items).toHaveLength(1);
+    const crossing = dayTwo!.items[0]!;
+    expect(crossing.content).toBe("未关联项目的已提交工作");
+    expect(new Date(crossing.startAt).toISOString()).toBe("2026-09-04T15:30:00.000Z");
+    expect(new Date(crossing.endAt).toISOString()).toBe("2026-09-04T16:30:00.000Z");
+    expect(crossing.netSeconds).toBe(3600);
+    expect(dayOne!.items.at(-1)).toEqual(crossing);
+
+    const projectManager = { ...owner, grants: [{ permission: "work.view_full_scope", scopeKind: "project", scopeId: seeded.project.id } as const] };
+    expect((await service.teamActivity(projectManager)).items[0]).not.toHaveProperty("timing");
+    expect((await service.teamActivityTimeline(projectManager, "2026-09-04"))?.items).toHaveLength(5);
+    expect((await service.teamActivityTimeline(projectManager, "2026-09-05"))?.items).toEqual([]);
   });
 
   it("filters older content before applying the limit without revealing time", async () => {

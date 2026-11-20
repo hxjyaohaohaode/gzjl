@@ -9,7 +9,7 @@ const pages: Record<string, WorkspacePage> = {
   "/work": { title: "工作记录", area: "我的工作", purpose: "记录真实工作、关联项目和证据，再提交审核。" },
   "/calendar": { title: "工作日历", area: "我的工作", purpose: "按日、周、月安排计划，核对真实工作发生的时间。" },
   "/projects": { title: "项目", area: "协作", purpose: "从项目进入节点、工作线和交付进度，查看关联工作依据。" },
-  "/team": { title: "团队动态", area: "协作", purpose: "查看全体成员已提交的工作内容与结果，不展示提交时间、工作时段或时长。" },
+  "/team": { title: "团队动态", area: "协作", purpose: "查看全体成员已提交的工作内容与结果。工作时段和时长仅对有权限的管理人员开放。" },
   "/analytics": { title: "数据分析", area: "分析与洞察", purpose: "用同一组筛选联动图表与明细，核对投入、进展和趋势。" },
   "/ai": { title: "AI 对话", area: "分析与洞察", purpose: "基于当前授权事实提问，沿引用核对工作依据。" },
   "/ai/reports": { title: "工作洞察报告", area: "分析与洞察", purpose: "回看报告历史、校对草稿并追溯事实来源。", parent: { to: "/ai", label: "AI 对话" } },

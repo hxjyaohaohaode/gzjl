@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, ilike, inArray, isNull, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, ilike, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "@workbench/db";
 import {
   organizations,
@@ -20,10 +20,24 @@ import {
   type PermissionGrant,
 } from "@workbench/shared";
 
+import { fullWorkScope } from "../work/review-scope.js";
+
 export interface AnalyticsActor {
   organizationId: string;
   membershipId: string;
   grants: PermissionGrant[];
+}
+
+interface TeamActivityFilters {
+  memberId?: string | undefined;
+  project?: string | undefined;
+  q?: string | undefined;
+}
+
+interface TeamWorkTiming {
+  startAt: string;
+  endAt: string;
+  netSeconds: number;
 }
 
 export interface AnalyticsFilters {
@@ -624,12 +638,8 @@ export class AnalyticsService {
     };
   }
 
-  async teamActivity(
-    actor: AnalyticsActor,
-    limit = 30,
-    filters: { memberId?: string | undefined; project?: string | undefined; q?: string | undefined } = {},
-  ) {
-    const pattern = filters.q ? `%${filters.q.replace(/[\\%_]/g, "\\$&")}%` : null;
+  async teamActivity(actor: AnalyticsActor, limit = 30, filters: TeamActivityFilters = {}) {
+    const timingScope = fullWorkScope(actor.grants);
     const memberProjectRows = await this.db
       .select({
         membershipId: orgMemberships.id,
@@ -655,42 +665,12 @@ export class AnalyticsService {
         isNull(orgMemberships.leftAt),
       ));
 
-    // Submitted work content is shared across the organization. Select only
-    // content fields: even owners and the author receive no timing metadata.
-    // Drafts, plans and deleted records remain outside the team feed.
-    const activities = await this.db
-      .select({
-        id: workSessions.id,
-        membershipId: workSessions.membershipId,
-        displayName: users.displayName,
-        content: workSessions.content,
-        result: workSessions.result,
-        projectName: projects.name,
-      })
-      .from(workSessions)
-      .innerJoin(orgMemberships, and(
-        eq(orgMemberships.id, workSessions.membershipId),
-        eq(orgMemberships.organizationId, actor.organizationId),
-      ))
-      .innerJoin(users, eq(users.id, orgMemberships.userId))
-      .leftJoin(projectNodes, eq(projectNodes.id, workSessions.primaryProjectNodeId))
-      .leftJoin(projects, and(
-        eq(projects.id, projectNodes.projectId),
-        eq(projects.organizationId, actor.organizationId),
-        isNull(projects.deletedAt),
-      ))
-      .where(and(
-        eq(workSessions.organizationId, actor.organizationId),
-        eq(workSessions.recordKind, "fact"),
-        eq(workSessions.submissionStatus, "submitted"),
-        isNull(workSessions.deletedAt),
-        filters.memberId ? eq(workSessions.membershipId, filters.memberId) : undefined,
-        filters.project === "__unlinked" ? isNull(projects.name)
-          : filters.project ? eq(projects.name, filters.project) : undefined,
-        pattern ? or(ilike(workSessions.content, pattern), ilike(workSessions.result, pattern), ilike(users.displayName, pattern), ilike(projects.name, pattern)) : undefined,
-      ))
+    const rows = await this.submittedTeamWork(actor.organizationId, filters, timingScope)
       .orderBy(desc(workSessions.endAt), desc(workSessions.id))
       .limit(limit);
+    const activities = rows.map(({ timing, ...content }) =>
+      timing ? { ...content, timing } : content,
+    );
 
     const membersById = new Map<
       string,
@@ -749,6 +729,7 @@ export class AnalyticsService {
 
     return {
       scope: "organization" as const,
+      canViewTiming: timingScope !== null,
       items: activities,
       members: [...membersById.values()]
         .map((member) => ({
@@ -766,5 +747,76 @@ export class AnalyticsService {
           left.displayName.localeCompare(right.displayName, "zh-CN"),
         ),
     };
+  }
+
+  async teamActivityTimeline(
+    actor: AnalyticsActor & { timezone: string },
+    date: string,
+    filters: TeamActivityFilters = {},
+  ) {
+    const timingScope = fullWorkScope(actor.grants);
+    if (!timingScope) return null;
+
+    // Use organization-local calendar boundaries and include records spanning midnight.
+    const from = sql`(${date}::date::timestamp at time zone ${actor.timezone})`;
+    const to = sql`((${date}::date + 1)::timestamp at time zone ${actor.timezone})`;
+    const rows = await this.submittedTeamWork(actor.organizationId, filters, timingScope, and(
+      timingScope,
+      gt(workSessions.endAt, from),
+      lt(workSessions.startAt, to),
+    )).orderBy(workSessions.startAt, workSessions.id);
+
+    return { items: rows.flatMap(({ timing, ...content }) => timing ? [{ ...content, ...timing }] : []) };
+  }
+
+  private submittedTeamWork(
+    organizationId: string,
+    filters: TeamActivityFilters,
+    timingScope: SQL | null,
+    condition?: SQL,
+  ) {
+    const pattern = filters.q ? `%${filters.q.replace(/[\\%_]/g, "\\$&")}%` : null;
+    // The public feed includes every submitted description. Timing is projected
+    // only for records covered by a full-work grant.
+    return this.db
+      .select({
+        id: workSessions.id,
+        membershipId: workSessions.membershipId,
+        displayName: users.displayName,
+        content: workSessions.content,
+        result: workSessions.result,
+        projectName: projects.name,
+        timing: timingScope ? sql<TeamWorkTiming | null>`case when ${timingScope} then jsonb_build_object(
+          'startAt', ${workSessions.startAt}, 'endAt', ${workSessions.endAt}, 'netSeconds', ${workSessions.netSeconds}
+        ) end` : sql<null>`null`,
+      })
+      .from(workSessions)
+      .innerJoin(orgMemberships, and(
+        eq(orgMemberships.id, workSessions.membershipId),
+        eq(orgMemberships.organizationId, organizationId),
+      ))
+      .innerJoin(users, eq(users.id, orgMemberships.userId))
+      .leftJoin(projectNodes, eq(projectNodes.id, workSessions.primaryProjectNodeId))
+      .leftJoin(projects, and(
+        eq(projects.id, projectNodes.projectId),
+        eq(projects.organizationId, organizationId),
+        isNull(projects.deletedAt),
+      ))
+      .where(and(
+        eq(workSessions.organizationId, organizationId),
+        eq(workSessions.recordKind, "fact"),
+        eq(workSessions.submissionStatus, "submitted"),
+        isNull(workSessions.deletedAt),
+        filters.memberId ? eq(workSessions.membershipId, filters.memberId) : undefined,
+        filters.project === "__unlinked" ? isNull(projects.name)
+          : filters.project ? eq(projects.name, filters.project) : undefined,
+        pattern ? or(
+          ilike(workSessions.content, pattern),
+          ilike(workSessions.result, pattern),
+          ilike(users.displayName, pattern),
+          ilike(projects.name, pattern),
+        ) : undefined,
+        condition,
+      ));
   }
 }

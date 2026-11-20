@@ -109,6 +109,16 @@ test("real API, database and file bytes connect the employee and management work
     await openWorkCards(employee);
     await employee.getByRole("button", { name: "提交审核", exact: true }).click();
     await expect.poll(async () => (await call(owner.request, "GET", "/api/approvals")).items.some((item: { session: { id: string } }) => item.session.id === record.id)).toBe(true);
+    const teamDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(record.startAt));
+    const teamQuery = new URLSearchParams({ q: record.content });
+    const timelinePath = `/api/team-activity/timeline?date=${teamDate}&${teamQuery}`;
+    const employeeFeed = await call(employee.request, "GET", `/api/team-activity?${teamQuery}`);
+    expect(employeeFeed).toMatchObject({ canViewTiming: false, items: [expect.objectContaining({ id: record.id, content: record.content })] });
+    expect(employeeFeed.items[0]).not.toHaveProperty("timing");
+    expect((await employee.request.get(timelinePath)).status()).toBe(403);
+    const adminTimeline = await call(owner.request, "GET", timelinePath);
+    expect(adminTimeline.items).toEqual([expect.objectContaining({ id: record.id, netSeconds: record.netSeconds })]);
+    expect(new Date(adminTimeline.items[0].startAt).toISOString()).toBe(new Date(record.startAt).toISOString());
     await owner.goto("/approvals");
     await openApprovalCards(owner);
     await owner.getByRole("button", { name: "查看工作与附件" }).click();

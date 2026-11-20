@@ -5757,10 +5757,16 @@ test("employees can open organization content without timing or attachment metad
   const activityAt = "2026-09-04T05:00:00.000Z";
   const sessionId = "00000000-0000-4000-8000-000000000091";
   let evidenceFetched = false;
+  let timelineFetched = false;
+  await page.route("**/api/team-activity/timeline?**", (route) => {
+    timelineFetched = true;
+    return route.fulfill({ status: 403, json: { error: "forbidden" } });
+  });
   await page.route("**/api/team-activity?**", (route) =>
     route.fulfill({
       json: {
         scope: "organization",
+        canViewTiming: false,
         members: [
           {
             membershipId: "00000000-0000-4000-8000-000000000090",
@@ -5838,10 +5844,10 @@ test("employees can open organization content without timing or attachment metad
   await expect(page.getByText("产品经理 · 产品设计")).toBeVisible();
   await expect(page.getByText("完成移动端流程核对")).toBeVisible();
   await expect(page.getByText("全组织", { exact: true })).toBeVisible();
-  await expect(page.getByText("查看全体成员已提交的工作内容与结果，不展示提交时间、工作时段或时长。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "每日工作流水图" })).toHaveCount(0);
   await expect(page.locator(".team-activity-layout time")).toHaveCount(0);
   await expect(page.locator(".fx-swim-block")).toHaveCount(0);
-  await expect(page.getByLabel("团队动态开始日期")).toHaveCount(0);
+  await expect(page.getByLabel("流水图日期")).toHaveCount(0);
   await expect(page.getByText(/2\s*小时/)).toHaveCount(0);
   await page.locator(".team-activity-summary").filter({ hasText: "完成移动端流程核对" }).click();
   const detail = page.getByRole("region", { name: "完整工作内容" });
@@ -5849,6 +5855,7 @@ test("employees can open organization content without timing or attachment metad
   await expect(detail).toContainText("已提交验收");
   await expect(detail).not.toContainText(/完整时段|净工时|13:00|03:00/);
   expect(evidenceFetched).toBe(false);
+  expect(timelineFetched).toBe(false);
 });
 
 test("approvers can inspect full work details and authorized evidence before deciding", async ({

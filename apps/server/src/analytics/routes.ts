@@ -41,11 +41,16 @@ const summaryQuery = z
     (input) => new Date(input.to).getTime() - new Date(input.from).getTime() <= 366 * 86_400_000,
     { message: "分析区间不能超过 366 天" },
   );
-const activityQuery = z.object({
-  limit: z.coerce.number().int().min(1).max(100).default(30),
+const activityFilters = z.object({
   memberId: z.uuid().optional(),
   project: z.string().max(160).optional(),
   q: z.string().trim().max(200).optional(),
+});
+const activityQuery = activityFilters.extend({
+  limit: z.coerce.number().int().min(1).max(100).default(30),
+});
+const timelineQuery = activityFilters.extend({
+  date: z.iso.date().refine((date) => !date.startsWith("0000"), "请输入有效日期。"),
 });
 
 export async function registerAnalyticsRoutes(
@@ -71,8 +76,19 @@ export async function registerAnalyticsRoutes(
       query.forecastDays,
     );
   });
-  app.get("/api/team-activity", { preHandler: authenticate }, async (request) => {
+  app.get("/api/team-activity", { preHandler: authenticate }, async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
     const { limit, ...filters } = activityQuery.parse(request.query);
     return service.teamActivity(request.auth!, limit, filters);
+  });
+  app.get("/api/team-activity/timeline", { preHandler: authenticate }, async (request, reply) => {
+    reply.header("cache-control", "private, no-store");
+    const { date, ...filters } = timelineQuery.parse(request.query);
+    const timeline = await service.teamActivityTimeline(request.auth!, date, filters);
+    return timeline ?? reply.code(403).send({
+      error: "forbidden",
+      message: "当前账号没有查看团队工作时段的权限。",
+      requestId: request.id,
+    });
   });
 }

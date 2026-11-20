@@ -2,7 +2,6 @@ import { AnimatePresence, motion, useIsPresent, type HTMLMotionProps } from "mot
 import { ArrowUpRight, ChevronLeft, Pause, Play, RotateCcw, Search } from "lucide-react";
 import { forwardRef, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
 import { Button } from "@workbench/ui";
 import { getOrganizationTimezone, zonedInputToDate } from "./timezone.js";
 import { useMotionPreference } from "./motion-preference.js";
@@ -126,50 +125,143 @@ export function WorkHeatmap({ records, lastDay = visualDate(new Date(), getOrgan
   </section>;
 }
 
-export function WorkSwimlane({ records, title = "团队工作泳道", renderDetail }: { records: VisualWorkRecord[]; title?: string; renderDetail?: ((item: VisualWorkRecord) => ReactNode) | undefined }) {
+type TimedWorkRecord = VisualWorkRecord & { startAt: string; endAt: string; netSeconds: number };
+
+export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
+  date: string;
+  onDateChange: (date: string) => void;
+  records: TimedWorkRecord[];
+  loading: boolean;
+  error: ReactNode;
+}) {
+  const title = "每日工作流水图";
   const compact = useSyncExternalStore(subscribeNarrow, isNarrow, () => false);
   const tooltipId = useId();
   const timezone = getOrganizationTimezone();
-  const dates = [...new Set(records.filter((record) => record.recordKind !== "plan").flatMap((record) => [record.startAt ?? record.activityAt, record.endAt && Number.isFinite(Date.parse(record.endAt)) ? new Date(Date.parse(record.endAt) - 1).toISOString() : null]).filter((value): value is string => Boolean(value) && Number.isFinite(Date.parse(value!))).map((value) => visualDate(value, timezone)))].sort().reverse();
-  const [date, setDate] = useState("");
+  const today = visualDate(new Date(), timezone);
   const [full, setFull] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
-  const [detail, setDetail] = useState<VisualWorkRecord | null>(null);
-  const [readout, setReadout] = useState<{ record: VisualWorkRecord; x: number; y: number } | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [readout, setReadout] = useState<{ id: string; x: number; y: number } | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const chosenDate = dates.includes(date) ? date : dates[0] ?? visualDate(new Date(), timezone);
-  const from = zonedInputToDate(`${chosenDate}T00:00`, timezone).getTime();
-  const to = zonedInputToDate(`${shiftVisualDay(chosenDate, 1)}T00:00`, timezone).getTime();
-  const intervals = swimRows(records, from, to);
-  const shown = intervals.map((interval) => interval.record);
-  const members = [...new Set(shown.map((record) => record.membershipId ?? record.displayName ?? "本人"))];
+
+  const from = zonedInputToDate(`${date}T00:00`, timezone).getTime();
+  const to = zonedInputToDate(`${shiftVisualDay(date, 1)}T00:00`, timezone).getTime();
+  const byMember = new Map<string, TimedWorkRecord[]>();
+  for (const record of records) {
+    const member = record.membershipId ?? record.displayName ?? "本人";
+    const current = byMember.get(member);
+    if (current) current.push(record);
+    else byMember.set(member, [record]);
+  }
+  const lanes = [...byMember].map(([member, items]) => ({ member, items, placed: swimRows(items, from, to) }))
+    .filter(({ placed }) => placed.length > 0);
+  const intervals = lanes.flatMap(({ placed }) => placed);
   const dayHours = (to - from) / 3_600_000;
   const nowHour = (now - from) / 3_600_000;
-  const { start, end, ticks } = swimDomain(now >= from && now < to && intervals.length ? [...intervals, { hours: nowHour, hoursEnd: nowHour }] : intervals, dayHours, full, compact);
-  const showNow = nowHour >= start && nowHour < end && now >= from && now < to;
+  const todayHasWork = now >= from && now < to && intervals.length > 0;
+  const domain = todayHasWork ? [...intervals, { hours: nowHour, hoursEnd: nowHour }] : intervals;
+  const { start, end, ticks } = swimDomain(domain, dayHours, full, compact);
+  const showNow = todayHasWork && nowHour >= start && nowHour < end;
+  const percent = (hour: number) => (hour - start) / (end - start) * 100;
+  const shown = showAll ? lanes : lanes.slice(0, 5);
+  const detail = records.find((record) => record.id === detailId);
+  const hovered = records.find((record) => record.id === readout?.id);
+
   useEffect(() => {
-    if (chosenDate !== visualDate(new Date(), timezone)) return;
+    if (date !== today) return;
     const timer = window.setInterval(() => { if (!document.hidden) setNow(Date.now()); }, 60_000);
     return () => window.clearInterval(timer);
-  }, [chosenDate, timezone]);
+  }, [date, today]);
+
   const tickFormatter = new Intl.DateTimeFormat("zh-CN", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const detailFormatter = new Intl.DateTimeFormat("zh-CN", { timeZone: timezone, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const lanes = showAll ? members : members.slice(0, 5);
-  return <section className="fx-chart-surface fx-swim-surface" aria-label={title}><header className="fx-surface-heading"><div><h2>{title}</h2><p>公开动态与授权时段 · 点击时间块查看工作依据</p></div><div className="fx-chart-actions"><select aria-label="泳道日期" value={chosenDate} onChange={(event) => setDate(event.target.value)}>{(dates.length ? dates : [chosenDate]).map((value) => <option value={value} key={value}>{value}</option>)}</select><button aria-pressed={full} type="button" onClick={() => setFull((value) => !value)}>{full ? "全天" : "聚焦"}</button></div></header>
-    <div className="fx-swim-scroll" onScroll={() => setReadout(null)} onPointerLeave={() => { setReadout(null); setHover(null); }}><div className="fx-swim"><div className="fx-swim-ruler"><span>成员</span><div>{ticks.map((hour) => <span key={hour} style={{ left: `${(hour - start) / (end - start) * 100}%` }}>{hour === dayHours ? "24:00" : tickFormatter.format(new Date(from + hour * 3_600_000))}</span>)}{showNow && <i className="fx-swim-now-label" style={{ left: `${(nowHour - start) / (end - start) * 100}%` }}>现在</i>}</div></div>
-      {lanes.map((member, index) => { const items = shown.filter((record) => (record.membershipId ?? record.displayName ?? "本人") === member); const placed = swimRows(items,from,to), height = Math.max(48, 24 + (Math.max(0,...placed.map((item) => item.row)) + 1) * 28); return <div className={`fx-swim-lane${hover && hover !== member ? " is-muted" : ""}`} key={member} onPointerEnter={() => setHover(member)} onPointerLeave={() => setHover(null)}><span className="fx-swim-label"><strong>{items[0]!.displayName ?? "本人"}</strong><small>{items.length} 条</small></span><div className="fx-swim-track" style={{ height }}>
-        {ticks.map((hour) => <i className="fx-swim-gridline" key={hour} style={{ left: `${(hour - start) / (end - start) * 100}%` }} />)}
-        {showNow && <i className="fx-swim-now" style={{ left: `${(nowHour - start) / (end - start) * 100}%` }} aria-hidden="true" />}
-        {placed.map(({record,precise,hours,hoursEnd,row}, itemIndex) => { const width = Math.min(100, Math.max(1.1, (hoursEnd - hours) / (end - start) * 100)); const enter = (element: HTMLElement) => { const box = element.getBoundingClientRect(); setHover(member); setReadout({ record, x: box.left + box.width / 2, y: box.top }); }; return <button className={`fx-swim-block${precise ? "" : " is-public-event"}`} key={record.id} type="button" aria-describedby={readout?.record.id === record.id && !detail ? tooltipId : undefined} aria-label={`${record.displayName ?? "本人"} · ${record.content} · ${precise ? detailFormatter.format(new Date(record.startAt!)) : "仅公开动态，具体时段未公开"}`} style={{ left: `${Math.min(100 - width, (hours - start) / (end - start) * 100)}%`, top: 12 + row * 28, width: `${width}%`, "--lane-index": index, "--block-delay": `${(index * 3 + itemIndex) * 18}ms` } as CSSProperties} onClick={() => { setReadout(null); setDetail(record); }} onPointerEnter={(event) => { if (event.pointerType === "mouse") enter(event.currentTarget); }} onPointerLeave={() => setReadout(null)} onFocus={(event) => enter(event.currentTarget)} onBlur={() => { setHover(null); setReadout(null); }} />; })}
-      </div></div>; })}
-      {!shown.length && <p className="fx-chart-empty">当天暂无已授权的动态。</p>}
-    </div></div>{members.length > 5 && <button type="button" className="fx-more-link" onClick={() => setShowAll((value) => !value)}>{showAll ? "收起到 5 位成员" : `另有 ${members.length - 5} 位成员 · 展开查看`}</button>}
-    <WorkspaceDialog open={Boolean(detail)} title={detail?.displayName ? `${detail.displayName} · 工作动态` : "工作动态"} onClose={() => setDetail(null)}>
-      {detail && <><h3 className="fx-detail-title">{detail.content}</h3><p className="fx-detail-copy">{detail.result || "未填写结果"}</p>{detail.startAt && detail.endAt ? <p className="fx-detail-meta">{detailFormatter.format(new Date(detail.startAt))} — {detailFormatter.format(new Date(detail.endAt))}{detail.netSeconds != null && ` · 整条净工时 ${visualDuration(detail.netSeconds)}`}</p> : <p className="fx-detail-meta">当前授权只公开动态，具体工作时段未公开。</p>}{renderDetail?.(detail)}<Link className="fx-back-link" to={`/work?record=${encodeURIComponent(detail.id)}`} onClick={() => setDetail(null)}>查看完整工作依据<ArrowUpRight size={15} /></Link></>}
-    </WorkspaceDialog>
-    {readout && !detail && <FloatingReadout id={tooltipId} anchor={readout}><strong>{readout.record.displayName ?? "本人"} · {readout.record.content}</strong><p>{readout.record.netSeconds != null ? <b>{visualDuration(readout.record.netSeconds)}</b> : "具体工时未公开"}</p><span>{readout.record.result || "尚未填写工作结果"}</span><small>{readout.record.startAt && readout.record.endAt ? `${detailFormatter.format(new Date(readout.record.startAt))} — ${detailFormatter.format(new Date(readout.record.endAt))}` : "仅展示公开动态，具体工作时段未公开"}</small></FloatingReadout>}
-  </section>;
+  const dateTime = (value: string) => detailFormatter.format(new Date(value));
+  const intervalText = (record: TimedWorkRecord) => `${dateTime(record.startAt)} — ${dateTime(record.endAt)}`;
+
+  return (
+    <section className="fx-chart-surface fx-swim-surface" aria-label={title} aria-busy={loading}>
+      <header className="fx-surface-heading">
+        <div><h2>{title}</h2><p>按成员查看已提交的工作时段，点击时间块可查看详情。</p></div>
+        <div className="fx-chart-actions">
+          <input
+            aria-label="流水图日期"
+            type="date"
+            value={date}
+            max={today}
+            onChange={(event) => {
+              const input = event.currentTarget;
+              if (input.value.length !== 10 || !input.validity.valid) return;
+              setDetailId(null);
+              setReadout(null);
+              setHover(null);
+              onDateChange(input.value);
+            }}
+          />
+          <button aria-pressed={full} type="button" onClick={() => setFull((value) => !value)}>全天</button>
+        </div>
+      </header>
+      {error || (loading ? <p className="fx-chart-empty" role="status">正在读取当天的工作时段…</p> :
+        !shown.length ? <p className="fx-chart-empty">当天没有符合条件的工作记录。</p> : (
+          <div className="fx-swim-scroll" onScroll={() => setReadout(null)} onPointerLeave={() => { setReadout(null); setHover(null); }}>
+            <div className="fx-swim">
+              <div className="fx-swim-ruler">
+                <span>成员</span>
+                <div>
+                  {ticks.map((hour) => <span key={hour} style={{ left: `${percent(hour)}%` }}>{hour === dayHours ? "24:00" : tickFormatter.format(new Date(from + hour * 3_600_000))}</span>)}
+                  {showNow && <i className="fx-swim-now-label" style={{ left: `${percent(nowHour)}%` }}>现在</i>}
+                </div>
+              </div>
+              {shown.map(({ member, items, placed }, index) => (
+                <div className={`fx-swim-lane${hover && hover !== member ? " is-muted" : ""}`} key={member} onPointerEnter={() => setHover(member)} onPointerLeave={() => setHover(null)}>
+                  <span className="fx-swim-label"><strong>{items[0]!.displayName ?? "本人"}</strong><small>{placed.length} 条</small></span>
+                  <div className="fx-swim-track" style={{ "--swim-rows": Math.max(...placed.map(({ row }) => row)) + 1 } as CSSProperties}>
+                    {ticks.map((hour) => <i className="fx-swim-gridline" key={hour} style={{ left: `${percent(hour)}%` }} />)}
+                    {showNow && <i className="fx-swim-now" style={{ left: `${percent(nowHour)}%` }} aria-hidden="true" />}
+                    {placed.map(({ record, hours, hoursEnd, row }, itemIndex) => {
+                      const width = Math.min(100, Math.max(1.1, percent(hoursEnd) - percent(hours)));
+                      const enter = (element: HTMLElement) => {
+                        const box = element.getBoundingClientRect();
+                        setHover(member);
+                        setReadout({ id: record.id, x: box.left + box.width / 2, y: box.top });
+                      };
+                      return <button
+                        className="fx-swim-block"
+                        key={record.id}
+                        type="button"
+                        aria-describedby={readout?.id === record.id && !detail ? tooltipId : undefined}
+                        aria-label={`${record.displayName ?? "本人"} · ${record.content}`}
+                        style={{ left: `${Math.min(100 - width, percent(hours))}%`, "--swim-row": row, width: `${width}%`, "--block-delay": `${Math.min(index * 3 + itemIndex, 24) * 18}ms` } as CSSProperties}
+                        onClick={() => { setReadout(null); setDetailId(record.id); }}
+                        onPointerEnter={(event) => { if (event.pointerType === "mouse") enter(event.currentTarget); }}
+                        onPointerLeave={() => setReadout(null)}
+                        onFocus={(event) => enter(event.currentTarget)}
+                        onBlur={() => { setHover(null); setReadout(null); }}
+                      />;
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      {lanes.length > 5 && <button type="button" className="fx-more-link" onClick={() => setShowAll((value) => !value)}>{showAll ? "收起到 5 位成员" : `另有 ${lanes.length - 5} 位成员 · 展开查看`}</button>}
+      <WorkspaceDialog open={Boolean(detail)} title={`${detail?.displayName ?? "成员"} · 工作动态`} onClose={() => setDetailId(null)}>
+        {detail && <>
+          <h3 className="fx-detail-title">{detail.content}</h3>
+          <p className="fx-detail-copy">{detail.result || "未填写结果"}</p>
+          <p className="fx-detail-meta">{intervalText(detail)} · 整条净工时 {visualDuration(detail.netSeconds)}</p>
+        </>}
+      </WorkspaceDialog>
+      {readout && hovered && !detail && <FloatingReadout id={tooltipId} anchor={readout}>
+        <strong>{hovered.displayName ?? "本人"} · {hovered.content}</strong>
+        <p>{visualDuration(hovered.netSeconds)}</p>
+        <span>{hovered.result || "未填写结果"}</span>
+        <small>{intervalText(hovered)}</small>
+      </FloatingReadout>}
+    </section>
+  );
 }
 
 export interface OrbitItem { id: string; label: string; sub?: string; onSelect?: (() => void) | undefined }

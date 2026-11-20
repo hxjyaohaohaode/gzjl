@@ -201,7 +201,7 @@ export function App() {
           path="projects/:projectId"
           element={<ProjectDetailPage me={me!} />}
         />
-        <Route path="team" element={<TeamPage />} />
+        <Route path="team" element={<TeamPage me={me!} />} />
         <Route path="analytics" element={<AnalyticsPage me={me!} />} />
         <Route path="payroll" element={<PersonalPayrollWorkspace me={me!} />}>
           <Route index element={<PayrollPage key="current" view="current" />} />
