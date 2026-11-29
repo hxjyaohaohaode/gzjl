@@ -53,6 +53,10 @@ test("real API, database and file bytes connect the employee and management work
   const employeeContext = await browser.newContext({ baseURL: "http://127.0.0.1:3100", viewport: owner.viewportSize(), timezoneId: "Asia/Shanghai", isMobile: testInfo.project.use.isMobile ?? false, hasTouch: testInfo.project.use.hasTouch ?? false });
   const employee = await employeeContext.newPage();
   inspectErrors(employee);
+  const relayedPaths = new Set<string>();
+  employee.on("response", (response) => {
+    if (response.request().method() === "PUT" && response.status() === 204) relayedPaths.add(new URL(response.url()).pathname);
+  });
   try {
     const token = new URLSearchParams(new URL(invitation.manualLink).hash.slice(1)).get("token");
     expect(token).toBeTruthy();
@@ -86,8 +90,9 @@ test("real API, database and file bytes connect the employee and management work
       await employee.locator(".work-direct-file").click();
       await (await chooser).setFiles(files);
     };
-    await selectWorkFiles([{ name: "真实字节.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") }]);
-    await expect(employee.getByRole("img", { name: "待上传图片：真实字节.png" })).toBeVisible();
+    const imageName = "断线验收-真实字节.png";
+    await selectWorkFiles([{ name: imageName, mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") }]);
+    await expect(employee.getByRole("img", { name: `待上传图片：${imageName}` })).toBeVisible();
     await selectWorkFiles([
       { name: "交付说明.txt", mimeType: "text/plain", buffer: Buffer.from("手机工时附件验收") },
       { name: "误选.txt", mimeType: "text/plain", buffer: Buffer.from("remove") },
@@ -95,7 +100,7 @@ test("real API, database and file bytes connect the employee and management work
     ]);
     await expect(employee.getByRole("alert")).toContainText("是空文件");
     await employee.getByRole("button", { name: "移除文件 误选.txt" }).click();
-    await expect(employee.locator(".evidence-local-preview header strong")).toHaveText(["真实字节.png", "交付说明.txt"]);
+    await expect(employee.locator(".evidence-local-preview header strong")).toHaveText([imageName, "交付说明.txt"]);
     await wizardStep(employee, 3);
     await employee.getByLabel("关联项目（可选）", { exact: true }).selectOption(projectId);
     await employee.getByLabel("关联 手机和桌面真实交付任务", { exact: true }).check();
@@ -107,30 +112,20 @@ test("real API, database and file bytes connect the employee and management work
     await employee.getByLabel("更新 跨项目同步验收 的进度").check();
     await employee.getByLabel("跨项目同步验收完成度", { exact: true }).fill("50");
     await wizardStep(employee, 4);
-    await expect(employee.locator(".fx-work-review")).toContainText("真实字节.png、交付说明.txt");
+    await expect(employee.locator(".fx-work-review")).toContainText(`${imageName}、交付说明.txt`);
     await employee.getByRole("button", { name: "保存云端计划" }).click();
     await expect(employee.getByRole("alert")).toContainText("已有待保存的证据");
-    const storageRequests = "http://127.0.0.1:3101/**";
-    let disconnectedWorkUpload = false;
-    await employee.route(storageRequests, (route) => {
-      if (!disconnectedWorkUpload && route.request().method() === "PUT") {
-        disconnectedWorkUpload = true;
-        return route.abort("connectionreset");
-      }
-      return route.continue();
-    });
     expect(await employee.locator("form").filter({ has: employee.getByRole("button", { name: "保存真实工时草稿" }) }).locator("input, textarea, select").evaluateAll((fields) => fields.filter((field) => !(field as HTMLInputElement).checkValidity()).map((field) => ({ html: field.outerHTML, error: (field as HTMLInputElement).validationMessage })))).toEqual([]);
     await employee.getByRole("button", { name: "保存真实工时草稿" }).click();
     await expect(employee.getByText("已保存 1 段工作。", { exact: true })).toBeVisible();
     const { items: records } = await call(employee.request, "GET", "/api/work-sessions?limit=10");
     const record = records.find((item: { content: string }) => item.content === `真实验收交付${suffix}`);
     const proof = await call(employee.request, "GET", `/api/work-sessions/${record.id}/attachments`);
-    expect(disconnectedWorkUpload).toBe(true);
-    await employee.unroute(storageRequests);
     expect(proof.items).toHaveLength(2);
-    const png = proof.items.find((item: { originalName: string }) => item.originalName === "真实字节.png");
+    const png = proof.items.find((item: { originalName: string }) => item.originalName === imageName);
     const note = proof.items.find((item: { originalName: string }) => item.originalName === "交付说明.txt");
     expect(png).toMatchObject({ status: "available", kind: "file" });
+    expect(relayedPaths.has(`/api/attachments/${png.id}/versions/${png.version}/upload`)).toBe(true);
     expect(note).toMatchObject({ status: "available", kind: "file" });
     expect(await (await employee.request.get(`/api/attachments/${note.id}/open?mode=download`)).text()).toBe("手机工时附件验收");
     const tree = await call(owner.request, "GET", `/api/projects/${projectId}/tree`);
@@ -154,7 +149,7 @@ test("real API, database and file bytes connect the employee and management work
     await owner.goto("/approvals");
     await openApprovalCards(owner);
     await owner.getByRole("button", { name: "查看工作与附件" }).click();
-    await expect(owner.getByText("真实字节.png", { exact: true }).first()).toBeVisible();
+    await expect(owner.getByText(imageName, { exact: true }).first()).toBeVisible();
     const downloaded = await owner.request.get(`/api/attachments/${png.id}/open?mode=download`);
     expect(downloaded.ok()).toBe(true);
     expect((await downloaded.body()).toString("base64")).toBe("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=");
@@ -190,16 +185,16 @@ test("real API, database and file bytes connect the employee and management work
     await employee.getByRole("button", { name: "提交报销审批" }).click();
     await expect(employee.getByRole("alert")).toContainText("请先添加至少一项");
     // Exercise the real authenticated relay with the browser-to-storage path offline.
-    await employee.route(storageRequests, (route) =>
-      route.request().method() === "PUT" ? route.abort("connectionreset") : route.continue());
     const intent = employee.waitForResponse((response) => response.url().includes("/attachments/upload-intent") && response.status() === 201);
     await employee.locator('input[type="file"]').setInputFiles([
-      { name: "报销凭证.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") },
-      { name: "凭证原件.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(2_000_000, 61) },
+      { name: "断线验收-报销凭证.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") },
+      { name: "断线验收-凭证原件.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(2_000_000, 61) },
     ]);
     const evidenceList = new URL((await intent).url()).pathname.replace("/upload-intent", "");
     await expect.poll(async () => (await call(employee.request, "GET", evidenceList)).items.map((item: { status: string }) => item.status)).toEqual(["available", "available"]);
-    await employee.unroute(storageRequests);
+    for (const item of (await call(employee.request, "GET", evidenceList)).items) {
+      expect(relayedPaths.has(`/api/attachments/${item.id}/versions/${item.version}/upload`)).toBe(true);
+    }
     await employee.getByPlaceholder("粘贴简短文字证据、会议纪要、命令输出或说明…").fill(`交通发票${suffix}：128.35元`);
     await employee.getByRole("button", { name: "保存文字", exact: true }).click();
     await expect(employee.getByText(`交通发票${suffix}：128.35元`, { exact: true }).first()).toBeVisible();

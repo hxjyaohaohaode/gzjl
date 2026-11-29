@@ -33,6 +33,12 @@ const storage = createServer(async (request, response) => {
   response.setHeader("access-control-allow-headers", request.headers["access-control-request-headers"] ?? "*");
   if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
   if (request.method === "PUT") {
+    // Drop marked browser uploads at the storage boundary. The authenticated
+    // server relay can still write the same object with its server-side request.
+    if (request.headers.origin && decodeURIComponent(url.pathname).split("/").at(-1)?.startsWith("断线验收-")) {
+      request.socket.destroy();
+      return;
+    }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
     objects.set(url.pathname, { bytes: Buffer.concat(chunks), sha: String(request.headers["x-amz-meta-sha256"] ?? url.searchParams.get("x-amz-meta-sha256") ?? "") });
