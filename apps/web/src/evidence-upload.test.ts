@@ -1,10 +1,44 @@
 /** @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { completeEvidenceUpload } from "./evidence-upload.js";
+import { completeEvidenceUpload, putEvidenceFile } from "./evidence-upload.js";
 import { resetCsrfToken } from "./api.js";
 
 afterEach(() => { resetCsrfToken(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+
+describe("upload transport", () => {
+  const target = {
+    attachment: { id: "proof-1", version: 2 },
+    uploadUrl: "https://storage.example.test/proof",
+    requiredHeaders: { "content-type": "application/octet-stream" },
+    supportsRelay: true,
+  };
+  const file = new File(["receipt"], "凭证.txt", { type: "text/plain" });
+
+  it("sends the original bytes and CSRF token to the same attachment version when direct fetch disconnects", async () => {
+    const send = vi.fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(json({ csrfToken: "test" }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", send);
+    await putEvidenceFile(target, file);
+    expect(send.mock.calls.map(([url]) => url)).toEqual([target.uploadUrl, "/api/auth/csrf", "/api/attachments/proof-1/versions/2/upload"]);
+    const relay = send.mock.calls[2]![1]!;
+    expect(relay.body).toBe(file);
+    expect(new Headers(relay.headers).get("content-type")).toBe("application/octet-stream");
+    expect(new Headers(relay.headers).get("x-csrf-token")).toBe("test");
+  });
+
+  it("does not send a second copy after success or cancellation", async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", send);
+    await putEvidenceFile(target, file);
+    const controller = new AbortController();
+    send.mockImplementationOnce(async () => { controller.abort(); throw new TypeError("aborted"); });
+    await expect(putEvidenceFile(target, file, { signal: controller.signal })).rejects.toThrow();
+    expect(send.mock.calls.map(([url]) => url)).toEqual([target.uploadUrl, target.uploadUrl]);
+  });
+});
 
 describe("evidence completion", () => {
   it.each([500, 503])("recovers HTTP %s verification failure without uploading another file", async (status) => {

@@ -153,6 +153,18 @@ test("real API, database and file bytes connect the employee and management work
     await employee.getByRole("button", { name: "保存草稿并添加凭证" }).click();
     await employee.getByRole("button", { name: "提交报销审批" }).click();
     await expect(employee.getByRole("alert")).toContainText("请先添加至少一项");
+    // Exercise the real authenticated relay with the browser-to-storage path offline.
+    const storageRequests = "http://127.0.0.1:3101/**";
+    await employee.route(storageRequests, (route) =>
+      route.request().method() === "PUT" ? route.abort("connectionreset") : route.continue());
+    const intent = employee.waitForResponse((response) => response.url().includes("/attachments/upload-intent") && response.status() === 201);
+    await employee.locator('input[type="file"]').setInputFiles([
+      { name: "报销凭证.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") },
+      { name: "凭证原件.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(2_000_000, 61) },
+    ]);
+    const evidenceList = new URL((await intent).url()).pathname.replace("/upload-intent", "");
+    await expect.poll(async () => (await call(employee.request, "GET", evidenceList)).items.map((item: { status: string }) => item.status)).toEqual(["available", "available"]);
+    await employee.unroute(storageRequests);
     await employee.getByPlaceholder("粘贴简短文字证据、会议纪要、命令输出或说明…").fill(`交通发票${suffix}：128.35元`);
     await employee.getByRole("button", { name: "保存文字", exact: true }).click();
     await expect(employee.getByText(`交通发票${suffix}：128.35元`, { exact: true }).first()).toBeVisible();

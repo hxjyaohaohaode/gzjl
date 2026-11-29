@@ -1,4 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 import {
   GetObjectCommand,
@@ -96,16 +102,14 @@ class ObjectStore {
     });
   }
 
-  async createUploadUrl(
+  private putCommand(
     objectKey: string,
     declaredMimeType: string,
     sizeBytes: number,
     sha256Hex: string,
+    body?: Readable,
   ) {
-    const checksum = Buffer.from(sha256Hex, "hex").toString("base64");
-    const useProviderChecksum =
-      this.config.uploadIntegrityMode === "provider_checksum";
-    const command = new PutObjectCommand({
+    return new PutObjectCommand({
       Bucket: this.config.bucket,
       Key: objectKey,
       // Never allow an uploaded file to acquire an executable/renderable
@@ -114,31 +118,72 @@ class ObjectStore {
       // available in authenticated metadata, while the object is opaque.
       ContentType: genericBinaryMimeType,
       ContentLength: sizeBytes,
-      ...(useProviderChecksum ? { ChecksumSHA256: checksum } : {}),
+      ...(this.config.uploadIntegrityMode === "provider_checksum"
+        ? { ChecksumSHA256: Buffer.from(sha256Hex, "hex").toString("base64") } : {}),
       Metadata: { sha256: sha256Hex, "declared-mime": declaredMimeType },
+      ...(body ? { Body: body } : {}),
     });
+  }
+
+  async createUploadUrl(objectKey: string, declaredMimeType: string, sizeBytes: number, sha256Hex: string) {
+    const command = this.putCommand(objectKey, declaredMimeType, sizeBytes, sha256Hex);
+    const checksum = command.input.ChecksumSHA256;
+    const requiredHeaders = {
+      "content-type": genericBinaryMimeType,
+      "x-amz-meta-sha256": sha256Hex,
+      "x-amz-meta-declared-mime": declaredMimeType,
+      ...(checksum ? { "x-amz-checksum-sha256": checksum } : {}),
+    };
     return {
       uploadUrl: await getSignedUrl(this.client, command, {
         expiresIn: this.config.signedUrlTtlSeconds,
+        // B2 receives the metadata as HTTP headers. The presigner otherwise
+        // hoists them into the query while the browser also sends them as headers.
+        unhoistableHeaders: new Set(Object.keys(requiredHeaders)),
+        signableHeaders: new Set(["content-type"]),
       }),
-      requiredHeaders: {
-        "content-type": genericBinaryMimeType,
-        ...(useProviderChecksum
-          ? { "x-amz-checksum-sha256": checksum }
-          : {}),
-        // Metadata is part of the signed PutObject command. Returning every
-        // signed header is essential: omitting one lets some S3-compatible
-        // providers reject the browser PUT with SignatureDoesNotMatch.
-        "x-amz-meta-sha256": sha256Hex,
-        "x-amz-meta-declared-mime": declaredMimeType,
-      },
+      requiredHeaders,
+      supportsRelay: true,
       expiresInSeconds: this.config.signedUrlTtlSeconds,
     };
   }
 
+  async receiveUpload(objectKey: string, mimeType: string, sizeBytes: number, sha256: string, body: Readable) {
+    // Validate before replacing any bytes in storage. A late retry of the
+    // same version can therefore only write identical content.
+    const directory = await mkdtemp(join(tmpdir(), "workbench-evidence-"));
+    const path = join(directory, "body");
+    try {
+      const hash = createHash("sha256");
+      let received = 0;
+      await pipeline(body, async function* (chunks) {
+        for await (const chunk of chunks) {
+          received += chunk.length;
+          if (received > sizeBytes) throw new EvidenceValidationError("上传文件超过登记大小。");
+          hash.update(chunk);
+          yield chunk;
+        }
+      }, createWriteStream(path, { flags: "wx", mode: 0o600 }));
+      if (received !== sizeBytes || hash.digest("hex") !== sha256) {
+        throw new EvidenceValidationError("上传文件与登记的大小或 SHA-256 不一致，请重新选择原文件。");
+      }
+      const file = createReadStream(path);
+      try {
+        await this.client.send(this.putCommand(objectKey, mimeType, sizeBytes, sha256, file));
+      } finally {
+        file.destroy();
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
   async verify(objectKey: string, sizeBytes: number, sha256Hex: string): Promise<void> {
     const result = await this.client.send(
-      new HeadObjectCommand({ Bucket: this.config.bucket, Key: objectKey }),
+      new HeadObjectCommand({
+        Bucket: this.config.bucket, Key: objectKey,
+        ...(this.config.uploadIntegrityMode === "provider_checksum" ? { ChecksumMode: "ENABLED" } : {}),
+      }),
     );
     if (result.ContentLength !== sizeBytes) {
       throw new EvidenceValidationError("上传文件大小与登记信息不一致。");
@@ -602,16 +647,7 @@ export class EvidenceService {
     return { attachment, ...(await this.store.createUploadUrl(objectKey, mimeType, input.sizeBytes, input.sha256)) };
   }
 
-  /**
-   * A browser can lose its network after the durable upload intent exists but
-   * before the direct PUT or completion confirmation succeeds. Reissuing a
-   * short-lived URL against that same attachment avoids duplicate evidence
-   * records and lets a user retry without weakening integrity verification.
-   */
-  async renewFileUploadUrl(actor: AuthContext, attachmentId: string) {
-    if (!this.store) {
-      throw new EvidenceValidationError("对象存储尚未配置，暂时不能继续上传文件证据。");
-    }
+  private async pendingFileUpload(actor: AuthContext, attachmentId: string) {
     const row = await this.linkedAttachment(actor, attachmentId);
     await this.assertReimbursementEditable(actor, row.link.entityId);
     if (row.attachment.uploadedBy !== actor.membershipId && !this.canManage(actor)) {
@@ -636,6 +672,32 @@ export class EvidenceService {
     if (attachment.status !== "pending_upload" && attachment.status !== "upload_failed") {
       throw new EvidenceValidationError("该文件当前不能继续上传。");
     }
+    return {
+      attachment,
+      objectKey: attachment.objectKey,
+      mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
+      sha256: attachment.sha256,
+    };
+  }
+
+  async relayFileUpload(actor: AuthContext, attachmentId: string, version: number, contentLength: string | undefined, body: Readable) {
+    if (!this.store) throw new EvidenceValidationError("对象存储尚未配置。");
+    const { attachment, objectKey, mimeType, sizeBytes, sha256 } = await this.pendingFileUpload(actor, attachmentId);
+    if (attachment.version !== version || attachment.status !== "pending_upload") {
+      throw new EvidenceValidationError("上传任务已变化，请刷新后重试。");
+    }
+    if (sizeBytes > this.config.ATTACHMENT_MAX_BYTES || (contentLength !== undefined && Number(contentLength) !== sizeBytes)) {
+      throw new EvidenceValidationError("上传文件大小与登记信息不一致或超过单件上限。");
+    }
+    await this.store.receiveUpload(objectKey, mimeType, sizeBytes, sha256, body);
+  }
+
+  async renewFileUploadUrl(actor: AuthContext, attachmentId: string) {
+    if (!this.store) {
+      throw new EvidenceValidationError("对象存储尚未配置，暂时不能继续上传文件证据。");
+    }
+    const { attachment } = await this.pendingFileUpload(actor, attachmentId);
     const [updated] = await this.db
       .update(attachments)
       .set({ status: "pending_upload", updatedAt: new Date() })

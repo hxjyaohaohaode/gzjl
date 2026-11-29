@@ -87,7 +87,7 @@ describe("evidence storage capabilities", () => {
     expect(service.capabilities().fileUploads.available).toBe(true);
   });
 
-  it("returns every signed object metadata header the browser must send", async () => {
+  it.each(["download_sha256", "provider_checksum"] as const)("signs the exact browser PUT headers in %s mode", async (mode) => {
     const service = new EvidenceService({} as Database, {
       ...config,
       S3_ENDPOINT: "https://storage.example.test",
@@ -96,6 +96,7 @@ describe("evidence storage capabilities", () => {
       S3_ACCESS_KEY_ID: "test-access-key",
       S3_SECRET_ACCESS_KEY: "test-secret-key",
       S3_FORCE_PATH_STYLE: true,
+      S3_UPLOAD_INTEGRITY_MODE: mode,
     });
     const store = (service as unknown as {
       store: {
@@ -105,6 +106,7 @@ describe("evidence storage capabilities", () => {
           sizeBytes: number,
           sha256: string,
         ): Promise<{
+          uploadUrl: string;
           requiredHeaders: Record<string, string>;
           expiresInSeconds: number;
         }>;
@@ -125,7 +127,13 @@ describe("evidence storage capabilities", () => {
         "x-amz-meta-declared-mime": "application/x-acme-work-proof",
       },
     });
-    expect(intent.requiredHeaders).not.toHaveProperty("x-amz-checksum-sha256");
+    expect(Object.hasOwn(intent.requiredHeaders, "x-amz-checksum-sha256")).toBe(mode === "provider_checksum");
+    const params = new URL(intent.uploadUrl).searchParams;
+    const signedHeaders = params.get("X-Amz-SignedHeaders")?.split(";");
+    for (const header of Object.keys(intent.requiredHeaders)) {
+      expect(signedHeaders).toContain(header);
+      expect(params.has(header)).toBe(false);
+    }
   });
 
   it("streams uploaded bytes for SHA-256 verification when the provider does not expose checksum headers", async () => {
@@ -159,6 +167,23 @@ describe("evidence storage capabilities", () => {
       store.verify("organization/member/proof.bin", body.length, sha256),
     ).resolves.toBeUndefined();
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects mismatched relay bytes before writing to the private object", async () => {
+    const service = new EvidenceService({} as Database, {
+      ...config, S3_BUCKET: "private-evidence", S3_ACCESS_KEY_ID: "test-key", S3_SECRET_ACCESS_KEY: "test-secret",
+    });
+    const store = (service as unknown as { store: {
+      client: { send: (command: unknown) => Promise<unknown> };
+      receiveUpload(key: string, mime: string, length: number, sha: string, body: Readable): Promise<void>;
+    } }).store;
+    const send = vi.fn();
+    store.client.send = send;
+    const digest = createHash("sha256").update("abc").digest("hex");
+    for (const bytes of ["ab", "abcd", "xyz"]) {
+      await expect(store.receiveUpload("proof", "text/plain", 3, digest, Readable.from([Buffer.from(bytes)]))).rejects.toThrow(/大小|SHA-256/);
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("rejects an object whose metadata matches but whose actual bytes do not", async () => {

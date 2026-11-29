@@ -102,7 +102,8 @@ export async function api<T>(
   const headers = new Headers(options.headers);
   if (writes) headers.set("x-csrf-token", await getCsrfToken());
   signal?.throwIfAborted();
-  if (body !== undefined) headers.set("content-type", "application/json");
+  const binaryBody = body instanceof Blob;
+  if (body !== undefined) headers.set("content-type", binaryBody ? "application/octet-stream" : "application/json");
   const controller = new AbortController();
   const onAbort = () => controller.abort(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -113,7 +114,7 @@ export async function api<T>(
     headers,
     credentials: "include",
     signal: controller.signal,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(body === undefined ? {} : { body: binaryBody ? body : JSON.stringify(body) }),
   };
   // Mutations are never retried automatically because the client cannot know
   // whether a disconnected response was committed. Safe reads absorb short

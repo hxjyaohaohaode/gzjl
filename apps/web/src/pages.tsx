@@ -88,7 +88,7 @@ import { endCurrentSession } from "./session.js";
 import { clearSubmittedWorkEditorBackup, flushWorkEditorBackup, hasWorkEditorBackupContent, readWorkEditorBackup, sameWorkEditorBackup, WORK_EDITOR_SUBMITTED_EVENT, type WorkEditorBackup, type WorkEditorSubmittedEvent } from "./work-editor-backup.js";
 import { getWorkEntryActionTime } from "./work-entry-clock.js";
 import { hashEvidenceFile } from "./evidence-hash.js";
-import { completeEvidenceUpload, putEvidenceFile, type EvidenceUploadReceipt } from "./evidence-upload.js";
+import { completeEvidenceUpload, putEvidenceFile, type EvidenceUploadIntent, type EvidenceUploadReceipt } from "./evidence-upload.js";
 import { discardQueuedTimerEvents, getOfflineTimerStatus, queuedTimerEventsForReview, replayOfflineTimerEvents, sendQueueableTimerEvent, subscribeOfflineTimerStatus } from "./offline.js";
 import {
   getOrganizationTimezone,
@@ -2923,12 +2923,6 @@ interface EvidenceCapabilities {
   references: { url: boolean; text: boolean };
 }
 
-interface EvidenceUploadIntent {
-  attachment: EvidenceAttachment;
-  uploadUrl: string;
-  requiredHeaders: Record<string, string>;
-}
-
 type EvidenceUploadState =
   | "queued"
   | "hashing"
@@ -3006,7 +3000,7 @@ async function uploadNewWorkEvidenceFile(
     },
   );
   receipt.attachmentId = intent.attachment.id;
-  await putEvidenceFile(intent.uploadUrl, intent.requiredHeaders, file);
+  await putEvidenceFile(intent, file);
   receipt.bytesUploaded = true;
   await completeEvidenceUpload(intent.attachment.id);
 }
@@ -3804,7 +3798,7 @@ export function EvidencePanel({
       state: "uploading",
       attachmentId: intent.attachment.id,
     });
-    await putEvidenceFile(intent.uploadUrl, intent.requiredHeaders, queued.file, { onProgress: (progress) => updateQueuedFile(queued.id, { progress }) });
+    await putEvidenceFile(intent, queued.file, { onProgress: (progress) => updateQueuedFile(queued.id, { progress }) });
     updateQueuedFile(queued.id, { state: "verifying", bytesUploaded: true });
     await completeEvidenceUpload(intent.attachment.id);
     updateQueuedFile(queued.id, { state: "complete" });

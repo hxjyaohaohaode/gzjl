@@ -5,6 +5,18 @@ export interface EvidenceUploadReceipt {
   bytesUploaded?: boolean;
 }
 
+export interface EvidenceUploadIntent {
+  attachment: { id: string; version: number };
+  uploadUrl: string;
+  requiredHeaders: Record<string, string>;
+  supportsRelay?: boolean;
+}
+
+interface UploadOptions {
+  onProgress?: (percentage: number) => void;
+  signal?: AbortSignal;
+}
+
 export async function completeEvidenceUpload(attachmentId: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
@@ -26,8 +38,23 @@ export async function completeEvidenceUpload(attachmentId: string): Promise<void
   }
 }
 
-export async function putEvidenceFile(url: string, headers: Record<string, string>, file: File, options?: { onProgress?: (percentage: number) => void; signal?: AbortSignal }): Promise<void> {
+export async function putEvidenceFile(intent: EvidenceUploadIntent, file: File, options?: UploadOptions): Promise<void> {
   const timeout = Math.min(15 * 60_000, Math.max(120_000, Math.ceil(file.size / 1_048_576) * 10_000));
+  try {
+    await putDirect(intent.uploadUrl, intent.requiredHeaders, file, timeout, options);
+  } catch (error) {
+    if (!intent.supportsRelay || options?.signal?.aborted) throw error;
+    options?.onProgress?.(0);
+    const { id, version } = intent.attachment;
+    await api<void>(`/api/attachments/${id}/versions/${version}/upload`, {
+      method: "PUT", body: file, timeoutMs: timeout,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    options?.onProgress?.(100);
+  }
+}
+
+async function putDirect(url: string, headers: Record<string, string>, file: File, timeout: number, options?: UploadOptions): Promise<void> {
   if (options?.onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();

@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, preHandlerHookHandler } from "fastify";
+import { Readable } from "node:stream";
 import { z } from "zod";
 
 import {
@@ -10,6 +11,7 @@ import {
 
 const sessionParams = z.object({ sessionId: z.uuid() });
 const attachmentParams = z.object({ attachmentId: z.uuid() });
+const uploadVersionParams = attachmentParams.extend({ version: z.coerce.number().int().positive() });
 const attachmentOpenQuery = z.object({
   mode: z.enum(["preview", "download"]).default("preview"),
 });
@@ -83,6 +85,23 @@ export async function registerEvidenceRoutes(
   service: EvidenceService,
   authenticate: preHandlerHookHandler,
 ) {
+  await app.register(async (uploads) => {
+    uploads.addContentTypeParser("application/octet-stream", (_request, stream, done) => done(null, stream));
+    uploads.put("/api/attachments/:attachmentId/versions/:version/upload", {
+      onRequest: [app.csrfProtection, authenticate],
+    }, async (request, reply) => {
+      if (!(request.body instanceof Readable)) {
+        return reply.code(415).send({ error: "invalid_upload_type", message: "请按二进制文件上传。" });
+      }
+      try {
+        const { attachmentId, version } = uploadVersionParams.parse(request.params);
+        await service.relayFileUpload(request.auth!, attachmentId, version, request.headers["content-length"], request.body);
+        return reply.code(204).send();
+      } catch (error) {
+        return mapEvidenceError(error, reply);
+      }
+    });
+  });
   app.get(
     "/api/evidence/capabilities",
     { preHandler: authenticate },
