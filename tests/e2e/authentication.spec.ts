@@ -3336,6 +3336,7 @@ test("critical workspace widths do not introduce horizontal document overflow", 
   await page.getByLabel("邮箱或手机号").fill("owner@example.test");
   await page.getByLabel("密码").fill("ChangeMe-OnlyForLocalDev-123!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page).not.toHaveURL(/\/login(?:[?#].*)?$/);
   for (const viewport of [
     { width: 1440, height: 900 },
     { width: 1920, height: 1080 },

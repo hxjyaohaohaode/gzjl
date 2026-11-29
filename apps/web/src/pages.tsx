@@ -3969,6 +3969,7 @@ export function EvidencePanel({
                   <Paperclip size={17} aria-hidden="true" />
                   <span>{replacementFor ? "选择替换文件" : "选择文件（可多选）"}</span>
                   <input
+                    accept="*/*"
                     aria-label={replacementFor ? "选择替换文件" : "选择工作证据文件"}
                     disabled={upload.isPending}
                     multiple={!replacementFor}

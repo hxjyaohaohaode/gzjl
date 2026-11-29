@@ -12,7 +12,7 @@ async function call(client: APIRequestContext, method: string, path: string, dat
   return response.status() === 204 ? undefined : response.json();
 }
 async function login(page: Page, email: string) {
-  await page.goto("/login");
+  await page.goto("/login", { waitUntil: "domcontentloaded" });
   await page.getByLabel("邮箱或手机号").fill(email);
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
