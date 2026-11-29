@@ -14,6 +14,7 @@ export interface EvidenceUploadIntent {
 
 interface UploadOptions {
   onProgress?: (percentage: number) => void;
+  onRelay?: () => void;
   signal?: AbortSignal;
 }
 
@@ -41,10 +42,11 @@ export async function completeEvidenceUpload(attachmentId: string): Promise<void
 export async function putEvidenceFile(intent: EvidenceUploadIntent, file: File, options?: UploadOptions): Promise<void> {
   const timeout = Math.min(15 * 60_000, Math.max(120_000, Math.ceil(file.size / 1_048_576) * 10_000));
   try {
-    await putDirect(intent.uploadUrl, intent.requiredHeaders, file, timeout, options);
+    await putDirect(intent, file, timeout, options);
   } catch (error) {
     if (!intent.supportsRelay || options?.signal?.aborted) throw error;
     options?.onProgress?.(0);
+    options?.onRelay?.();
     const { id, version } = intent.attachment;
     await api<void>(`/api/attachments/${id}/versions/${version}/upload`, {
       method: "PUT", body: file, timeoutMs: timeout,
@@ -54,15 +56,29 @@ export async function putEvidenceFile(intent: EvidenceUploadIntent, file: File, 
   }
 }
 
-async function putDirect(url: string, headers: Record<string, string>, file: File, timeout: number, options?: UploadOptions): Promise<void> {
+async function putDirect(intent: EvidenceUploadIntent, file: File, timeout: number, options?: UploadOptions): Promise<void> {
+  const { uploadUrl: url, requiredHeaders: headers } = intent;
   if (options?.onProgress) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const cancel = () => xhr.abort();
-      const finish = (error?: Error) => { options.signal?.removeEventListener("abort", cancel); if (error) reject(error); else resolve(); };
+      let idleTimer: number | undefined;
+      const trackActivity = () => {
+        window.clearTimeout(idleTimer);
+        if (intent.supportsRelay) idleTimer = window.setTimeout(cancel, 20_000);
+      };
+      const finish = (error?: Error) => {
+        window.clearTimeout(idleTimer);
+        options.signal?.removeEventListener("abort", cancel);
+        if (error) reject(error);
+        else resolve();
+      };
       xhr.open("PUT", url); xhr.timeout = timeout;
       for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
-      xhr.upload.onprogress = (event) => { if (event.lengthComputable) options.onProgress?.(Math.round(event.loaded / event.total * 100)); };
+      xhr.upload.onprogress = (event) => {
+        trackActivity();
+        if (event.lengthComputable && event.total > 0) options.onProgress?.(Math.round(event.loaded / event.total * 100));
+      };
       xhr.onload = () => finish(xhr.status >= 200 && xhr.status < 300 ? undefined : new Error(`“${file.name}”上传失败（HTTP ${xhr.status}），可重试此文件。`));
       xhr.onerror = () => finish(new Error(`“${file.name}”上传连接中断，请检查网络或对象存储跨域配置后重试。`));
       xhr.ontimeout = () => finish(new Error(`“${file.name}”上传超时，可逐件重试或补充链接、文字证据。`));
@@ -70,6 +86,7 @@ async function putDirect(url: string, headers: Record<string, string>, file: Fil
       options.signal?.addEventListener("abort", cancel, { once: true });
       if (options.signal?.aborted) { finish(new Error("文件上传已取消。")); return; }
       xhr.send(file);
+      if (xhr.readyState !== XMLHttpRequest.DONE) trackActivity();
     });
   }
   let response: Response;

@@ -38,6 +38,36 @@ describe("upload transport", () => {
     await expect(putEvidenceFile(target, file, { signal: controller.signal })).rejects.toThrow();
     expect(send.mock.calls.map(([url]) => url)).toEqual([target.uploadUrl, target.uploadUrl]);
   });
+
+  it("switches a stalled direct transfer to the same authenticated upload after 20 seconds without progress", async () => {
+    vi.useFakeTimers();
+    let emitProgress!: () => void;
+    class StalledRequest {
+      static DONE = 4;
+      readyState = 1;
+      onabort?: () => void;
+      upload: { onprogress?: (event: Partial<ProgressEvent>) => void } = {};
+      open() {}
+      setRequestHeader() {}
+      send() { emitProgress = () => this.upload.onprogress?.({ lengthComputable: true, loaded: 2, total: 4 }); }
+      abort() { this.onabort?.(); }
+    }
+    vi.stubGlobal("XMLHttpRequest", StalledRequest);
+    const send = vi.fn<typeof fetch>().mockResolvedValueOnce(json({ csrfToken: "test" })).mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", send);
+    const onProgress = vi.fn(), onRelay = vi.fn();
+    const complete = putEvidenceFile(target, file, { onProgress, onRelay });
+    await vi.advanceTimersByTimeAsync(15_000);
+    emitProgress();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await complete;
+    expect(onRelay).toHaveBeenCalledOnce();
+    expect(onProgress.mock.calls.flat()).toEqual([50, 0, 100]);
+    expect(send.mock.calls[1]![0]).toBe("/api/attachments/proof-1/versions/2/upload");
+    expect(send.mock.calls[1]![1]!.body).toBe(file);
+  });
 });
 
 describe("evidence completion", () => {

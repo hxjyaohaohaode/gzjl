@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { hashEvidenceFile } from "./evidence-hash.js";
 import { hashFileSlices } from "./evidence-hash-core.js";
 
 describe("bounded evidence hashing", () => {
@@ -15,5 +16,14 @@ describe("bounded evidence hashing", () => {
   it("stops promptly on cancellation between slices", async () => {
     const controller = new AbortController();
     await expect(hashFileSlices(new Blob([new Uint8Array(3_000_000)]), () => controller.abort(), controller.signal)).rejects.toThrow();
+  });
+  it("verifies the same bytes when a mobile browser blocks module workers", async () => {
+    vi.stubGlobal("Worker", class { constructor() { throw new DOMException("Blocked", "SecurityError"); } });
+    try {
+      const bytes = Buffer.from("手机附件校验");
+      expect(await hashEvidenceFile(new File([bytes], "记录.txt"))).toBe(createHash("sha256").update(bytes).digest("hex"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

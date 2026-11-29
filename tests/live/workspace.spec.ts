@@ -81,8 +81,21 @@ test("real API, database and file bytes connect the employee and management work
     await wizardStep(employee, 1);
     await employee.getByLabel("工作内容").fill(`真实验收交付${suffix}`);
     await wizardStep(employee, 2);
-    await employee.locator('.work-direct-file input[type="file"]').setInputFiles({ name: "真实字节.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") });
+    const selectWorkFiles = async (files: { name: string; mimeType: string; buffer: Buffer }[]) => {
+      const chooser = employee.waitForEvent("filechooser");
+      await employee.locator(".work-direct-file").click();
+      await (await chooser).setFiles(files);
+    };
+    await selectWorkFiles([{ name: "真实字节.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=", "base64") }]);
     await expect(employee.getByRole("img", { name: "待上传图片：真实字节.png" })).toBeVisible();
+    await selectWorkFiles([
+      { name: "交付说明.txt", mimeType: "text/plain", buffer: Buffer.from("手机工时附件验收") },
+      { name: "误选.txt", mimeType: "text/plain", buffer: Buffer.from("remove") },
+      { name: "空文件.txt", mimeType: "text/plain", buffer: Buffer.alloc(0) },
+    ]);
+    await expect(employee.getByRole("alert")).toContainText("是空文件");
+    await employee.getByRole("button", { name: "移除文件 误选.txt" }).click();
+    await expect(employee.locator(".evidence-local-preview header strong")).toHaveText(["真实字节.png", "交付说明.txt"]);
     await wizardStep(employee, 3);
     await employee.getByLabel("关联项目（可选）", { exact: true }).selectOption(projectId);
     await employee.getByLabel("关联 手机和桌面真实交付任务", { exact: true }).check();
@@ -94,13 +107,32 @@ test("real API, database and file bytes connect the employee and management work
     await employee.getByLabel("更新 跨项目同步验收 的进度").check();
     await employee.getByLabel("跨项目同步验收完成度", { exact: true }).fill("50");
     await wizardStep(employee, 4);
+    await expect(employee.locator(".fx-work-review")).toContainText("真实字节.png、交付说明.txt");
+    await employee.getByRole("button", { name: "保存云端计划" }).click();
+    await expect(employee.getByRole("alert")).toContainText("已有待保存的证据");
+    const storageRequests = "http://127.0.0.1:3101/**";
+    let disconnectedWorkUpload = false;
+    await employee.route(storageRequests, (route) => {
+      if (!disconnectedWorkUpload && route.request().method() === "PUT") {
+        disconnectedWorkUpload = true;
+        return route.abort("connectionreset");
+      }
+      return route.continue();
+    });
     expect(await employee.locator("form").filter({ has: employee.getByRole("button", { name: "保存真实工时草稿" }) }).locator("input, textarea, select").evaluateAll((fields) => fields.filter((field) => !(field as HTMLInputElement).checkValidity()).map((field) => ({ html: field.outerHTML, error: (field as HTMLInputElement).validationMessage })))).toEqual([]);
     await employee.getByRole("button", { name: "保存真实工时草稿" }).click();
     await expect(employee.getByText("已保存 1 段工作。", { exact: true })).toBeVisible();
     const { items: records } = await call(employee.request, "GET", "/api/work-sessions?limit=10");
     const record = records.find((item: { content: string }) => item.content === `真实验收交付${suffix}`);
     const proof = await call(employee.request, "GET", `/api/work-sessions/${record.id}/attachments`);
-    expect(proof.items[0]).toMatchObject({ status: "available", kind: "file", originalName: "真实字节.png" });
+    expect(disconnectedWorkUpload).toBe(true);
+    await employee.unroute(storageRequests);
+    expect(proof.items).toHaveLength(2);
+    const png = proof.items.find((item: { originalName: string }) => item.originalName === "真实字节.png");
+    const note = proof.items.find((item: { originalName: string }) => item.originalName === "交付说明.txt");
+    expect(png).toMatchObject({ status: "available", kind: "file" });
+    expect(note).toMatchObject({ status: "available", kind: "file" });
+    expect(await (await employee.request.get(`/api/attachments/${note.id}/open?mode=download`)).text()).toBe("手机工时附件验收");
     const tree = await call(owner.request, "GET", `/api/projects/${projectId}/tree`);
     expect(Number(tree.nodes.find((item: { id: string }) => item.id === node.id).progress)).toBe(75);
     const secondTree = await call(owner.request, "GET", "/api/projects/" + secondProject.project.id + "/tree");
@@ -123,7 +155,7 @@ test("real API, database and file bytes connect the employee and management work
     await openApprovalCards(owner);
     await owner.getByRole("button", { name: "查看工作与附件" }).click();
     await expect(owner.getByText("真实字节.png", { exact: true }).first()).toBeVisible();
-    const downloaded = await owner.request.get(`/api/attachments/${proof.items[0].id}/open?mode=download`);
+    const downloaded = await owner.request.get(`/api/attachments/${png.id}/open?mode=download`);
     expect(downloaded.ok()).toBe(true);
     expect((await downloaded.body()).toString("base64")).toBe("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=");
     await owner.getByRole("button", { name: "批准", exact: true }).click();
@@ -146,15 +178,18 @@ test("real API, database and file bytes connect the employee and management work
     await expect(owner.getByText("新建结算周期", { exact: true })).toHaveCount(0);
     await expect(owner.getByRole("button", { name: "计算并查看薪资总览" })).toHaveCount(0);
     await employee.getByRole("button", { name: "申请报销", exact: true }).click();
-    await employee.getByLabel("报销事项", { exact: true }).fill(`交通报销${suffix}`);
+    const claimTitle = `交通报销${suffix}${"InvoiceNumber12345".repeat(5)}`;
+    await employee.getByLabel("报销事项", { exact: true }).fill(claimTitle);
     await employee.getByLabel("发生日期").fill(new Date().toISOString().slice(0, 10));
     await employee.getByLabel("报销金额").fill("128.35");
     await employee.getByLabel("用途说明").fill("隔离环境的客户现场交通凭证验收");
     await employee.getByRole("button", { name: "保存草稿并添加凭证" }).click();
+    const claimHeading = employee.locator(".reimbursement-summary strong").filter({ hasText: claimTitle });
+    await expect(claimHeading).toBeVisible();
+    expect(await claimHeading.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
     await employee.getByRole("button", { name: "提交报销审批" }).click();
     await expect(employee.getByRole("alert")).toContainText("请先添加至少一项");
     // Exercise the real authenticated relay with the browser-to-storage path offline.
-    const storageRequests = "http://127.0.0.1:3101/**";
     await employee.route(storageRequests, (route) =>
       route.request().method() === "PUT" ? route.abort("connectionreset") : route.continue());
     const intent = employee.waitForResponse((response) => response.url().includes("/attachments/upload-intent") && response.status() === 201);
@@ -233,7 +268,19 @@ test("real API, database and file bytes connect the employee and management work
           await expect(page.getByRole("region", { name: "真实权限查询" })).toContainText("当前有效成员授权");
         }
         if (testInfo.project.use.isMobile && path === "/calendar") {
+          const filters = page.getByRole("button", { name: "日期与筛选" });
+          await expect(filters).toHaveAttribute("aria-expanded", "false");
+          await expect(page.locator(".calendar-shell")).toBeInViewport();
+          await page.getByRole("button", { name: "周", exact: true }).click();
+          const week = page.locator(".calendar-week-scroll");
+          expect(await week.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+          await page.getByRole("button", { name: "月", exact: true }).click();
+          await page.locator(".calendar-day-meta").nth(10).click();
+          await expect(page.locator(".calendar-day-view")).toBeVisible();
+          await filters.click();
           await expect.poll(() => page.locator(".calendar-mini-days button").first().evaluate((button) => Math.round(button.getBoundingClientRect().height * 100) / 100)).toBeGreaterThanOrEqual(44);
+          await page.locator(".calendar-mini-days button.is-selected").click();
+          await expect(filters).toHaveAttribute("aria-expanded", "false");
         }
         if (path === "/projects") {
           for (const button of await page.locator(".project-join-button").all()) {

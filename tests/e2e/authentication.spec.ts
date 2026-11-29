@@ -2634,6 +2634,9 @@ test("calendar keeps project milestones opt-in and loads their permitted date ra
   await expect(page).not.toHaveURL(/\/login(?:[?#].*)?$/);
   await page.goto("/calendar");
   await expect(page.getByText("发布验收", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".calendar-workbench")).toBeVisible();
+  const filters = page.getByRole("button", { name: "日期与筛选" });
+  if (await filters.isVisible()) await filters.click();
   await page.getByRole("button", { name: "显示项目里程碑" }).click();
   await expect.poll(() => requestedMilestones).toBe(true);
   await expect(page.getByText("发布验收", { exact: true })).toBeVisible();
@@ -5113,6 +5116,9 @@ test("calendar exposes mini navigation and reserves drag scheduling for drafts",
   await page.goto("/calendar");
   await page.getByRole("button", { name: "周", exact: true }).click();
   await expect.poll(() => sawCalendarRangeRead).toBe(true);
+  await expect(page.locator(".calendar-workbench")).toBeVisible();
+  const filters = page.getByRole("button", { name: "日期与筛选" });
+  if (await filters.isVisible()) await filters.click();
   await expect(page.locator(".calendar-mini")).toBeVisible();
   await expect(page.getByText("草稿可改期")).toBeVisible();
   await expect(page.getByText("云端计划", { exact: true })).toBeVisible();

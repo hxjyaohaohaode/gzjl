@@ -986,6 +986,8 @@ input[type="file"]::file-selector-button {
 
 .calendar-week-heading {
   position: relative;
+  min-width: 0;
+  text-align: start;
   padding: 1rem 0.75rem;
   border-right: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -1192,12 +1194,16 @@ input[type="file"]::file-selector-button {
 
 .calendar-day-meta {
   display: flex;
+  width: 100%;
   min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 0.3rem;
   margin-bottom: 0.45rem;
 }
+
+.calendar-index-toggle,
+.calendar-month-count { display: none; }
 
 .calendar-day-meta small {
   min-width: 0;
@@ -3232,11 +3238,21 @@ input[type="file"]::file-selector-button {
   cursor: pointer;
 }
 
-.work-direct-file input[type="file"] {
-  min-width: 0;
-  max-width: 13rem;
-  font-size: 0.62rem;
+.work-direct-file {
+  position: relative;
+  justify-content: center;
+  min-height: 44px;
+  border: 1px solid var(--border);
+  color: var(--accent-strong);
+  font-size: .85rem;
 }
+.work-direct-file input[type="file"] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.work-direct-file:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.work-direct-file[data-disabled="true"] { opacity: .6; cursor: default; }
+.work-file-help, .work-file-error { margin-block: .4rem; font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
+.work-file-help { color: var(--text-muted); }
+.work-file-error { color: var(--danger); }
+.fx-work-review dd { min-width: 0; overflow-wrap: anywhere; }
 
 .work-segment-card {
   display: grid;
@@ -8532,11 +8548,11 @@ body,
 .reimbursement-heading p, .reimbursement-empty { color: var(--text-muted); font-size: .85rem; margin-block: .4rem .8rem; }
 .reimbursement-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin-block: 1rem; }
 .reimbursement-form label { display: grid; gap: .4rem; min-width: 0; font-size: .85rem; }
-.reimbursement-input { border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: .65rem; padding: .65rem; min-height: 44px; }
+.reimbursement-input { width: 100%; min-width: 0; max-width: 100%; border: 1px solid var(--border); background: var(--surface); color: var(--text); border-radius: .65rem; padding: .65rem; min-height: 44px; }
 .reimbursement-wide { grid-column: 1 / -1; }
 .reimbursement-list { display: grid; gap: .65rem; }
 .reimbursement-list > article { border: 1px solid var(--border); border-radius: .9rem; min-width: 0; }
-.reimbursement-summary { display: flex; width: 100%; justify-content: space-between; text-align: left; gap: .8rem; padding: .9rem; }
+.reimbursement-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; width: 100%; align-items: start; text-align: left; white-space: normal; gap: .8rem; padding: .9rem; }
 .reimbursement-summary > span { min-width: 0; }
 .reimbursement-summary strong, .reimbursement-summary small { display: block; }
 .reimbursement-summary small { margin-top: .4rem; color: var(--text-muted); }
@@ -8545,6 +8561,9 @@ body,
 .reimbursement-detail > p { white-space: pre-wrap; margin-bottom: .75rem; }
 .reimbursement-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .75rem; }
 .reimbursement-error { color: var(--danger); margin-block: .8rem; }
+.evidence-list-heading { display: flex; flex-wrap: wrap; align-items: start; gap: .45rem .8rem; }
+.evidence-list-summary { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.evidence-list-actions { display: flex; flex-wrap: wrap; max-width: 100%; gap: .25rem; }
 @container (max-width: 760px) {
   .work-editor-grid { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .work-editor-preview { border-left: 0; border-top: 1px solid var(--border); }
@@ -8562,8 +8581,36 @@ body,
   .analytics-chart-tool { min-width: 44px; min-height: 44px; }
   .analytics-chart-frame { padding-top: 2.8rem; }
   .analytics-chart-canvas { height: clamp(17rem, 65vw, 22rem); }
-  .reimbursement-summary { flex-wrap: wrap; }
+  .reimbursement-summary { grid-template-columns: minmax(0, 1fr); gap: .4rem; }
+  .reimbursement-history > summary { min-height: 44px; padding-block: .65rem; cursor: pointer; }
+  .reimbursement-history :is(input, select) { max-width: 100%; }
+  .evidence-list-summary { flex-basis: 100%; }
+  .evidence-list-actions :is(button, a), .evidence-local-preview > header button { min-height: 44px; min-width: 44px; }
   .reimbursement-actions > button { flex: 1 1 8rem; min-height: 44px; }
+  .calendar-workbench { gap: .65rem; grid-template-columns: minmax(0, 1fr); }
+  .calendar-index-toggle {
+    display: flex; min-height: 44px; align-items: center; gap: .6rem;
+    border: 1px solid var(--border); border-radius: .75rem; padding: .6rem .8rem;
+    background: var(--surface); color: var(--text); font-size: .85rem; font-weight: 700;
+  }
+  .calendar-index-toggle svg:last-child { margin-inline-start: auto; }
+  .calendar-index-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+  .calendar-side-index[data-open="false"] { display: none; }
+  .calendar-week-grid {
+    min-width: 0; grid-template-columns: 4.25rem minmax(0, 1fr);
+    grid-template-rows: repeat(7, auto); grid-auto-flow: column;
+  }
+  .calendar-week-heading { align-self: stretch; padding: .55rem .45rem; white-space: normal; }
+  .calendar-week-heading small { white-space: normal; overflow-wrap: anywhere; }
+  .calendar-week-column { min-width: 0; min-height: 4.5rem; padding: .4rem; border-right: 0; border-bottom: 1px solid var(--border); }
+  .calendar-week-column :is(.calendar-event strong, .calendar-milestone strong, .calendar-milestone small) { white-space: normal; overflow-wrap: anywhere; }
+  .calendar-week-heading small.calendar-official-label { top: .35rem; right: .25rem; }
+  .calendar-month-day { min-height: 4.4rem; padding: .15rem; }
+  .calendar-month-day .calendar-day-meta { min-height: 100%; margin: 0; flex-direction: column; justify-content: flex-start; gap: .12rem; padding-block: .2rem; }
+  .calendar-day-almanac { max-width: 100%; flex-wrap: wrap; justify-content: center; gap: .12rem; }
+  .calendar-day-meta small { white-space: normal; overflow-wrap: anywhere; font-size: .62rem; }
+  .calendar-month-day :is(.calendar-milestone, .calendar-event) { display: none; }
+  .calendar-month-count { display: block; font-size: .63rem; color: var(--accent-strong); font-weight: 750; }
 }
 @media (prefers-reduced-motion: reduce) {
   .analytics-chart-frame *, .reimbursement-panel * { scroll-behavior: auto; }

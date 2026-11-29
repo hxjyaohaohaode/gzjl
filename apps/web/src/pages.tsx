@@ -62,6 +62,7 @@ import {
   lazy,
   Suspense,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -2923,10 +2924,16 @@ interface EvidenceCapabilities {
   references: { url: boolean; text: boolean };
 }
 
+const evidenceCapabilitiesQuery = {
+  queryKey: ["evidence-capabilities"],
+  queryFn: () => api<EvidenceCapabilities>("/api/evidence/capabilities"),
+};
+
 type EvidenceUploadState =
   | "queued"
   | "hashing"
   | "uploading"
+  | "relaying"
   | "verifying"
   | "complete"
   | "failed";
@@ -2962,46 +2969,47 @@ async function uploadNewWorkEvidenceFile(
   sessionId: string,
   file: File,
   visibility: string,
-  capabilities: EvidenceCapabilities | undefined,
+  getCapabilities: () => Promise<EvidenceCapabilities>,
   receipt: EvidenceUploadReceipt,
+  report: (message: string) => void,
 ): Promise<void> {
   if (receipt.attachmentId && receipt.bytesUploaded) {
+    report(`正在核验「${file.name}」`);
     await completeEvidenceUpload(receipt.attachmentId);
     return;
   }
-  if (!capabilities?.fileUploads.available) {
+  const { fileUploads } = await getCapabilities();
+  if (!fileUploads.available) {
     throw new Error(
-      capabilities?.fileUploads.unavailableReason ||
+      fileUploads.unavailableReason ||
         "文件对象存储尚未配置；工作记录已保存，可稍后补传文件。",
     );
   }
-  if (file.size > capabilities.fileUploads.maxBytes) {
+  if (file.size > fileUploads.maxBytes) {
     throw new Error(
-      `“${file.name}”超过单件 ${formatFileSize(capabilities.fileUploads.maxBytes)} 的安全上限。`,
+      `“${file.name}”超过单件 ${formatFileSize(fileUploads.maxBytes)} 的安全上限。`,
     );
   }
-  if (!crypto.subtle) {
-    throw new Error("当前浏览器不支持文件完整性校验。 ");
-  }
-  const sha256 = await hashEvidenceFile(file);
+  report(`正在准备「${file.name}」`);
   const intent = receipt.attachmentId
     ? await api<EvidenceUploadIntent>(`/api/attachments/${receipt.attachmentId}/upload-url`, { method: "POST" })
-    : await api<EvidenceUploadIntent>(
-    `/api/work-sessions/${sessionId}/attachments/upload-intent`,
-    {
-      method: "POST",
-      body: {
-        originalName: file.name,
-        mimeType: file.type || "application/octet-stream",
-        sizeBytes: file.size,
-        sha256,
-        visibility,
-      },
-    },
-  );
+    : await api<EvidenceUploadIntent>(`/api/work-sessions/${sessionId}/attachments/upload-intent`, {
+        method: "POST",
+        body: {
+          originalName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          sizeBytes: file.size,
+          sha256: await hashEvidenceFile(file, (value) => report(`正在校验「${file.name}」 ${value}%`)),
+          visibility,
+        },
+      });
   receipt.attachmentId = intent.attachment.id;
-  await putEvidenceFile(intent, file);
+  await putEvidenceFile(intent, file, {
+    onProgress: (value) => report(`正在上传「${file.name}」 ${value}%`),
+    onRelay: () => report(`正在通过工作台上传「${file.name}」`),
+  });
   receipt.bytesUploaded = true;
+  report(`正在核验「${file.name}」`);
   await completeEvidenceUpload(intent.attachment.id);
 }
 
@@ -3016,7 +3024,8 @@ async function persistNewWorkEvidence(
   session: WorkSession,
   pending: PendingWorkEvidence,
   visibility: string,
-  capabilities: EvidenceCapabilities | undefined,
+  getCapabilities: () => Promise<EvidenceCapabilities>,
+  report: (message: string) => void,
 ): Promise<FailedWorkEvidence[]> {
   if (session.recordKind === "plan") return [];
   const operations: Array<{ label: string; run: () => Promise<unknown> }> = [];
@@ -3052,7 +3061,7 @@ async function persistNewWorkEvidence(
     const receipt: EvidenceUploadReceipt = {};
     operations.push({
       label: file.name,
-      run: () => uploadNewWorkEvidenceFile(session.id, file, visibility, capabilities, receipt),
+      run: () => uploadNewWorkEvidenceFile(session.id, file, visibility, getCapabilities, receipt, report),
     });
   }
   const failures: FailedWorkEvidence[] = [];
@@ -3066,20 +3075,32 @@ async function persistNewWorkEvidence(
   return failures;
 }
 
+function PlanEvidenceNotice({ evidence, onClear }: { evidence: PendingWorkEvidence; onClear: () => void }) {
+  return <div className="work-plan-evidence-note">
+    这一段尚未结束，将作为私人计划保存。结束后可转换为真实工时，再补充证据并提交审核。
+    {hasPendingWorkEvidence(evidence) && <>
+      <p className="work-file-help">本段已有待保存的证据。可返回调整工作时间，或移除证据后保存计划。</p>
+      <Button type="button" size="compact" variant="secondary" onClick={onClear}>移除本段待保存的证据</Button>
+    </>}
+  </div>;
+}
+
 function DirectEvidenceFields({
   value,
   onChange,
-  fileUploadsAvailable,
+  fileUploads,
 }: {
   value: PendingWorkEvidence;
   onChange: (value: PendingWorkEvidence) => void;
-  fileUploadsAvailable: boolean;
+  fileUploads: EvidenceCapabilities["fileUploads"] | undefined;
 }) {
+  const helpId = useId();
+  const [fileErrors, setFileErrors] = useState<string[]>([]);
   return (
     <div className="work-direct-evidence">
       <div className="work-direct-evidence-head">
         <strong>本段证据（必填）</strong>
-        <span>文件、链接或文字至少一项；文件支持图片、视频、PDF、README 及其他任意格式</span>
+        <span>选择文件、填写链接或文字，至少一项</span>
       </div>
       <div className="work-direct-evidence-grid">
         <input
@@ -3099,34 +3120,43 @@ function DirectEvidenceFields({
           value={value.text}
         />
       </div>
-      <label className="work-direct-file">
-        <Paperclip size={15} />
+      <label className="work-direct-file" data-disabled={fileUploads?.available === false}>
+        <Paperclip size={17} aria-hidden="true" />
         <span>
-          {value.files.length
-            ? `已选择 ${value.files.length} 个文件`
-            : fileUploadsAvailable
-              ? "选择文件（可多选）"
-              : "文件存储未配置，仍可保存链接和文字"}
+          {value.files.length ? `继续添加文件（已选 ${value.files.length} 个）` : "选择文件（可多选）"}
         </span>
         <input
-          accept="*/*"
-          aria-describedby="direct-evidence-file-help"
-          disabled={!fileUploadsAvailable}
+          aria-describedby={helpId}
+          disabled={fileUploads?.available === false}
           multiple
-          onChange={(event) =>
-            onChange({ ...value, files: Array.from(event.target.files ?? []) })
-          }
+          onChange={(event) => {
+            const selected = Array.from(event.currentTarget.files ?? []);
+            event.currentTarget.value = "";
+            if (!selected.length) return;
+            const errors: string[] = [];
+            const valid = selected.filter((file) => {
+              if (file.size === 0) errors.push(`「${file.name}」是空文件，请重新选择。`);
+              else if (fileUploads && file.size > fileUploads.maxBytes) errors.push(`「${file.name}」超过单件上限 ${formatFileSize(fileUploads.maxBytes)}。`);
+              else return true;
+              return false;
+            });
+            setFileErrors(errors);
+            if (valid.length) onChange({ ...value, files: [...value.files, ...valid] });
+          }}
           type="file"
         />
       </label>
-      <span className="sr-only" id="direct-evidence-file-help">
-        支持 PDF、TXT、README、ZIP、Office 文档、图片、音视频及其他任意文件格式
-      </span>
+      <p className="work-file-help" id={helpId}>
+        {fileUploads?.available === false ? fileUploads.unavailableReason || "暂时无法上传文件，可添加链接或文字。" :
+          `${value.files.length ? `已选 ${value.files.length} 个文件，` : ""}保存工时草稿时上传并核验。${fileUploads ? `单件上限 ${formatFileSize(fileUploads.maxBytes)}。` : ""}`}
+      </p>
+      {fileErrors.length > 0 && <p className="work-file-error" role="alert">{fileErrors.join(" ")}</p>}
       {value.files.length ? (
         <div className="evidence-local-preview-grid" aria-label="待上传证据详情">
           {value.files.map((file, index) => (
             <LocalEvidenceFilePreview
               file={file}
+              onRemove={() => onChange({ ...value, files: value.files.filter((_, position) => position !== index) })}
               key={`${file.name}-${file.lastModified}-${index}`}
             />
           ))}
@@ -3143,7 +3173,9 @@ function evidenceUploadStateLabel(state: EvidenceUploadState): string {
     case "hashing":
       return "正在校验文件";
     case "uploading":
-      return "正在直传";
+      return "正在上传";
+    case "relaying":
+      return "正在通过工作台上传";
     case "verifying":
       return "正在核验";
     case "complete":
@@ -3607,9 +3639,11 @@ function EvidenceTextPreview({ item }: { item: EvidenceAttachment }) {
 function LocalEvidenceFilePreview({
   file,
   hideHeader = false,
+  onRemove,
 }: {
   file: File;
   hideHeader?: boolean;
+  onRemove?: () => void;
 }) {
   const [textPreview, setTextPreview] = useState<string | null>(null);
   const [objectUrl, setObjectUrl] = useState("");
@@ -3626,9 +3660,9 @@ function LocalEvidenceFilePreview({
   useEffect(() => {
     let active = true;
     if (kind !== "text" || file.size > 1_000_000) return;
-    void file.text().then((value) => {
+    void Promise.resolve().then(() => file.slice(0, 32_000).text()).then((value) => {
       if (active) setTextPreview(value.slice(0, 8_000));
-    });
+    }).catch(() => { if (active) setTextPreview("暂时无法预览文字，可继续上传文件。"); });
     return () => {
       active = false;
     };
@@ -3638,7 +3672,9 @@ function LocalEvidenceFilePreview({
       {!hideHeader ? (
         <header>
           <span><strong>{file.name}</strong><small>{file.type || "未知格式"} · {formatFileSize(file.size)} · 修改于 {new Date(file.lastModified).toLocaleString("zh-CN")}</small></span>
-          <Badge tone={kind === "download" ? "neutral" : "info"}>{kind === "download" ? "上传后下载查看" : "可预览"}</Badge>
+          {onRemove
+            ? <Button aria-label={`移除文件 ${file.name}`} onClick={onRemove} size="compact" type="button" variant="ghost">移除</Button>
+            : <Badge tone={kind === "download" ? "neutral" : "info"}>{kind === "download" ? "上传后下载查看" : "可预览"}</Badge>}
         </header>
       ) : null}
       {kind === "image" && objectUrl ? <img alt={`待上传图片：${file.name}`} src={objectUrl} /> : null}
@@ -3713,8 +3749,7 @@ export function EvidencePanel({
     enabled: open,
   });
   const capabilities = useQuery({
-    queryKey: ["evidence-capabilities"],
-    queryFn: () => api<EvidenceCapabilities>("/api/evidence/capabilities"),
+    ...evidenceCapabilitiesQuery,
     enabled: open,
   });
   const versionHistory = useQuery({
@@ -3754,19 +3789,7 @@ export function EvidencePanel({
         `“${queued.file.name}”超过单件 ${formatFileSize(fileUploads.maxBytes)} 的安全上限。`,
       );
     }
-    if (!crypto.subtle) {
-      throw new Error("当前浏览器不支持文件完整性校验，请使用受支持的现代浏览器。 ");
-    }
-    updateQueuedFile(queued.id, { state: "hashing" });
-    const sha256 = await hashEvidenceFile(queued.file, (progress) => updateQueuedFile(queued.id, { progress }));
-    const fileInput = {
-      originalName: queued.file.name,
-      // Empty browser types are common for code and specialized artefacts.
-      // The server stores every file as opaque binary for safe download.
-      mimeType: queued.file.type || "application/octet-stream",
-      sizeBytes: queued.file.size,
-      sha256,
-    };
+    if (queued.file.size === 0) throw new Error(`「${queued.file.name}」是空文件，请重新选择。`);
     let intent: EvidenceUploadIntent;
     if (queued.attachmentId) {
       intent = await api<EvidenceUploadIntent>(
@@ -3774,6 +3797,13 @@ export function EvidencePanel({
         { method: "POST" },
       );
     } else {
+      updateQueuedFile(queued.id, { state: "hashing", progress: 0 });
+      const fileInput = {
+        originalName: queued.file.name,
+        mimeType: queued.file.type || "application/octet-stream",
+        sizeBytes: queued.file.size,
+        sha256: await hashEvidenceFile(queued.file, (progress) => updateQueuedFile(queued.id, { progress })),
+      };
       intent = await api<EvidenceUploadIntent>(
         replacementFor
           ? `/api/attachments/${replacementFor}/replacement-intent`
@@ -3796,9 +3826,13 @@ export function EvidencePanel({
     }
     updateQueuedFile(queued.id, {
       state: "uploading",
+      progress: 0,
       attachmentId: intent.attachment.id,
     });
-    await putEvidenceFile(intent, queued.file, { onProgress: (progress) => updateQueuedFile(queued.id, { progress }) });
+    await putEvidenceFile(intent, queued.file, {
+      onProgress: (progress) => updateQueuedFile(queued.id, { progress }),
+      onRelay: () => updateQueuedFile(queued.id, { state: "relaying" }),
+    });
     updateQueuedFile(queued.id, { state: "verifying", bytesUploaded: true });
     await completeEvidenceUpload(intent.attachment.id);
     updateQueuedFile(queued.id, { state: "complete" });
@@ -3926,34 +3960,34 @@ export function EvidencePanel({
             <p className="text-xs text-[var(--text-muted)]">
               正在确认文件存储能力…
             </p>
+          ) : capabilities.isError && !fileUploads ? (
+            <ErrorMessage error={capabilities.error} onRetry={() => void capabilities.refetch()} retrying={capabilities.isFetching} />
           ) : fileUploads?.available ? (
             <>
               <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  accept="*/*"
-                  aria-label={replacementFor ? "选择替换文件" : "选择工作证据文件"}
-                  disabled={upload.isPending}
-                  className="block min-w-0 flex-1 text-sm"
-                  multiple={!replacementFor}
-                  onChange={(event) => {
-                    const selected = Array.from(event.currentTarget.files ?? []);
-                    if (!selected.length) return;
-                    const files = replacementFor ? selected.slice(0, 1) : selected;
-                    const queued = files.map((file) => ({
-                      id: crypto.randomUUID(),
-                      file,
-                      state: "queued" as const,
-                    }));
-                    setQueuedFiles((current) =>
-                      replacementFor
-                        ? queued
-                        : [...current, ...queued],
-                    );
-                    event.currentTarget.value = "";
-                    upload.mutate(queued);
-                  }}
-                  type="file"
-                />
+                <label className="work-direct-file" data-disabled={upload.isPending}>
+                  <Paperclip size={17} aria-hidden="true" />
+                  <span>{replacementFor ? "选择替换文件" : "选择文件（可多选）"}</span>
+                  <input
+                    aria-label={replacementFor ? "选择替换文件" : "选择工作证据文件"}
+                    disabled={upload.isPending}
+                    multiple={!replacementFor}
+                    onChange={(event) => {
+                      const selected = Array.from(event.currentTarget.files ?? []);
+                      if (!selected.length) return;
+                      const files = replacementFor ? selected.slice(0, 1) : selected;
+                      const queued = files.map((file) => ({
+                        id: crypto.randomUUID(),
+                        file,
+                        state: "queued" as const,
+                      }));
+                      setQueuedFiles((current) => replacementFor ? queued : [...current, ...queued]);
+                      event.currentTarget.value = "";
+                      upload.mutate(queued);
+                    }}
+                    type="file"
+                  />
+                </label>
                 <Button
                   disabled={
                     !queuedFiles.some(
@@ -4221,7 +4255,6 @@ export function EvidencePanel({
               remove.error ??
               updateEvidence.error ??
               evidence.error ??
-              capabilities.error ??
               versionHistory.error
             }
           />
@@ -4234,9 +4267,9 @@ export function EvidencePanel({
                   className="rounded-xl bg-[var(--surface)] px-3 py-2 text-sm"
                   key={item.id}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <span className="min-w-0 flex-1">
-                      <strong className="block truncate">
+                  <div className="evidence-list-heading">
+                    <span className="evidence-list-summary">
+                      <strong className="block">
                         {item.kind === "file"
                           ? item.originalName
                           : item.kind === "url"
@@ -4269,7 +4302,7 @@ export function EvidencePanel({
                         {item.note ? ` · ${item.note}` : ""}
                       </span>
                     </span>
-                    <span className="flex shrink-0 flex-wrap gap-1">
+                    <span className="evidence-list-actions">
                       <Button
                         onClick={() => {
                           setEditingEvidence(item);
@@ -4761,7 +4794,9 @@ export function WorkPage() {
     return () => window.removeEventListener("workbench:timer-synced", synced);
   }, []);
   const [failedEvidence, setFailedEvidence] = useState<FailedWorkEvidence[]>([]);
+  const [evidenceProgress, setEvidenceProgress] = useState("");
   const retryEvidence = useMutation({
+    onSettled: () => setEvidenceProgress(""),
     mutationFn: async () => {
       const remaining: FailedWorkEvidence[] = [];
       for (const item of failedEvidence) {
@@ -4878,8 +4913,7 @@ export function WorkPage() {
     enabled: showForm || !timer.data?.timer,
   });
   const evidenceCapabilities = useQuery({
-    queryKey: ["evidence-capabilities"],
-    queryFn: () => api<EvidenceCapabilities>("/api/evidence/capabilities"),
+    ...evidenceCapabilitiesQuery,
     enabled: showForm && !editingSession && !correctionSession,
   });
   const linkedProjectTree = useQuery({
@@ -5176,6 +5210,10 @@ export function WorkPage() {
             : ("fact" as const),
         input: segment.input,
       }));
+      const planWithEvidence = entries.findIndex((entry, index) => entry.recordKind === "plan" && hasPendingWorkEvidence(allSegments[index]!.evidence));
+      if (planWithEvidence !== -1) {
+        throw new Error(`第 ${planWithEvidence + 1} 段已有待保存的证据。已结束的工作请选择“保存真实工时草稿”。如需保存为计划，请先在“证据与可见性”移除该段证据。`);
+      }
       // A fast save can finish before the 400ms recovery debounce. Persist the
       // exact submitted snapshot first, so success can retire it without leaving
       // an older draft behind. Later edits still have a different snapshot and
@@ -5209,12 +5247,14 @@ export function WorkPage() {
             session,
             allSegments[index]!.evidence,
             session.recordKind === "plan" ? "private" : manual.visibility,
-            evidenceCapabilities.data,
+            () => queryClient.fetchQuery({ ...evidenceCapabilitiesQuery, staleTime: 30_000 }),
+            setEvidenceProgress,
           )),
         );
       }
       return { savedCount: sessions.length, evidenceFailures, submittedBackup: newEntryBackup };
     },
+    onSettled: () => setEvidenceProgress(""),
     onSuccess: async (result) => {
       if (result.submittedBackup) {
         clearSubmittedWorkEditorBackup(membershipId, result.submittedBackup);
@@ -5547,6 +5587,8 @@ export function WorkPage() {
     (item) => item.recordKind !== "plan",
   );
   const editingPlan = editingSession?.recordKind === "plan";
+  const pendingFileNames = [primaryEvidence, ...additionalSegments.map((segment) => segment.evidence)]
+    .flatMap((evidence) => evidence.files.map((file) => file.name));
   const timerLabel =
     activeTimer?.status === "running"
       ? "正在计时"
@@ -5649,6 +5691,7 @@ export function WorkPage() {
           <p className="text-sm">请在离开或刷新页面前重试，避免重新选择本地文件。重试不会重复创建工作记录。</p>
           <ul className="my-3 text-sm break-words">{failedEvidence.map((item, index) => <li key={`${item.sessionId}-${index}`}>{item.label}：{item.error}</li>)}</ul>
           <Button type="button" disabled={retryEvidence.isPending} onClick={() => retryEvidence.mutate()}>{retryEvidence.isPending ? "正在重试证据…" : "重试未完成证据"}</Button>
+          {retryEvidence.isPending && evidenceProgress && <p className="work-file-help" role="status">{evidenceProgress}</p>}
         </CardContent></Card>
       ) : null}
       <WorkspaceDialog open={showForm} wide busy={create.isPending} returnFocus={manualEntryButton}
@@ -5817,20 +5860,16 @@ export function WorkPage() {
                   <div className="md:col-span-2">
                     {!Number.isFinite(manualEndTime) ? (
                       <>
-                        {hasPendingWorkEvidence(primaryEvidence) ? <DirectEvidenceFields fileUploadsAvailable={evidenceCapabilities.data?.fileUploads.available === true} onChange={setPrimaryEvidence} value={primaryEvidence} /> : null}
+                        {hasPendingWorkEvidence(primaryEvidence) ? <DirectEvidenceFields fileUploads={evidenceCapabilities.data?.fileUploads} onChange={setPrimaryEvidence} value={primaryEvidence} /> : null}
                       </>
                     ) : manualEndTime <= entryNow + 5 * 60_000 ? (
                       <DirectEvidenceFields
-                        fileUploadsAvailable={
-                          evidenceCapabilities.data?.fileUploads.available === true
-                        }
+                        fileUploads={evidenceCapabilities.data?.fileUploads}
                         onChange={setPrimaryEvidence}
                         value={primaryEvidence}
                       />
                     ) : (
-                      <div className="work-plan-evidence-note">
-                        这一段尚未结束，将作为私人计划保存；结束后转换为真实工时，再补充证据并提交审核。
-                      </div>
+                      <PlanEvidenceNotice evidence={primaryEvidence} onClear={() => setPrimaryEvidence({ url: "", text: "", files: [] })} />
                     )}
                     <section className="work-segment-batch" aria-label="同批次更多工作段">
                       <div className="work-segment-batch-head">
@@ -5947,17 +5986,13 @@ export function WorkPage() {
                             {!validEndTime ? (
                               <>
                                 <p className="work-plan-evidence-note" role="status">请填写本段有效的结束时间后继续。</p>
-                                {hasPendingWorkEvidence(segment.evidence) ? <DirectEvidenceFields fileUploadsAvailable={evidenceCapabilities.data?.fileUploads.available === true} onChange={(evidence) => updateSegment({ evidence })} value={segment.evidence} /> : null}
+                                {hasPendingWorkEvidence(segment.evidence) ? <DirectEvidenceFields fileUploads={evidenceCapabilities.data?.fileUploads} onChange={(evidence) => updateSegment({ evidence })} value={segment.evidence} /> : null}
                               </>
                             ) : planned ? (
-                              <div className="work-plan-evidence-note">
-                                本段将在结束前保持私人计划，不进入分析、审批或薪资；结束后可转换并补证据。
-                              </div>
+                              <PlanEvidenceNotice evidence={segment.evidence} onClear={() => updateSegment({ evidence: { url: "", text: "", files: [] } })} />
                             ) : (
                               <DirectEvidenceFields
-                                fileUploadsAvailable={
-                                  evidenceCapabilities.data?.fileUploads.available === true
-                                }
+                                fileUploads={evidenceCapabilities.data?.fileUploads}
                                 onChange={(evidence) => updateSegment({ evidence })}
                                 value={segment.evidence}
                               />
@@ -6390,6 +6425,8 @@ export function WorkPage() {
                     <div><dt>工作区间</dt><dd>{manual.startAt.replace("T", " ")} — {manual.endAt.replace("T", " ")}</dd></div>
                     <div><dt>工作内容</dt><dd>{manual.content || "尚未填写"}</dd></div>
                     <div><dt>工作结果</dt><dd>{manual.result || "未填写，可保留为空"}</dd></div>
+                    {!editingSession && !correctionSession && pendingFileNames.length > 0 &&
+                      <div><dt>待上传文件</dt><dd>{pendingFileNames.join("、")}</dd></div>}
                     <div><dt>项目关联</dt><dd>{linkedProjectNodes.length ? `${linkedProjectNodes.length} 个节点 · 已选主关联` : "未关联项目"}</dd></div>
                   </dl>
                 </section>
@@ -6440,6 +6477,7 @@ export function WorkPage() {
                   </Button>
                 </div>
                 <div data-wizard-step="all" className="md:col-span-2">
+                  {create.isPending && evidenceProgress && <p className="work-file-help" role="status">{evidenceProgress}</p>}
                   <ErrorMessage
                     error={
                       create.error ?? projects.error ?? linkedProjectTree.error

@@ -3,6 +3,7 @@ import { pageSlice } from "./work-visualization-model.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CalendarDays,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock3,
@@ -204,6 +205,8 @@ function MiniCalendar({
               month: "long",
               day: "numeric",
             }).format(date)}
+            aria-current={dateKey(date) === dateKey(today) ? "date" : undefined}
+            aria-pressed={dateKey(date) === dateKey(anchorDate)}
             className={cn(
               date.getMonth() !== monthStart.getMonth() && "is-outside",
               dateKey(date) === dateKey(today) && "is-today",
@@ -308,6 +311,7 @@ export function CalendarPage() {
   const [anchorDate, setAnchorDate] = useState(() => organizationWallDate());
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [showMilestones, setShowMilestones] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [dragging, setDragging] = useState<CalendarSessionSegment | null>(null);
   const reschedule = useMutation({
     mutationFn: ({
@@ -425,6 +429,11 @@ export function CalendarPage() {
     addDays(monthGridStart, index),
   );
   const isToday = (date: Date) => dateKey(date) === dateKey(today);
+  const openDay = (date: Date) => {
+    setAnchorDate(date);
+    setView("day");
+    setFiltersOpen(false);
+  };
   const movePeriod = (direction: number) =>
     setAnchorDate((date) => {
       const next = new Date(date);
@@ -527,13 +536,15 @@ export function CalendarPage() {
         <Card><div className="p-5"><ErrorMessage error={work.error} onRetry={() => void work.refetch()} retrying={work.isFetching} /></div></Card>
       ) : (
         <div className="calendar-workbench">
-          <aside className="calendar-side-index">
+          <button className="calendar-index-toggle" type="button" aria-expanded={filtersOpen} aria-controls="calendar-side-index" onClick={() => setFiltersOpen(!filtersOpen)}>
+            <CalendarDays size={17} aria-hidden="true" />
+            <span>日期与筛选{statusFilter !== "all" || showMilestones ? "（已筛选）" : ""}</span>
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+          <aside className="calendar-side-index" id="calendar-side-index" data-open={filtersOpen}>
             <MiniCalendar
               anchorDate={anchorDate}
-              onPick={(date) => {
-                setAnchorDate(date);
-                setView("day");
-              }}
+              onPick={openDay}
             />
             <div className="calendar-side-section">
               <p className="app-section-label">显示范围</p>
@@ -645,9 +656,11 @@ export function CalendarPage() {
                     {weekDays.map((date) => {
                       const almanac = getCalendarAlmanac(date);
                       return (
-                        <div
+                        <button type="button"
                         className={`calendar-week-heading ${isToday(date) ? "is-today" : ""}`}
                         key={dateKey(date)}
+                        aria-label={`查看 ${dateKey(date)} 的记录`}
+                        onClick={() => openDay(date)}
                         title={almanac.detail}
                       >
                         <span>
@@ -662,7 +675,7 @@ export function CalendarPage() {
                             {almanac.officialSchedule.status === "off" ? "休" : "班"}
                           </small>
                         ) : null}
-                        </div>
+                        </button>
                       );
                     })}
                     {weekDays.map((date) => (
@@ -702,6 +715,7 @@ export function CalendarPage() {
                   ))}
                   {monthDays.map((date) => {
                     const almanac = getCalendarAlmanac(date);
+                    const recordCount = (sessionsByDate.get(dateKey(date))?.length ?? 0) + (milestonesByDate.get(dateKey(date))?.length ?? 0);
                     return (
                       <div
                       className={cn(
@@ -713,10 +727,7 @@ export function CalendarPage() {
                       )}
                       key={dateKey(date)}
                       title={almanac.detail}
-                      onClick={() => {
-                        setAnchorDate(date);
-                        setView("day");
-                      }}
+                      onClick={() => openDay(date)}
                       onDragOver={(event) => {
                         if (dragging?.session.submissionStatus === "draft")
                           event.preventDefault();
@@ -726,7 +737,7 @@ export function CalendarPage() {
                         handleDrop(date);
                       }}
                     >
-                      <div className="calendar-day-meta">
+                      <button type="button" className="calendar-day-meta" aria-label={`查看 ${dateKey(date)} 的记录，${recordCount} 项`}>
                         <span className="calendar-day-number">{date.getDate()}</span>
                         <span className="calendar-day-almanac">
                           <small className={cn((almanac.solarTerm || almanac.festivals.length) && "is-festival")}>{almanac.lunarLabel}</small>
@@ -736,7 +747,8 @@ export function CalendarPage() {
                             </small>
                           ) : null}
                         </span>
-                      </div>
+                        {recordCount > 0 && <span className="calendar-month-count">{recordCount} 项</span>}
+                      </button>
                       {milestonesByDate
                         .get(dateKey(date))
                         ?.slice(0, 1)
