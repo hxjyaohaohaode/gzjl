@@ -1,3 +1,4 @@
+import { AnnualRoute } from "./yearbook/Annual.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Clock3 } from "lucide-react";
 import { useEffect } from "react";
@@ -194,6 +195,7 @@ export function App() {
         }
       >
         <Route index element={<HomePage me={me!} />} />
+        <Route path="annual/:year?" element={<AnnualRoute me={me!} />} />
         <Route path="work" element={<WorkPage />} />
         <Route path="calendar" element={<CalendarPage />} />
         <Route path="projects" element={<ProjectsPage me={me!} />} />

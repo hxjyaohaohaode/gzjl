@@ -1,0 +1,69 @@
+.annual-entry {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 7px 15px;
+  margin: 0 0 15px;
+  background: linear-gradient(115deg, #1634bd, #2469ec);
+  color: #fff;
+  border-radius: 15px;
+  box-shadow:
+    inset 0 1px #ffffff46,
+    0 3px 12px #11278616;
+  text-decoration: none;
+  line-height: 1.4;
+  font-size: 14px;
+}
+.annual-entry b {
+  font: bold italic 21px Arial;
+  color: #fff4cf;
+}
+.annual-entry span:last-child {
+  font-size: 17px;
+}
+.annual-screen[open] {
+  background: transparent;
+  inset: 0;
+  position: fixed;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  overflow: clip;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+}
+.annual-screen::backdrop {
+  background: #101c3736;
+  backdrop-filter: blur(10px);
+}
+.annual-screen iframe {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  width: 100%;
+  height: 100%;
+  background: none;
+}
+.annual-screen section {
+  z-index: 1;
+  background: var(--surface, #fff);
+  color: var(--text, #13234d);
+  padding: 26px;
+  border-radius: 24px;
+  text-align: center;
+}
+.annual-screen button {
+  margin: 16px 6px 0;
+  padding: 8px 16px;
+  border-radius: 23px;
+  background: #184bd9;
+  color: white;
+  cursor: pointer;
+}
