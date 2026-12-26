@@ -17,7 +17,7 @@ import {
   organizations,
 } from "@workbench/db/schema";
 
-import { aiGenerationOptionsSchema, AiProviderResponseError, requestAiChatCompletion, type AiGenerationOptions } from "@workbench/shared";
+import { aiBasePath, aiEndpointProtocol, aiGenerationOptionsSchema, AiProviderResponseError, requestAiChatCompletion, type AiGenerationOptions } from "@workbench/shared";
 
 import type { ServerConfig } from "../config.js";
 
@@ -163,7 +163,7 @@ export function normalizeAiBaseUrl(
       "AI Base URL 不能指向本机、保留地址或私有网络地址。",
     );
   }
-  return url.toString().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "");
+  return aiBasePath(url.toString());
 }
 
 function localBoundary(timezone: string, kind: "day" | "month"): Date {
@@ -265,7 +265,9 @@ export class AiConfigurationService {
       monthlyRequestLimit:
         settings?.monthlyRequestLimit ?? defaultMonthlyRequestLimit,
       maxOutputTokens: settings?.maxOutputTokens ?? defaultMaxOutputTokens,
-      generationOptions: effective?.generationOptions ?? aiGenerationOptionsSchema.parse(settings?.generationOptions ?? {}),
+      generationOptions: effective?.generationOptions ?? aiGenerationOptionsSchema.parse(settings?.generationOptions ?? {
+        protocol: this.config.AI_API_PROTOCOL ?? aiEndpointProtocol(deployment.baseUrl ?? ""),
+      }),
       usage: { daily, monthly, timezone },
     };
   }
@@ -297,6 +299,9 @@ export class AiConfigurationService {
         .where(eq(organizationAiSettings.organizationId, actor.organizationId))
         .for("update")
         .limit(1);
+      if (current?.apiKeyCiphertext && !apiKey && !input.clearApiKey && aiBasePath(current.baseUrl) !== baseUrl) {
+        throw new AiConfigurationError("更换 API 地址时请重新填写密钥，避免将旧密钥发送到其他服务。");
+      }
       const apiKeyCiphertext = input.clearApiKey
         ? null
         : apiKey
@@ -308,6 +313,8 @@ export class AiConfigurationService {
         );
       }
       const generationOptions = aiGenerationOptionsSchema.parse(input.generationOptions ?? current?.generationOptions ?? {});
+      const endpointProtocol = aiEndpointProtocol(input.baseUrl);
+      if (endpointProtocol) generationOptions.protocol = endpointProtocol;
       const next = {
         enabled: input.enabled,
         baseUrl,

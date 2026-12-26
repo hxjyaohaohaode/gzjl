@@ -14,7 +14,7 @@ const aiOutputSchema = z.object({
 });
 
 function parseAiJson(content: string) {
-  const cleaned = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const cleaned = content.trim().replace(/^<think>[\s\S]*?<\/think>\s*/i, "").replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   return aiOutputSchema.parse(JSON.parse(cleaned));
 }
 
@@ -57,7 +57,7 @@ export function createAiJobProcessor(db: Database, config: AiDeploymentConfig, n
       if (!provider) throw new AiProviderResponseError("组织 AI 已停用或密钥不可用，请检查组织配置与 Worker 的加密密钥。");
       maxAttempts = provider.maxAttempts;
       // Take URL, key, model and options from the same current configuration.
-      const [active] = await db.update(aiJobs).set({ model: provider.model, maxOutputTokens: provider.maxOutputTokens, maxAttempts }).where(and(eq(aiJobs.id, job.id), eq(aiJobs.status, "running"), eq(aiJobs.attempt, attempt), eq(aiJobs.startedAt, startedAt))).returning({ id: aiJobs.id });
+      const [active] = await db.update(aiJobs).set({ provider: provider.generationOptions.protocol, model: provider.model, maxOutputTokens: provider.maxOutputTokens, maxAttempts }).where(and(eq(aiJobs.id, job.id), eq(aiJobs.status, "running"), eq(aiJobs.attempt, attempt), eq(aiJobs.startedAt, startedAt))).returning({ id: aiJobs.id });
       if (!active) return;
       const fullSummary = job.sourceSummary as { sources?: Array<{ entityType: string; entityId: string; entityVersion?: string; label: string }>; sourceManifest?: Array<{ entityType: string; entityId: string; entityVersion?: string; label: string }> };
       const providerSummary = { ...fullSummary, sourceManifest: undefined };

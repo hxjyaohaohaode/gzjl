@@ -1550,10 +1550,9 @@ test("notification preferences can disable a worker-backed category", async ({
     if (route.request().method() === "GET")
       await route.fulfill({ json: { items: [preference] } });
     else {
-      expect(route.request().postDataJSON()).toEqual({
-        ...preference,
-        inAppEnabled: false,
-      });
+      const { emailEnabled, ...otherChannels } = preference;
+      expect(emailEnabled).toBe(false);
+      expect(route.request().postDataJSON()).toEqual({ ...otherChannels, inAppEnabled: false });
       await route.fulfill({
         json: { preference: { ...preference, inAppEnabled: false } },
       });
@@ -3979,7 +3978,7 @@ test("header notification and appearance popovers do not overlap", async ({
       await page.mouse.click(8, viewport.height - 120);
       return;
     }
-    await page.getByRole("heading", { name: "林知夏，今天好" }).click();
+    await page.getByRole("heading", { name: "工作脉搏" }).click();
   };
   await mockAuthenticatedWorkspace(page);
   await page.goto("/login");
@@ -6263,6 +6262,7 @@ test("Owner saves and tests a new provider with editable generation settings", a
   rejectNextCheck = true;
   await wizardStep(page, 0, "ai");
   await page.getByLabel("AI Base URL").fill("https://third.example/v1");
+  await page.getByLabel("API Key", { exact: true }).fill("third-test-secret-key");
   await wizardStep(page, 3, "ai");
   await page.getByLabel("当前 Owner 密码").fill("Current-owner-password-123!");
   await wizardStep(page, 3, "ai");

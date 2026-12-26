@@ -20,7 +20,6 @@ import {
   Button,
   Card,
   CardContent,
-  CardHeader,
   cn,
 } from "@workbench/ui";
 
@@ -827,7 +826,7 @@ export function CalendarPage() {
                               <p>本日时间片实际经过 {formatDuration(item.elapsedSeconds)}（含休息）。</p>
                               <p>{session.recordKind === "plan" ? `计划时长 ${formatDuration(session.netSeconds)}，不计入事实工时` : `整条净工时 ${formatDuration(session.netSeconds)}（已扣除休息）；跨日记录以日期上方的范围汇总为准。`}</p>
                               <p>工作结果：{session.result || "尚未填写"}</p>
-                              {movable ? <p>可拖动到其他日期，或使用下方记录对账中的“前一天 / 后一天”改期。</p> : null}
+                              {movable ? <p>可拖动到其他日期，或使用下方列表中的“前一天 / 后一天”改期。</p> : null}
                             </div>
                           </details>
                         );
@@ -909,20 +908,6 @@ export function CalendarPage() {
               ) : null}
             </section>
             <Card className="calendar-audit-card">
-              <CardHeader>
-                <div>
-                  <p className="app-section-label">记录对账</p>
-                  <h2 className="mt-2 font-extrabold tracking-[-0.025em]">
-                    当前周期事实与计划
-                  </h2>
-                  <p className="mt-1 text-sm text-[var(--text-muted)]">
-                    计划只保留在本人跨端草稿中；真实工时提交后必须通过审核、更正流程操作。
-                  </p>
-                </div>
-                <Badge tone="info">
-                  {factualPeriodSessions.length} 条事实 · {plannedPeriodSessions.length} 个计划
-                </Badge>
-              </CardHeader>
               <CardContent>
                 <div className="fx-record-filters"><input type="search" aria-label="搜索日历对账记录" placeholder="搜索本周期工作或计划" value={auditQuery} onChange={(event) => { setAuditQuery(event.target.value); setAuditPage(1); }} /></div>
                 {periodSessions.length ? (

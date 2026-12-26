@@ -23,12 +23,18 @@ export interface CycleOverviewData {
 }
 export function CycleOverview({ onboarding = false, compact = false }: { onboarding?: boolean; compact?: boolean }) {
   const query = useQuery({ queryKey: ["work-sessions", "cycle-overview"], queryFn: () => api<CycleOverviewData>("/api/work-lifecycle/me"), staleTime: 15_000 });
-  return <Card className={`lifecycle-card${compact ? " lifecycle-card-compact" : ""}`}><CardHeader><h2>本结算周期 · 全部记录状态</h2></CardHeader><CardContent>
+  return <Card className={`lifecycle-card${compact ? " lifecycle-card-compact" : ""}`}><CardHeader>
+    <h2>本期记录</h2>
+    {query.data?.period && <span className="text-sm text-[var(--text-muted)]">{query.data.period.name}</span>}
+  </CardHeader><CardContent>
     {query.isPending ? <p role="status">正在核对本期记录…</p> : query.isError ? <QueryFailure error={query.error} retry={() => void query.refetch()} /> : query.data?.period && query.data.counts && Array.isArray(query.data.plans) ? <>
-      <p className="lifecycle-caption">{query.data.period.name} · {dateLabel(query.data.period.startsAt)} 至 {dateLabel(query.data.period.endsAt)}（结束不含） · {query.data.period.timezone}</p>
-      {query.data.period.cutoffAt ? <p className="lifecycle-caption">结算截止 / 计划导出：{dateLabel(query.data.period.cutoffAt)}；实际发薪由外部平台办理。</p> : <p className="lifecycle-warning">管理员尚未建立本期结算周期，以下统计按本月展示，请先确认正式结算范围。</p>}
+      {query.data.period.cutoffAt ? !onboarding && <p className="lifecycle-caption">
+        <span className="sr-only">{dateLabel(query.data.period.startsAt)} 至 {dateLabel(query.data.period.endsAt)}（结束不含） · {query.data.period.timezone}。</span>
+        结算截止 {dateLabel(query.data.period.cutoffAt)}
+      </p> : <p className="lifecycle-warning">暂未设置结算周期，按本月统计。</p>}
       <div className="cycle-state-grid">{Object.entries(workStateLabels).map(([status, label]) => <Link key={status} to={`/work?status=${status}&from=${encodeURIComponent(query.data!.period.startsAt)}&to=${encodeURIComponent(query.data!.period.endsAt)}`}><span>{label}</span><strong>{query.data!.counts[status] ?? 0}<small> 条</small></strong></Link>)}</div>
-      {onboarding ? <details className="onboarding-path" open={!query.data.activePlan}><summary>首次使用 · 从加入到形成薪资依据</summary><ol>
+      {onboarding ? <details className="onboarding-path"><summary>计薪与提交说明{!query.data.activePlan && <span className="text-[var(--warning)]">暂无生效方案</span>}</summary>
+        {query.data.period.cutoffAt && <p className="lifecycle-caption">结算截止 {dateLabel(query.data.period.cutoffAt)} · {query.data.period.timezone}</p>}<ol>
         <li><strong>确认计薪方案</strong>{query.data.activePlan ? <p>{query.data.activePlan.name} · v{query.data.activePlan.version}，{dateLabel(query.data.activePlan.effectiveFrom)} 起生效。<Link to="/payroll">查看本人计薪明细</Link></p> : <p className="lifecycle-warning">当前没有生效的计薪方案，请联系管理员完成配置。已保存的工时会保留，缺方案期间不能据此猜算薪资。</p>}{query.data.plans.filter((p) => new Date(p.effectiveFrom) > new Date()).slice(0, 3).map((p) => <p key={`${p.version}-${p.effectiveFrom}`}>待生效：{p.name} v{p.version} · {dateLabel(p.effectiveFrom)}</p>)}</li>
         <li><strong>记录实际工作</strong><p>计时或补录已完成时段，未来工作保存为计划。<Link to="/work">开始记录</Link></p></li>
         <li><strong>提交可核对证据</strong><p>图片、视频、文档等任意格式文件，或外部链接、文字纪要；文件须完成完整性核验并允许审核人查看。失败时可逐件重试，也可补充文字或链接。</p></li>

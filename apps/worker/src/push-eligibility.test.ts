@@ -5,7 +5,8 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import { afterEach, expect, it } from "vitest";
 import type { Database } from "@workbench/db";
-import { notificationPreferences, notifications, organizations, orgMemberships, pushSubscriptions, users } from "@workbench/db/schema";
+import { notificationEmails, userCredentials, notificationPreferences, notifications, organizations, orgMemberships, pushSubscriptions, users } from "@workbench/db/schema";
+import { deliverNotificationEmails } from "./notification-email.js";
 import { currentPushEligibility } from "./push-eligibility.js";
 
 const clients: PGlite[] = [];
@@ -53,4 +54,47 @@ it.each(["readAt", "ignoredAt", "handledAt"] as const)("does not push notificati
   const { db, check, notification } = await setup();
   await db.update(notifications).set({ [field]: new Date() }).where(eq(notifications.id, notification.id));
   expect((await check()).decision).toBe("cancel");
+});
+
+it("only mails a newly opted-in verified identity once, even with competing workers", async () => {
+  const { db, notification, members } = await setup();
+  const now = new Date(notification.createdAt.getTime() + 2000);
+  const [contact] = await db.insert(userCredentials).values({
+    userId: members[0]!.userId, kind: "email", normalizedIdentifier: "user@example.test", passwordHash: "unused",
+    verifiedAt: new Date(now.getTime() - 5000),
+  }).returning();
+  const sent: string[] = [];
+  const cycle = () => deliverNotificationEmails(db, async (email, category) => { sent.push(email + "/" + category); }, () => now);
+  await db.update(notificationPreferences).set({ emailEnabled: true, emailCredentialId: contact!.id, emailEnabledAt: now });
+  await cycle();
+  expect(sent).toEqual([]);
+  await db.update(notifications).set({ createdAt: now });
+  await db.update(notificationPreferences).set({ mutedUntil: new Date(now.getTime() + 1000) });
+  await cycle();
+  expect(sent).toEqual([]);
+  await db.update(notificationPreferences).set({ mutedUntil: null });
+  await db.update(userCredentials).set({ verifiedAt: null });
+  await cycle();
+  expect(sent).toEqual([]);
+  await db.update(userCredentials).set({ verifiedAt: now });
+  // A full earlier page of reminders in quiet hours must not block this one.
+  await db.insert(notificationPreferences).values({
+    membershipId: members[0]!.id, category: "export_failed", emailEnabled: true,
+    emailCredentialId: contact!.id, emailEnabledAt: now,
+    quietHours: { start: "22:00", end: "08:00", timeZone: "Asia/Shanghai" },
+  });
+  const night = new Date(now);
+  night.setUTCHours(15, 0, 0, 0);
+  night.setUTCDate(night.getUTCDate() + 1);
+  await db.insert(notifications).values(Array.from({ length: 100 }, (_, index) => ({
+    organizationId: notification.organizationId, recipientMembershipId: members[0]!.id,
+    category: "export_failed", title: "test", body: "test", severity: "info" as const,
+    createdAt: now, dedupeKey: "quiet-" + index,
+  })));
+  await db.update(notifications).set({ createdAt: night }).where(eq(notifications.id, notification.id));
+  now.setTime(night.getTime());
+  await Promise.all([cycle(), cycle()]);
+  await cycle();
+  expect(sent).toEqual(["user@example.test/export_ready"]);
+  expect(await db.select().from(notificationEmails)).toMatchObject([{ attempts: 1, status: "completed" }]);
 });

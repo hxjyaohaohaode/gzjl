@@ -1,32 +1,28 @@
 import { AlertCircle, LoaderCircle } from "lucide-react";
 import { cloneElement, isValidElement, useId, type HTMLAttributes, type ReactNode } from "react";
-import { useLocation } from "react-router-dom";
 import { Button } from "@workbench/ui";
-import { workspacePage } from "./workspace-pages.js";
 
 export function PageHeader({
   title,
-  description,
   actions,
 }: {
   title: string;
   description?: string;
   actions?: ReactNode;
 }) {
-  const { pathname } = useLocation();
-  const purpose = workspacePage(pathname).purpose || description;
+  // The shell already displays the route and its parents. Keep a semantic
+  // heading for assistive navigation without reserving another title row.
   return (
-    <header className="app-page-header flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
-      <div className="app-page-title">
-        <h1 className="text-[28px] leading-none md:text-[34px]">{title}</h1>
-        {purpose ? <p className="app-page-description">{purpose}</p> : null}
-      </div>
+    <>
+      <h1 className="sr-only">{title}</h1>
       {actions ? (
-        <div className="app-page-actions flex flex-wrap items-center gap-2">
-          {actions}
-        </div>
+        <header className="app-page-header">
+          <div className="app-page-actions flex flex-wrap items-center gap-2">
+            {actions}
+          </div>
+        </header>
       ) : null}
-    </header>
+    </>
   );
 }
 

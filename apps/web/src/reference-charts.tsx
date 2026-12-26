@@ -47,7 +47,7 @@ export function PulseTrend({ points, previous, label = "净工时", onSelect }: 
   const point = points[selectedIndex];
   const delta = previous && previous > 0 ? (total - previous) / previous * 100 : null;
   return <div className="fx-pulse-layout">
-    <div className="fx-pulse-metric"><span>{label}</span><strong><RollingValue value={(total / 3600).toFixed(1)} /><small>小时</small></strong><p>{delta === null ? "前一周期暂无可比较记录" : <><b>{delta >= 0 ? "+" : ""}{delta.toFixed(1)}%</b> 较前一等长周期</>}</p><span>仅已发生的授权工作事实</span></div>
+    <div className="fx-pulse-metric"><span>{label}</span><strong><RollingValue value={(total / 3600).toFixed(1)} /><small>小时</small></strong><p>{delta === null ? "前一周期暂无可比较记录" : <><b>{delta >= 0 ? "+" : ""}{delta.toFixed(1)}%</b> 较前一等长周期</>}</p></div>
     <figure className="fx-pulse-chart" aria-label={`${label}趋势`} tabIndex={0} aria-describedby={cursor && points[cursor.index] ? `${uid}-readout` : undefined} onBlur={() => setCursor(null)} onKeyDown={(event) => {
       if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key) && points.length) {
         event.preventDefault(); const index = event.key === "Home" ? 0 : event.key === "End" ? points.length - 1 : Math.max(0, Math.min(points.length - 1, selectedIndex + (event.key === "ArrowLeft" ? -1 : 1)));
@@ -127,7 +127,12 @@ export function WorkHeatmap({ records, lastDay = visualDate(new Date(), getOrgan
 
 type TimedWorkRecord = VisualWorkRecord & { startAt: string; endAt: string; netSeconds: number };
 
-export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
+function durationClock(seconds: number) {
+  return `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}`;
+}
+
+export function WorkSwimlane({ date, onDateChange, records, totals, loading, error }: {
+  totals: Array<{ membershipId: string; daySeconds: number; monthSeconds: number }>;
   date: string;
   onDateChange: (date: string) => void;
   records: TimedWorkRecord[];
@@ -148,6 +153,7 @@ export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
 
   const from = zonedInputToDate(`${date}T00:00`, timezone).getTime();
   const to = zonedInputToDate(`${shiftVisualDay(date, 1)}T00:00`, timezone).getTime();
+  const durations = new Map(totals.map((row) => [row.membershipId, row]));
   const byMember = new Map<string, TimedWorkRecord[]>();
   for (const record of records) {
     const member = record.membershipId ?? record.displayName ?? "本人";
@@ -155,7 +161,7 @@ export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
     if (current) current.push(record);
     else byMember.set(member, [record]);
   }
-  const lanes = [...byMember].map(([member, items]) => ({ member, items, placed: swimRows(items, from, to) }))
+  const lanes = [...byMember].map(([member, items]) => ({ member, items, placed: swimRows(items, from, to), total: durations.get(member) }))
     .filter(({ placed }) => placed.length > 0);
   const intervals = lanes.flatMap(({ placed }) => placed);
   const dayHours = (to - from) / 3_600_000;
@@ -183,7 +189,7 @@ export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
   return (
     <section className="fx-chart-surface fx-swim-surface" aria-label={title} aria-busy={loading}>
       <header className="fx-surface-heading">
-        <div><h2>{title}</h2><p>按成员查看已提交的工作时段，点击时间块可查看详情。</p></div>
+        <h2>{title}</h2>
         <div className="fx-chart-actions">
           <input
             aria-label="流水图日期"
@@ -212,8 +218,9 @@ export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
                   {ticks.map((hour) => <span key={hour} style={{ left: `${percent(hour)}%` }}>{hour === dayHours ? "24:00" : tickFormatter.format(new Date(from + hour * 3_600_000))}</span>)}
                   {showNow && <i className="fx-swim-now-label" style={{ left: `${percent(nowHour)}%` }}>现在</i>}
                 </div>
+                <span className="fx-swim-totals" title="按组织时区汇总已提交的净工时（小时:分钟）">{date === today ? "今天 / 本月" : "当日 / 当月"}</span>
               </div>
-              {shown.map(({ member, items, placed }, index) => (
+              {shown.map(({ member, items, placed, total }, index) => (
                 <div className={`fx-swim-lane${hover && hover !== member ? " is-muted" : ""}`} key={member} onPointerEnter={() => setHover(member)} onPointerLeave={() => setHover(null)}>
                   <span className="fx-swim-label"><strong>{items[0]!.displayName ?? "本人"}</strong><small>{placed.length} 条</small></span>
                   <div className="fx-swim-track" style={{ "--swim-rows": Math.max(...placed.map(({ row }) => row)) + 1 } as CSSProperties}>
@@ -241,6 +248,9 @@ export function WorkSwimlane({ date, onDateChange, records, loading, error }: {
                       />;
                     })}
                   </div>
+                  <span className="fx-swim-totals" title={total ? `当日 ${visualDuration(total.daySeconds)}，当月 ${visualDuration(total.monthSeconds)}` : "暂无汇总"}>
+                    {total ? <><strong>{durationClock(total.daySeconds)}</strong> / {durationClock(total.monthSeconds)}</> : "— / —"}
+                  </span>
                 </div>
               ))}
             </div>

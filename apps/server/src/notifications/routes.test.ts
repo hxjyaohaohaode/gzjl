@@ -13,6 +13,7 @@ import {
   orgMemberships,
   outboxEvents,
   users,
+  userCredentials,
 } from "@workbench/db/schema";
 
 import type { ServerConfig } from "../config.js";
@@ -177,9 +178,21 @@ describe("notification read state", () => {
           grants: [],
         };
       },
-      {} as ServerConfig,
+      { PUBLIC_APP_URL: "https://example.test", SMTP_FROM: "notify@example.test", SMTP_USER: "user", SMTP_PASSWORD: "test", SMTP_HOST: "smtp.example.test" } as ServerConfig,
     );
 
+    const change = (emailEnabled?: boolean) => app.inject({
+      method: "PUT", url: "/api/notification-preferences",
+      payload: { category: "export_ready", inAppEnabled: true, emailEnabled },
+    });
+    expect((await change(true)).statusCode).toBe(409);
+    await db.insert(userCredentials).values({
+      userId: firstUser!.id, normalizedIdentifier: "verified@example.test", kind: "email", verifiedAt: new Date(), passwordHash: "unused",
+    });
+    const subscribed = (await change(true)).json().preference;
+    expect(subscribed.emailEnabled).toBe(true);
+    expect((await change()).json().preference.emailEnabledAt).toBe(subscribed.emailEnabledAt);
+    expect((await change(false)).json().preference.emailEnabledAt).toBeNull();
     const from = created[0]!.createdAt.toISOString(), to = new Date(created[0]!.createdAt.getTime() + 1).toISOString();
     const filtered = await app.inject({ method: "GET", url: `/api/notifications?${new URLSearchParams({ q: "第一", from, to, read: "unread" })}` });
     expect(filtered.statusCode).toBe(200);

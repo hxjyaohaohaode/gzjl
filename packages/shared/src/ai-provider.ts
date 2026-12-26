@@ -45,7 +45,33 @@ export const aiExtraBodySchema = z.preprocess((input, context) => {
   inspect(body, [], 0);
 }));
 
+export const aiProtocolSchema = z.enum(["openai_compatible", "responses", "anthropic"]);
+export type AiProtocol = z.infer<typeof aiProtocolSchema>;
+const paths: Record<AiProtocol, string> = {
+  openai_compatible: "/chat/completions",
+  responses: "/responses",
+  anthropic: "/messages",
+};
+
+export function aiEndpointProtocol(url: string): AiProtocol | undefined {
+  let normalized: string;
+  try {
+    normalized = new URL(url.trim()).pathname.replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return undefined;
+  }
+  if (!normalized) return undefined;
+  return aiProtocolSchema.options.find((key) => normalized.endsWith(paths[key]));
+}
+
+export function aiBasePath(url: string) {
+  const normalized = url.trim().replace(/\/+$/, "");
+  const protocol = aiEndpointProtocol(normalized);
+  return protocol ? normalized.slice(0, -paths[protocol].length) : normalized;
+}
+
 export const aiGenerationOptionsSchema = z.object({
+  protocol: aiProtocolSchema.default("openai_compatible"),
   requestTimeoutMs: z.number().int().min(5_000).max(maximumAiRequestTimeoutMs).default(60_000),
   maxAttempts: z.number().int().min(1).max(5).default(2),
   temperature: z.number().min(0).max(2).nullable().default(null),
@@ -70,20 +96,40 @@ export class AiProviderResponseError extends Error {
   }
 }
 
-export function aiChatEndpoint(baseUrl: string): string {
-  return `${baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/i, "")}/chat/completions`;
+export function aiChatEndpoint(baseUrl: string, protocol: AiProtocol = "openai_compatible"): string {
+  return aiBasePath(baseUrl) + paths[protocol];
 }
 
-export function buildAiChatBody(provider: AiChatProvider, messages: Array<{ role: "system" | "user"; content: string }>) {
+type Message = { role: "system" | "user"; content: string };
+export function buildAiChatBody(provider: AiChatProvider, messages: Message[]) {
   const options = provider.generationOptions;
-  return {
-    ...options.extraBody,
+  const extra = { ...options.extraBody };
+  // Never let optional parameters select a remote conversation, tools or storage.
+  for (const key of ["conversation", "previous_response_id", "store", "background", "mcp_servers", "container"]) delete extra[key];
+  const common = {
+    ...extra,
     model: provider.model,
-    messages,
     stream: false,
-    [options.tokenLimitParameter]: provider.maxOutputTokens,
     ...(options.temperature === null ? {} : { temperature: options.temperature }),
     ...(options.topP === null ? {} : { top_p: options.topP }),
+  };
+  if (options.protocol === "anthropic") {
+    const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
+    return {
+      ...common, max_tokens: provider.maxOutputTokens,
+      ...(system ? { system } : {}),
+      messages: messages.filter((m) => m.role !== "system"),
+    };
+  }
+  if (options.protocol === "responses") {
+    return {
+      ...common, input: messages, max_output_tokens: provider.maxOutputTokens, store: false,
+      ...(options.responseFormat === "json_object" ? { text: { format: { type: "json_object" } } } : {}),
+    };
+  }
+  return {
+    ...common, messages,
+    [options.tokenLimitParameter]: provider.maxOutputTokens,
     ...(options.responseFormat === "json_object" ? { response_format: { type: "json_object" } } : {}),
   };
 }
@@ -103,6 +149,40 @@ const completionSchema = z.object({
   }).nullish(),
 });
 
+const textPart = z.object({ type: z.string(), text: z.string().optional() });
+const nativeResponseSchema = z.object({
+  id: z.string().nullish(),
+  status: z.string().optional(),
+  stop_reason: z.string().nullish(),
+  incomplete_details: z.object({ reason: z.string() }).nullish(),
+  content: z.array(textPart).optional(),
+  output: z.array(z.object({ type: z.string(), content: z.array(textPart).optional() })).optional(),
+  usage: z.object({ input_tokens: z.number().int().nonnegative().nullish(), output_tokens: z.number().int().nonnegative().nullish() }).nullish(),
+});
+
+function parseAnswer(raw: unknown, protocol: AiProtocol, status: number) {
+  const truncated = () => new AiProviderResponseError("输出已达到 Token 上限，请提高最大输出 Token 后重试。", status);
+  const incompatible = () => new AiProviderResponseError("供应商响应格式不兼容，请核对接口协议和地址。", status);
+  if (protocol === "openai_compatible") {
+    const parsed = completionSchema.safeParse(raw);
+    if (!parsed.success) throw incompatible();
+    const choice = parsed.data.choices[0]!;
+    if (choice.finish_reason === "length") throw truncated();
+    const value = choice.message.content;
+    const content = typeof value === "string" ? value : value?.filter((part) => part.type === "text").map((part) => part.text ?? "").join("");
+    return { content, usage: parsed.data.usage, id: parsed.data.id };
+  }
+  const parsed = nativeResponseSchema.safeParse(raw);
+  if (!parsed.success) throw incompatible();
+  const data = parsed.data;
+  if (data.stop_reason === "max_tokens" || data.incomplete_details?.reason === "max_output_tokens") throw truncated();
+  if (data.status && data.status !== "completed") throw incompatible();
+  const parts = protocol === "anthropic" ? data.content : data.output?.filter((item) => item.type === "message").flatMap((item) => item.content ?? []);
+  if (!parts) throw incompatible();
+  const content = parts.filter((part) => part.type === (protocol === "anthropic" ? "text" : "output_text")).map((part) => part.text).join("");
+  return { content, id: data.id, usage: { prompt_tokens: data.usage?.input_tokens, completion_tokens: data.usage?.output_tokens } };
+}
+
 /** Shared by the health check and Worker; timeout covers the response body too. */
 export async function requestAiChatCompletion(
   provider: AiChatProvider,
@@ -112,10 +192,14 @@ export async function requestAiChatCompletion(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), provider.generationOptions.requestTimeoutMs);
   try {
-    const response = await providerFetch(aiChatEndpoint(provider.baseUrl), {
+    const { protocol } = provider.generationOptions;
+    const headers: Record<string, string> = protocol === "anthropic"
+      ? { "x-api-key": provider.apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }
+      : { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" };
+    const response = await providerFetch(aiChatEndpoint(provider.baseUrl, protocol), {
       method: "POST",
       redirect: "error",
-      headers: { authorization: `Bearer ${provider.apiKey}`, "content-type": "application/json" },
+      headers,
       signal: controller.signal,
       body: JSON.stringify(buildAiChatBody(provider, messages)),
     });
@@ -128,15 +212,9 @@ export async function requestAiChatCompletion(
             : status === 429 ? "，供应商额度不足或请求过于频繁。" : "。";
       throw new AiProviderResponseError(`供应商返回 HTTP ${status}${hint}`, status, status === 408 || status === 429 || status >= 500);
     }
-    const parsed = completionSchema.safeParse(await response.json());
-    if (!parsed.success) throw new AiProviderResponseError("供应商响应格式不兼容。", response.status);
-    const payload = parsed.data;
-    const choice = payload.choices[0]!;
-    if (choice.finish_reason === "length") throw new AiProviderResponseError("输出已达到 Token 上限，请提高最大输出 Token 后重试。", response.status);
-    const raw = choice.message.content;
-    const content = typeof raw === "string" ? raw : raw?.filter((part) => part.type === "text").map((part) => part.text ?? "").join("");
+    const { content, id, usage } = parseAnswer(await response.json(), protocol, response.status);
     if (!content?.trim()) throw new AiProviderResponseError("供应商未返回可用内容，请检查模型和输出 Token 配置。", response.status);
-    return { content, id: payload.id?.slice(0, 255), usage: payload.usage, httpStatus: response.status };
+    return { content, id: id?.slice(0, 255), usage, httpStatus: response.status };
   } catch (error) {
     if (controller.signal.aborted) throw new AiProviderResponseError("连接超时，请检查 Base URL、网络或提高请求超时。", null, true);
     if (error instanceof AiProviderResponseError) throw error;

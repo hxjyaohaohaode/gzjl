@@ -20,6 +20,7 @@
     "dotenv": "17.4.2",
     "drizzle-orm": "0.45.2",
     "exceljs": "4.4.0",
+    "nodemailer": "9.0.6",
     "pg-boss": "12.29.0",
     "pdfkit": "0.17.2",
     "pino": "10.3.1",
@@ -29,6 +30,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "0.5.8",
     "@types/node": "26.4.0",
+    "@types/nodemailer": "7.0.4",
     "@types/pdfkit": "0.17.6",
     "@types/web-push": "3.6.4",
     "tsup": "8.5.1",

@@ -107,7 +107,6 @@ export function WorkPolicyPage({ me }: { me: Me }) {
   if (!me.user.isOwner) return <AccessUnavailable />;
   return <>
     <PageHeader title="工时提交规则" />
-    <p className="workspace-page-description">统一管理工时补录范围和每月提交期限。</p>
     <WorkPolicyPanel editable />
   </>;
 }

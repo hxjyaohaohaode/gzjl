@@ -5,6 +5,7 @@ import { PgBoss } from "pg-boss";
 import pino from "pino";
 import webPush from "web-push";
 import { z } from "zod";
+import { aiProtocolSchema } from "@workbench/shared";
 import {
   createDatabase,
   decryptScopedSecret,
@@ -28,6 +29,7 @@ import {
 } from "@workbench/db/schema";
 
 import { createExportJobRuntime } from "./export-jobs.js";
+import { createEmailCycle } from "./notification-email.js";
 import { createAiJobProcessor, recoverStaleAiJobs } from "./ai-jobs.js";
 import { createS3CompatibleClient } from "./s3-compatible-client.js";
 import { currentPushEligibility } from "./push-eligibility.js";
@@ -40,12 +42,20 @@ import {
 
 const config = z.object({
   DATABASE_URL: z.url(),
+  PUBLIC_APP_URL: z.url().optional(),
+  SMTP_HOST: z.string().min(1).optional(),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z.stringbool().default(false),
+  SMTP_FROM: z.email().optional(),
+  SMTP_USER: z.string().min(1).optional(),
+  SMTP_PASSWORD: z.string().min(1).optional(),
   DATABASE_POOL_MAX: z.coerce.number().int().positive().default(5),
   DATABASE_SSL: z.stringbool().default(false),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   AI_API_KEY: z.string().min(1).optional(),
   AI_API_BASE_URL: z.url().optional(),
   AI_MODEL: z.string().min(1).optional(),
+  AI_API_PROTOCOL: aiProtocolSchema.optional(),
   ZHIPU_API_KEY: z.string().min(1).optional(),
   ZHIPU_API_BASE_URL: z.url().optional(),
   ZHIPU_MODEL: z.string().min(1).optional(),
@@ -137,7 +147,7 @@ async function notificationEventEnabled(membershipId: string, category: string):
   const [preference] = await database.db.select().from(notificationPreferences).where(and(eq(notificationPreferences.membershipId, membershipId), eq(notificationPreferences.category, category))).limit(1);
   if (!preference) return true;
   // Muting delays display/delivery; keep the event so it is not lost forever.
-  return preference.inAppEnabled || preference.pushEnabled;
+  return preference.inAppEnabled || preference.pushEnabled || preference.emailEnabled;
 }
 
 const defaultReminderRules = [
@@ -713,6 +723,10 @@ const exportDispatchTimer = setInterval(() => void exportRuntime.dispatch().catc
 const exportCleanupTimer = setInterval(() => void exportRuntime.cleanupExpired().catch((error) => logger.error({ error }, "expired export cleanup failed")), 60 * 60_000);
 const reminderTimer = setInterval(() => void evaluateReminders().catch((error) => logger.error({ error }, "reminder evaluation failed")), 60_000);
 const outboxTimer = setInterval(() => void publishOutbox().catch((error) => logger.error({ error }, "outbox publishing failed")), 5_000);
+const runEmailCycle = createEmailCycle(database.db, config);
+const emailTimer = runEmailCycle ? setInterval(() => {
+  void runEmailCycle().catch(() => logger.error("Email notification cycle failed"));
+}, 30_000) : undefined;
 const pushTimer = setInterval(() => void runPushCycle().catch((error) => logger.error({ error }, "web push cycle failed")), 10_000);
 logger.info("background worker started");
 if (!pushReady) logger.info("browser push is disabled because VAPID is not configured");
@@ -728,6 +742,7 @@ async function shutdown(signal: string): Promise<void> {
   clearInterval(reminderTimer);
   clearInterval(outboxTimer);
   clearInterval(pushTimer);
+  clearInterval(emailTimer);
   logger.info({ signal }, "background worker shutdown started");
   await boss.stop({ graceful: true });
   await database.close();

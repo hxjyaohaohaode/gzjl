@@ -71,3 +71,28 @@ describe("configurable OpenAI-compatible transport", () => {
     await expect(requestAiChatCompletion(provider, messages, fetcher)).rejects.toBeInstanceOf(AiProviderResponseError);
   });
 });
+
+describe("provider protocols", () => {
+  const input = [{ role: "system" as const, content: "Only JSON" }, ...messages];
+  it("uses Responses output text, suppresses storage and ignores reasoning", async () => {
+    const fetcher = vi.fn(async () => Response.json({ status: "completed", output: [
+      { type: "reasoning", summary: [] },
+      { type: "message", content: [{ type: "output_text", text: "OK" }] },
+    ], usage: { input_tokens: 4, output_tokens: 2 } })) as typeof fetch;
+    const generationOptions = aiGenerationOptionsSchema.parse({ protocol: "responses", responseFormat: "json_object", extraBody: { store: true } });
+    expect(await requestAiChatCompletion({ ...provider, baseUrl: provider.baseUrl + "/responses/", generationOptions }, input, fetcher))
+      .toMatchObject({ content: "OK", usage: { prompt_tokens: 4, completion_tokens: 2 } });
+    const [url, init] = vi.mocked(fetcher).mock.calls[0]!;
+    expect(url).toBe(provider.baseUrl + "/responses");
+    expect(JSON.parse(String(init!.body))).toEqual({ model: provider.model, input, max_output_tokens: 4096, stream: false, store: false, text: { format: { type: "json_object" } } });
+  });
+  it("uses the Messages authentication, system field and only final text", async () => {
+    const fetcher = vi.fn(async () => Response.json({ content: [{ type: "thinking", thinking: "hidden" }, { type: "text", text: "OK" }], stop_reason: "end_turn" })) as typeof fetch;
+    const generationOptions = aiGenerationOptionsSchema.parse({ protocol: "anthropic" });
+    expect(await requestAiChatCompletion({ ...provider, generationOptions }, input, fetcher)).toMatchObject({ content: "OK" });
+    const [url, init] = vi.mocked(fetcher).mock.calls[0]!;
+    expect(url).toBe(provider.baseUrl + "/messages");
+    expect(init!.headers).toEqual({ "content-type": "application/json", "x-api-key": provider.apiKey, "anthropic-version": "2023-06-01" });
+    expect(JSON.parse(String(init!.body))).toEqual({ model: provider.model, messages, max_tokens: 4096, system: "Only JSON", stream: false });
+  });
+});

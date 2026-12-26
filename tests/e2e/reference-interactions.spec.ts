@@ -212,13 +212,15 @@ test("manager timing and the daily swimlane appear above the team content and fo
     timelineDate = params.get("date") ?? "";
     const project = params.get("project");
     const items = teamRecords.filter((item) => timelineDate === "2026-10-12" && (!project || item.projectName === project));
-    return route.fulfill({ json: { items: items.map(({ timing, ...content }) => ({ ...content, ...timing })) } });
+    return route.fulfill({ json: { items: items.map(({ timing, ...content }) => ({ ...content, ...timing })), totals: [{ membershipId: memberId, daySeconds: items.length * 3600, monthSeconds: 456300 }] } });
   });
   await page.goto("/team");
   await expect(page.locator(".team-activity-item")).toHaveCount(8);
   const chart = page.getByRole("region", { name: "每日工作流水图" });
   const blocks = chart.locator(".fx-swim-block");
   await expect(blocks).toHaveCount(13);
+  await expect(chart.locator(".fx-swim-lane .fx-swim-totals")).toHaveText("13:00 / 126:45");
+  expect(await page.locator(".fx-team-feed-list").evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
   const [first, second] = await Promise.all([blocks.nth(0).boundingBox(), blocks.nth(1).boundingBox()]);
   expect(first!.y + first!.height).toBeLessThanOrEqual(second!.y);
   expect(await chart.evaluate((node) => Boolean(node.compareDocumentPosition(document.querySelector(".team-activity-feed")!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
@@ -227,6 +229,7 @@ test("manager timing and the daily swimlane appear above the team content and fo
   await expect.poll(() => feedProject).toBe("接口项目");
   await expect(page.locator(".team-activity-item")).toHaveCount(6);
   await expect(chart.locator(".fx-swim-block")).toHaveCount(6);
+  await expect(chart.locator(".fx-swim-lane .fx-swim-totals")).toHaveText("6:00 / 126:45");
   expect(await frame!.evaluate((element) => element.isConnected)).toBe(true);
 
   await page.locator(".team-activity-summary").first().click();
@@ -347,4 +350,51 @@ test("creating an analysis refreshes its accepted job before opening the report 
   await expect(page).toHaveURL(new RegExp(`/ai/reports/${id}`));
   await expect(page.getByRole("heading", { name: "报告任务", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "当前报告不可用" })).toHaveCount(0);
+});
+
+test("compact headers, unobstructed shortcuts and sticky browser settings at the review viewport", async ({ page }, info) => {
+  if (info.project.name === "chromium") await page.setViewportSize({ width: 1227, height: 889 });
+  await workspace(page);
+  await page.goto("/");
+  await expect(page.locator(".home-shortcuts a")).toHaveCount(3);
+  await expect(page.locator(".onboarding-path")).not.toHaveAttribute("open", "");
+  await expect(page.locator(".home-focus-card")).toBeInViewport();
+  for (const link of await page.locator(".home-shortcuts a").all()) {
+    expect(await link.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)) && element.scrollWidth <= element.clientWidth;
+    })).toBe(true);
+  }
+  await page.screenshot({ path: info.outputPath("compact-home.png"), scale: "css", animations: "disabled" });
+  await page.locator(".home-shortcuts a").first().click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.goto("/calendar");
+  await expect(page.locator(".calendar-audit-card input")).toBeVisible();
+  await expect(page.locator(".calendar-audit-card [data-ui=card-header]")).toHaveCount(0);
+  await page.goto("/notification-preferences");
+  await expect(page.locator(".fx-device-settings")).toBeVisible();
+  await expect(page.locator(".app-page-title, .app-page-description")).toHaveCount(0);
+  await expect(page.locator("main h1")).toHaveClass(/sr-only/);
+  await expect(page.locator(".fx-category-settings [aria-pressed]").first()).toBeVisible();
+  if (info.project.name === "chromium") {
+    await page.evaluate(() => window.scrollTo(0, 320));
+    await expect.poll(() => page.locator(".fx-device-settings").evaluate((el) => Math.round(el.getBoundingClientRect().top))).toBe(72);
+    await page.evaluate(() => window.scrollTo(0, 560));
+    await expect.poll(() => page.locator(".fx-device-settings").evaluate((el) => Math.round(el.getBoundingClientRect().top))).toBe(72);
+  } else {
+    const header = page.locator('.fx-device-settings > [data-ui="card-header"]');
+    for (const scroll of [320, 620]) {
+      await page.evaluate((y) => window.scrollTo(0, y), scroll);
+      await expect.poll(() => header.evaluate((el) => Math.round(el.getBoundingClientRect().top))).toBe(60);
+    }
+  }
+  await expect(page.locator(".app-topbar")).not.toHaveClass(/is-auto-hidden/);
+  await page.screenshot({ path: info.outputPath("notifications.png"), scale: "css", animations: "disabled" });
+  await page.goto("/ai");
+  await expect(page.locator(".app-page-actions .workspace-section-link")).toHaveCount(3);
+  await expect(page.getByLabel("向 AI 提问", { exact: true })).toBeInViewport();
+  await expect(page.locator(".ai-chat-card [data-ui=card-header]")).toHaveCount(0);
+  const transcript = page.locator(".ai-chat-transcript");
+  expect(await transcript.evaluate((el) => Math.abs(el.clientWidth - el.closest(".fx-page-content")!.clientWidth))).toBeLessThan(6);
+  await page.screenshot({ path: info.outputPath("chat.png"), scale: "css", animations: "disabled" });
 });

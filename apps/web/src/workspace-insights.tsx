@@ -28,7 +28,7 @@ export function HomePulse({ me, at }: { me: Me; at: number }) {
     const [current, previous] = await Promise.all([load(range.from, range.to), load(range.previousFrom, range.previousTo)]);
     return { current, previous };
   } });
-  return <section className="fx-chart-surface fx-pulse-card" aria-label="本人工作脉搏"><header className="fx-surface-heading"><div><h2>工作脉搏</h2><p>回看真实投入 · 本人范围 · 按分钟更新</p></div><div className="fx-segmented" aria-label="工作脉搏时间范围">{[1, 7, 30].map((value) => <button type="button" aria-pressed={days === value} key={value} onClick={() => setDays(value)}>{value === 1 ? "今日" : `${value} 天`}</button>)}</div></header>
+  return <section className="fx-chart-surface fx-pulse-card" aria-label="本人工作脉搏"><header className="fx-surface-heading"><div><h2>工作脉搏</h2></div><div className="fx-segmented" aria-label="工作脉搏时间范围">{[1, 7, 30].map((value) => <button type="button" aria-pressed={days === value} key={value} onClick={() => setDays(value)}>{value === 1 ? "今日" : `${value} 天`}</button>)}</div></header>
     {!canInspect ? <p className="fx-chart-empty">当前角色未授权工时统计，可通过工作记录回看本人投入。</p> : data.isPending ? <LoadingBlock /> : data.data ? <PulseTrend points={data.data.current.byDay ?? []} previous={data.data.previous.totals?.totalSeconds} onSelect={(date) => {
       const from = zonedInputToDate(`${date}T00:00`, getOrganizationTimezone()).toISOString(), to = zonedInputToDate(`${shiftVisualDay(date, 1)}T00:00`, getOrganizationTimezone()).toISOString();
       navigate(`/work?${new URLSearchParams({ from, to })}`);

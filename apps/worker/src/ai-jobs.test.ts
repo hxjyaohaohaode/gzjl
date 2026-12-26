@@ -164,3 +164,15 @@ it("persists the complete manifest across insert chunks while sending only bound
   expect((await db.select().from(aiReports))[0]!.sourceCount).toBe(610);
   expect(await db.select().from(aiReportSources)).toHaveLength(610);
 });
+
+it("saves a report from a newly selected Responses model without exposing intermediate reasoning", async () => {
+  const { db, job, readJob } = await setup();
+  await db.update(organizationAiSettings).set({ model: "any-model-v3", generationOptions: { protocol: "responses" } });
+  const fetcher = vi.fn(async () => Response.json({ status: "completed", output: [
+    { type: "message", content: [{ type: "output_text", text: '<think>hidden</think>{"title":"回应","summary":"已经整理。"}' }] },
+  ] })) as typeof fetch;
+  await createAiJobProcessor(db, config, async () => false, fetcher)(job.id);
+  expect(fetcher).toHaveBeenCalledWith("https://new-provider.example/v1/responses", expect.anything());
+  expect(await readJob()).toMatchObject({ status: "completed", model: "any-model-v3", provider: "responses" });
+  expect((await db.select().from(aiReports))[0]).toMatchObject({ title: "回应", summary: "已经整理。" });
+});

@@ -11,6 +11,7 @@ import {
   notifications,
   outboxEvents,
   pushSubscriptions,
+  userCredentials,
 } from "@workbench/db/schema";
 
 import type { ServerConfig } from "../config.js";
@@ -71,8 +72,8 @@ export const notificationPreferenceSchema = z
   .object({
     category: z.enum(notificationCategories),
     inAppEnabled: z.boolean(),
-    pushEnabled: z.boolean(),
-    emailEnabled: z.literal(false),
+    pushEnabled: z.boolean().optional(),
+    emailEnabled: z.boolean().optional(),
     quietHours: quietHoursSchema.default({}),
     mutedUntil: z.coerce.date().nullable().optional(),
   })
@@ -375,10 +376,20 @@ export async function registerNotificationRoutes(
     },
   );
 
+  const emailConfigured = Boolean(config.PUBLIC_APP_URL?.startsWith("https://") && config.SMTP_FROM && config.SMTP_HOST && config.SMTP_USER && config.SMTP_PASSWORD);
+  const emailCredential = async (userId: string) => {
+    const [credential] = await db.select({ id: userCredentials.id })
+      .from(userCredentials)
+      .where(and(eq(userCredentials.userId, userId), eq(userCredentials.kind, "email"), isNotNull(userCredentials.verifiedAt)))
+      .orderBy(desc(userCredentials.verifiedAt), userCredentials.id).limit(1);
+    return credential;
+  };
   app.get(
     "/api/notification-preferences",
     { preHandler: authenticate },
     async (request) => ({
+      emailConfigured,
+      emailVerified: emailConfigured && Boolean(await emailCredential(request.auth!.userId)),
       items: await db
         .select()
         .from(notificationPreferences)
@@ -425,6 +436,19 @@ export async function registerNotificationRoutes(
     { preHandler: [app.csrfProtection, authenticate] },
     async (request, reply) => {
       const input = notificationPreferenceSchema.parse(request.body);
+      const credential = input.emailEnabled && emailConfigured ? await emailCredential(request.auth!.userId) : null;
+      if (input.emailEnabled && !credential) {
+        return reply.code(409).send({
+          error: emailConfigured ? "email_verification_required" : "email_not_configured",
+          message: emailConfigured ? "请先在账号安全中验证邮箱。" : "邮件提醒尚未配置。",
+        });
+      }
+      // Other channel changes must not reset the opt-in timestamp or silently enable email.
+      const mail = input.emailEnabled === undefined ? {} : {
+        emailEnabled: input.emailEnabled,
+        emailEnabledAt: input.emailEnabled ? new Date() : null,
+        emailCredentialId: credential?.id ?? null,
+      };
       if (input.pushEnabled) {
         if (!pushConfigured(config)) {
           return reply.code(409).send({
@@ -458,7 +482,7 @@ export async function registerNotificationRoutes(
       }
       const [preference] = await db
         .insert(notificationPreferences)
-        .values({ membershipId: request.auth!.membershipId, ...input })
+        .values({ membershipId: request.auth!.membershipId, ...input, ...mail })
         .onConflictDoUpdate({
           target: [
             notificationPreferences.membershipId,
@@ -466,8 +490,8 @@ export async function registerNotificationRoutes(
           ],
           set: {
             inAppEnabled: input.inAppEnabled,
-            pushEnabled: input.pushEnabled,
-            emailEnabled: false,
+            ...(input.pushEnabled !== undefined ? { pushEnabled: input.pushEnabled } : {}),
+            ...mail,
             quietHours: input.quietHours,
             mutedUntil: input.mutedUntil ?? null,
             updatedAt: new Date(),

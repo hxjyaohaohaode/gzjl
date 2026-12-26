@@ -188,6 +188,7 @@ export class AuthMailer {
       host: host!,
       port: this.config.SMTP_PORT,
       secure: this.config.SMTP_SECURE,
+      requireTLS: !this.config.SMTP_SECURE && this.config.NODE_ENV === "production",
       connectionTimeout: 15_000,
       greetingTimeout: 15_000,
       socketTimeout: 30_000,

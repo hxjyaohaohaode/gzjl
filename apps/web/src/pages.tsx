@@ -9,7 +9,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { HistoricalRangePicker, type HistoricalRange } from "./history-range.js";
 import { isSalaryMonth, salaryMonthForm, salaryPeriodMatchesMonth } from "./payroll-month.js";
 import { WorkPolicyPanel } from "./submission-policy.js";
-import { aiExtraBodySchema, aiGenerationOptionsSchema, type AiGenerationOptions } from "@workbench/shared";
+import { aiBasePath, aiEndpointProtocol, aiExtraBodySchema, aiGenerationOptionsSchema, type AiGenerationOptions } from "@workbench/shared";
 import { AiDraftEditor, AiFactAnswer, CycleOverview, WorkFactContext, CitedText, type CycleOverviewData } from "./lifecycle-workbench.js";
 import { DraftArchiveButton, ArchivedDrafts } from "./work-recovery.js";
 import { RecordReadiness } from "./fact-explorer.js";
@@ -1552,7 +1552,7 @@ export function NotificationPreferencesPage() {
   const preferences = useQuery({
     queryKey: ["notification-preferences"],
     queryFn: () =>
-      api<{ items: NotificationPreference[] }>("/api/notification-preferences"),
+      api<{ items: NotificationPreference[]; emailConfigured: boolean; emailVerified: boolean }>("/api/notification-preferences"),
   });
   const pushConfiguration = useQuery({
     queryKey: ["push-configuration"],
@@ -1597,16 +1597,14 @@ export function NotificationPreferencesPage() {
     mutationFn: (body: {
       category: string;
       inAppEnabled: boolean;
-      pushEnabled: boolean;
+      pushEnabled?: boolean;
+      emailEnabled?: boolean;
       mutedUntil: string | null;
       quietHours: Record<string, unknown>;
     }) =>
       api("/api/notification-preferences", {
         method: "PUT",
-        body: {
-          ...body,
-          emailEnabled: false,
-        },
+        body,
       }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({
@@ -1732,7 +1730,7 @@ export function NotificationPreferencesPage() {
             </Button>
           </div>
           <p className="mt-2 text-xs text-[var(--text-muted)]">
-            按当前设备时区 {browserTimezone} 判断；跨午夜时段同样有效。免打扰只延后浏览器推送，不隐藏站内事实。
+            按 {browserTimezone} 时区延后推送和邮件，站内提醒照常显示。
           </p>
           <div className="mt-3">
             <ErrorMessage
@@ -1751,7 +1749,7 @@ export function NotificationPreferencesPage() {
           <div>
             <h2 className="font-bold">提醒分类</h2>
             <p className="mt-1 text-sm text-[var(--text-muted)]">
-              各通道独立控制；临时静音会在截止时间自动恢复。
+              {preferences.data?.emailConfigured ? preferences.data.emailVerified ? "邮件仅发送到已验证邮箱。" : "验证邮箱后可开启邮件提醒。" : "邮件服务尚未配置。"}
             </p>
           </div>
         </CardHeader>
@@ -1814,6 +1812,22 @@ export function NotificationPreferencesPage() {
                       >
                         推送 {preference.pushEnabled ? "已开" : "已关"}
                       </Button>
+                      <Button
+                        aria-label={`${item.title}邮件提醒`}
+                        aria-pressed={preference.emailEnabled}
+                        disabled={save.isPending || (!preference.emailEnabled && !preferences.data?.emailVerified)}
+                        onClick={() => save.mutate({
+                          category: item.category,
+                          inAppEnabled: preference.inAppEnabled,
+                          emailEnabled: !preference.emailEnabled,
+                          mutedUntil: muted ? preference.mutedUntil : null,
+                          quietHours: preference.quietHours,
+                        })}
+                        size="compact"
+                        variant={preference.emailEnabled ? "secondary" : "ghost"}
+                      >
+                        邮件 {preference.emailEnabled ? "已开" : "已关"}
+                      </Button>
                       {muted ? (
                         <Button
                           disabled={save.isPending}
@@ -1833,7 +1847,7 @@ export function NotificationPreferencesPage() {
                         </Button>
                       ) : (
                         <Button
-                          disabled={save.isPending || !preference.inAppEnabled}
+                          disabled={save.isPending || !(preference.inAppEnabled || preference.pushEnabled || preference.emailEnabled)}
                           onClick={() =>
                             save.mutate({
                               category: item.category,
@@ -3250,50 +3264,22 @@ export function HomePage({ me }: { me: Me }) {
   return (
     <div className="home-page">
       <PageHeader title={`${me.user.displayName}，今天好`} />
-      <CycleOverview onboarding />
-      <div className="home-layout">
-        <section className="home-primary">
-          <HomePulse me={me} at={homeClock} />
+      <nav className="home-shortcuts" aria-label="快速操作">
+        <Link to="/work?entry=manual"><Plus size={17} />补录一段工作</Link>
+        <Link to="/projects"><ListTodo size={17} />查看项目推进</Link>
+        <Link to="/ai"><Sparkles size={17} />生成工作洞察</Link>
+      </nav>
+      <section className="home-primary">
+        <div className="home-overview">
           <Card className="home-focus-card">
-            <CardHeader>
-              <div>
-                <div className="mb-3 flex items-center gap-2">
-                  <span
-                    className={
-                      activeTimer?.status === "running"
-                        ? "size-2 rounded-full bg-[var(--positive)] shadow-[0_0_0_4px_var(--positive-soft)]"
-                        : "size-2 rounded-full bg-[var(--accent)]"
-                    }
-                  />
-                  <p className="text-xs font-semibold text-[var(--text-muted)]">计时</p>
-                </div>
-                <h2 className="text-xl font-extrabold tracking-[-0.035em]">
-                  当前计时
-                </h2>
-              </div>
-              {activeTimer ? (
-                <Badge
-                  tone={
-                    activeTimer.status === "running" ? "positive" : "warning"
-                  }
-                >
-                  {activeTimer.status === "running"
-                    ? "正在计时"
-                    : activeTimer.status === "paused"
-                      ? "已暂停"
-                      : "休息中"}
-                </Badge>
-              ) : (
-                <Badge>等待开始</Badge>
-              )}
-            </CardHeader>
             <CardContent>
               {timer.isPending ? (
                 <LoadingBlock />
               ) : timer.isError ? (<ErrorMessage error={timer.error} onRetry={() => void timer.refetch()} retrying={timer.isFetching} />) : activeTimer ? (
-                <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
-                  <div>
-                    <p className="text-2xl font-extrabold tracking-[-0.04em]">
+                <div className="home-timer-row">
+                  <div className="min-w-0">
+                    <span className="text-xs text-[var(--text-muted)]">{activeTimer.status === "running" ? "正在计时" : activeTimer.status === "paused" ? "已暂停" : "休息中"}</span>
+                    <p className="font-bold">
                       {activeTimer.metadata.content || "未命名工作"}
                     </p>
                     <p className="mt-2 text-sm text-[var(--text-muted)]">
@@ -3312,8 +3298,8 @@ export function HomePage({ me }: { me: Me }) {
                   </Link>
                 </div>
               ) : (
-                <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="flex gap-4">
+                <div className="home-timer-row">
+                  <div className="flex items-center gap-3">
                     <div className="home-focus-orb grid size-12 shrink-0 place-items-center rounded-2xl text-[var(--accent-foreground)]">
                       <Clock3 size={22} />
                     </div>
@@ -3342,7 +3328,6 @@ export function HomePage({ me }: { me: Me }) {
                     ? "—"
                     : formatDuration(weeklyWork.data?.totals.totalSeconds ?? 0)}
                 </p>
-                <p className="mt-1 text-xs text-[var(--text-muted)]">周一至现在 · 仅本人事实记录</p>
                 <ErrorMessage error={weeklyWork.error} onRetry={() => void weeklyWork.refetch()} retrying={weeklyWork.isFetching} />
               </CardContent>
             </Card>
@@ -3360,7 +3345,10 @@ export function HomePage({ me }: { me: Me }) {
               </CardContent>
             </Card>
           </div>
-          <Card>
+        </div>
+        <HomePulse me={me} at={homeClock} />
+        <CycleOverview onboarding compact />
+        <Card>
             <CardHeader>
               <div>
                 <h2 className="font-extrabold tracking-[-0.025em]">
@@ -3395,65 +3383,6 @@ export function HomePage({ me }: { me: Me }) {
             </CardContent>
           </Card>
         </section>
-        <aside className="home-rail">
-          <Card>
-            <CardHeader>
-              <div>
-                <h2 className="font-extrabold tracking-[-0.025em]">
-                  快速操作
-                </h2>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-2">
-              <Link
-                className="home-action-link group flex items-center gap-3 rounded-xl border p-3 transition"
-                to="/work"
-              >
-                <span className="grid size-9 place-items-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
-                  <Plus size={18} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-bold">补录一段工作</span>
-                </span>
-                <ArrowUpRight
-                  className="text-[var(--text-subtle)] transition group-hover:text-[var(--accent-strong)]"
-                  size={16}
-                />
-              </Link>
-              <Link
-                className="home-action-link group flex items-center gap-3 rounded-xl border p-3 transition"
-                to="/projects"
-              >
-                <span className="grid size-9 place-items-center rounded-xl bg-[var(--info-soft)] text-[var(--info)]">
-                  <ListTodo size={18} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-bold">查看项目推进</span>
-                </span>
-                <ArrowUpRight
-                  className="text-[var(--text-subtle)] transition group-hover:text-[var(--accent-strong)]"
-                  size={16}
-                />
-              </Link>
-              <Link
-                className="home-action-link group flex items-center gap-3 rounded-xl border p-3 transition"
-                to="/ai"
-              >
-                <span className="grid size-9 place-items-center rounded-xl bg-[var(--warning-soft)] text-[var(--warning)]">
-                  <Sparkles size={18} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-bold">生成工作洞察</span>
-                </span>
-                <ArrowUpRight
-                  className="text-[var(--text-subtle)] transition group-hover:text-[var(--accent-strong)]"
-                  size={16}
-                />
-              </Link>
-            </CardContent>
-          </Card>
-        </aside>
-      </div>
       <div className="home-insights-secondary"><PersonalWorkHeatmap at={homeClock} /><WorkspacePaths me={me} /></div>
     </div>
   );
@@ -4750,7 +4679,7 @@ export function WorkPage() {
     const timer = window.setInterval(() => setEntryNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
   }, []);
-  const [showForm, setShowForm] = useState(Boolean(recoveredBackup));
+  const [showForm, setShowForm] = useState(Boolean(recoveredBackup) || workSearch.get("entry") === "manual");
   const [recordQuery, setRecordQuery] = useState("");
   const [recordKindFilter, setRecordKindFilter] = useState("all");
   const [recordPage, setRecordPage] = useState(1);
@@ -10043,7 +9972,7 @@ export function TeamPage({ me }: { me: Me }) {
   params.set("date", selectedDate);
   const timeline = useQuery({
     queryKey: [...teamKey, "timeline", selectedDate, filters],
-    queryFn: ({ signal }) => api<{ items: Array<TeamActivity & TeamWorkTiming> }>(
+    queryFn: ({ signal }) => api<{ items: Array<TeamActivity & TeamWorkTiming>; totals: Array<{ membershipId: string; daySeconds: number; monthSeconds: number }> }>(
       `/api/team-activity/timeline?${params}`, { signal },
     ),
     enabled: canViewTiming,
@@ -10071,6 +10000,7 @@ export function TeamPage({ me }: { me: Me }) {
               date={selectedDate}
               onDateChange={setTimelineDate}
               records={timeline.isSuccess ? timeline.data.items : []}
+              totals={timeline.isSuccess ? timeline.data.totals ?? [] : []}
               loading={timeline.isPending}
               error={timeline.isError ? <ErrorMessage error={timeline.error} onRetry={() => void timeline.refetch()} retrying={timeline.isFetching} /> : null}
             />
@@ -11690,12 +11620,15 @@ function AiSettingsEditor({
       return parsed.success ? { data: parsed.data, error: null } : { data: null, error: parsed.error.issues[0]?.message ?? "请填写有效的 JSON 对象。" };
     } catch { return { data: null, error: "JSON 格式有误，请检查双引号、逗号和括号。" }; }
   }, [extraBodyText]);
+  const addressChanged = current.source === "organization" && current.hasApiKey && aiBasePath(form.baseUrl) !== aiBasePath(current.baseUrl);
+  const keyWarning = addressChanged && !form.apiKey.trim() && !form.clearApiKey ? "更换 API 地址时请重新填写密钥，旧密钥不会发送到新地址。" : null;
   const hasUnsavedChanges = Boolean(form.apiKey.trim() || form.clearApiKey || extraBody.error) ||
     form.enabled !== current.enabled || form.baseUrl !== current.baseUrl || form.model !== current.model ||
     form.dailyRequestLimit !== current.dailyRequestLimit || form.monthlyRequestLimit !== current.monthlyRequestLimit || form.maxOutputTokens !== current.maxOutputTokens ||
     JSON.stringify({ ...form.generationOptions, extraBody: extraBody.data }) !== JSON.stringify(aiGenerationOptionsSchema.parse(current.generationOptions ?? {}));
   const save = useMutation({
     mutationFn: async (testAfterSave: boolean = false) => {
+      if (keyWarning) throw new Error(keyWarning);
       if (!extraBody.data) throw new Error(extraBody.error ?? "扩展参数无效。");
       const updated = await api<AiSettings>("/api/ai/settings", {
         method: "PUT",
@@ -11781,13 +11714,7 @@ function AiSettingsEditor({
       <CardContent className="p-5 sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
-            <p className="app-section-label">组织配置 · 仅负责人可修改</p>
-            <h2 className="mt-2 text-xl font-extrabold tracking-[-0.035em]">
-              连接你选择的 AI 模型
-            </h2>
-            <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--text-muted)]">
-              填写兼容接口地址、任意模型标识和 API Key，再按模型需要调整参数。配置对本组织生效，新任务使用保存后的模型；密钥加密保存并且不回显。
-            </p>
+            <h2 className="font-bold">连接你选择的 AI 模型</h2>
           </div>
           <Button disabled={save.isPending || checkProvider.isPending} onClick={() => { if (!hasUnsavedChanges || window.confirm("配置尚未保存，确定离开？已保存的模型配置不会被改变。")) onClose(); }} size="compact" variant="secondary">
             关闭配置
@@ -11820,7 +11747,7 @@ function AiSettingsEditor({
             生产服务尚未提供 AI_CONFIG_ENCRYPTION_KEY。可查看默认配置，但不能安全保存组织 API Key；请先在 API 服务和 Worker 中填入同一随机密钥。
           </p>
         ) : null}
-        <StepForm steps={["连接模型", "生成参数", "使用额度", "验证保存"]} validateStage={(stage) => stage === 1 && extraBody.error ? extraBody.error : null}
+        <StepForm steps={["连接模型", "生成参数", "使用额度", "验证保存"]} validateStage={(stage) => stage === 0 ? keyWarning : stage === 1 ? extraBody.error : null}
           className="ai-configuration-form mt-5 grid gap-4 md:grid-cols-2"
           onSubmit={(event) => {
             event.preventDefault();
@@ -11839,16 +11766,38 @@ function AiSettingsEditor({
             />
             启用本组织 AI 工作洞察
           </label>
+          <Field wizardStep={0} label="接口协议">
+            <select className={fieldClass} value={form.generationOptions.protocol}
+              onChange={(event) => {
+                const protocol = event.target.value as AiGenerationOptions["protocol"];
+                setForm((value) => ({ ...value, baseUrl: aiBasePath(value.baseUrl), generationOptions: {
+                  ...value.generationOptions, protocol, tokenLimitParameter: "max_tokens", responseFormat: "text",
+                  temperature: null, topP: null,
+                } }));
+                setExtraBodyText("{}");
+              }}>
+              <option value="openai_compatible">Chat Completions（OpenAI 兼容）</option>
+              <option value="responses">Responses</option>
+              <option value="anthropic">Messages（Anthropic 兼容）</option>
+            </select>
+          </Field>
           <Field wizardStep={0}
-            hint="填写供应商提供的 OpenAI 兼容 API 基础路径（如 /v1）；也可粘贴完整 /chat/completions 地址，系统会自动规范化。生产环境使用 HTTPS。"
+            hint="填写含版本号的 API 基础地址，或粘贴完整接口地址自动识别协议。"
             label="AI Base URL"
           >
             <input
               autoCapitalize="none"
               className={fieldClass}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, baseUrl: event.target.value }))
-              }
+              onChange={(event) => {
+                const baseUrl = event.target.value;
+                const protocol = aiEndpointProtocol(baseUrl);
+                const reset = protocol && protocol !== form.generationOptions.protocol;
+                if (reset) setExtraBodyText("{}");
+                setForm((value) => ({ ...value, baseUrl,
+                  apiKey: aiBasePath(value.baseUrl) === aiBasePath(baseUrl) ? value.apiKey : "",
+                  generationOptions: reset ? { ...value.generationOptions, protocol, tokenLimitParameter: "max_tokens", responseFormat: "text", temperature: null, topP: null } : value.generationOptions,
+                }));
+              }}
               required
               placeholder="https://你的供应商地址/v1"
               type="url"
@@ -11868,7 +11817,7 @@ function AiSettingsEditor({
             />
           </Field>
           <Field wizardStep={0}
-            hint={current.source === "deployment_default" ? "首次保存组织配置请填写密钥，部署密钥不会自动复制；之后留空可保留组织密钥。" : current.hasApiKey ? "留空会保留当前密钥；输入新值会安全替换它。" : "首次启用必须填写；保存后不可再次查看。"}
+            hint={addressChanged ? "更换地址须重新填写 API Key。" : current.source === "deployment_default" ? "首次保存组织配置请填写密钥，部署密钥不会自动复制；之后留空可保留组织密钥。" : current.hasApiKey ? "留空会保留当前密钥；输入新值会安全替换它。" : "首次启用必须填写；保存后不可再次查看。"}
             label="API Key"
           >
             <PasswordInput
@@ -11877,7 +11826,7 @@ function AiSettingsEditor({
               onChange={(event) =>
                 setForm((current) => ({ ...current, apiKey: event.target.value }))
               }
-              placeholder={current.source === "organization" && current.hasApiKey ? "已保存，输入新密钥才会替换" : "仅在服务端加密保存"}
+              placeholder={!addressChanged && current.source === "organization" && current.hasApiKey ? "已保存，输入新密钥才会替换" : "仅在服务端加密保存"}
               value={form.apiKey}
             />
           </Field>
@@ -11905,16 +11854,16 @@ function AiSettingsEditor({
           <Field wizardStep={1} hint="留空使用模型默认值；通常只调整温度或 Top P 中的一项。" label="Top P（可选）">
             <input className={fieldClass} type="number" min={0} max={1} step="0.01" placeholder="模型默认" value={form.generationOptions.topP ?? ""} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, topP: event.target.value === "" ? null : Number(event.target.value) } }))} />
           </Field>
-          <Field wizardStep={1} hint="按供应商文档选择；部分推理模型要求 max_completion_tokens。" label="输出 Token 参数">
+          {form.generationOptions.protocol === "openai_compatible" && <Field wizardStep={1} hint="按供应商文档选择；部分推理模型要求 max_completion_tokens。" label="输出 Token 参数">
             <select className={fieldClass} value={form.generationOptions.tokenLimitParameter} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, tokenLimitParameter: event.target.value as AiGenerationOptions["tokenLimitParameter"] } }))}>
               <option value="max_tokens">max_tokens</option><option value="max_completion_tokens">max_completion_tokens</option>
             </select>
-          </Field>
-          <Field wizardStep={1} hint="通用模式通过提示词要求结构化回答；供应商支持时可启用 JSON 模式。" label="响应格式">
+          </Field>}
+          {form.generationOptions.protocol !== "anthropic" && <Field wizardStep={1} hint="通用模式通过提示词要求结构化回答；供应商支持时可启用 JSON 模式。" label="响应格式">
             <select className={fieldClass} value={form.generationOptions.responseFormat} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, responseFormat: event.target.value as AiGenerationOptions["responseFormat"] } }))}>
               <option value="text">通用模式</option><option value="json_object">JSON 对象模式</option>
             </select>
-          </Field>
+          </Field>}
           <div data-wizard-step={1} className="md:col-span-2">
             <Field wizardStep={1} label="供应商扩展参数（JSON，可选）" hint="按供应商文档填写额外生成参数，例如 reasoning_effort 或 thinking。使用 JSON 对象；模型、消息和上方已有参数不能重复填写，密钥只填入 API Key。">
               <textarea className={`${textAreaClass} ai-extra-body`} aria-invalid={Boolean(extraBody.error)} aria-describedby="ai-extra-body-error" maxLength={8192} spellCheck={false} rows={5} value={extraBodyText} onChange={(event) => setExtraBodyText(event.target.value)} />
@@ -12249,6 +12198,7 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
         title="AI 工作洞察"
         actions={
           <>
+            <WorkspaceNavigation label="AI 工作区导航" items={[{ to: `/ai${navigationSearch}`, label: "对话" }, { to: `/ai/reports${navigationSearch}`, label: "报告历史", end: false }, { to: `/ai/compose${navigationSearch}`, label: "新建分析" }]} />
             <Button size="compact" variant="secondary" onClick={() => setConversationsOpen(true)}>对话记录</Button>
             <Button size="compact" onClick={newConversation}><Plus size={14} />新建</Button>
             <label className="sr-only" htmlFor="ai-scope">AI 分析范围</label>
@@ -12276,7 +12226,6 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
           </>
         }
       />
-      <WorkspaceNavigation label="AI 工作区导航" items={[{ to: `/ai${navigationSearch}`, label: "对话" }, { to: `/ai/reports${navigationSearch}`, label: "报告历史", end: false }, { to: `/ai/compose${navigationSearch}`, label: "新建分析" }]} />
       <WorkspaceDialog open={conversationsOpen} title="对话记录" onClose={() => setConversationsOpen(false)}>            <Card className="mb-4 ai-conversations-card">
               <CardHeader>
                 <h2 className="font-extrabold tracking-[-0.025em]">对话</h2>
@@ -12353,23 +12302,14 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
 </aside>}
           <section className="min-w-0">
             {view === "chat" && (<AiChatViewport><Card className="ai-chat-card">
-              <CardHeader>
-                <div>
-                  <p className="app-page-kicker">基于当前授权事实</p>
-                  <h2 className="mt-1 text-xl font-extrabold tracking-[-0.04em]">和 AI 对话</h2>
-                </div>
-                <Badge tone="info">
-                  {pageContext ? "当前页面上下文" : "实时授权上下文"}
-                </Badge>
-              </CardHeader>
               <CardContent>
-                  <div className="ai-chat-transcript space-y-4 pr-1" aria-label="对话内容" role="region" aria-live="polite" ref={chatScrollRef}>
+                  <div className="ai-chat-transcript space-y-4" tabIndex={0} aria-label="对话内容" role="region" aria-live="polite" ref={chatScrollRef}>
                 {chatItems.length ? chatItems.map((item) => (
                       <div className="space-y-2" key={item.job.id}>
-                        <div className="ml-auto max-w-[88%] rounded-2xl rounded-br-md bg-[var(--accent)] px-4 py-3 text-sm leading-6 text-[var(--accent-foreground)]">
+                        <div className="ml-auto w-fit max-w-full rounded-2xl rounded-br-md bg-[var(--accent)] px-4 py-3 text-sm leading-6 text-[var(--accent-foreground)]">
                           {item.job.scope.question || "工作分析"}
                         </div>
-                        <div className="max-w-[92%] rounded-2xl rounded-bl-md bg-[var(--surface-subtle)] px-4 py-3 text-sm leading-7">
+                        <div className="ai-chat-answer w-full py-2 text-sm leading-7">
                           {(item.report ? <AiFactAnswer reportId={item.report.id} text={item.report.summary} conversationId={conversationId} scope={scope} /> : null) ??
                             (item.job.status === "failed"
                               ? item.job.errorSummary || "本次回答生成失败，可以重试。"

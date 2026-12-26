@@ -5,6 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
+import { aiGenerationOptionsSchema } from "@workbench/shared";
 import type { Database } from "@workbench/db";
 import {
   compensationPlans,
@@ -117,6 +118,8 @@ function configuredAi(): AiConfigurationService {
       model: "safe-model",
       maxOutputTokens: 1_200,
       maxAttempts: 2,
+      configurationVersion: 0,
+      generationOptions: aiGenerationOptionsSchema.parse({}),
     }),
     assertQuota: async () => undefined,
   } as unknown as AiConfigurationService;

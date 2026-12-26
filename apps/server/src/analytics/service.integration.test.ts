@@ -19,6 +19,7 @@ import {
   users,
   workSessionProjectLinks,
   workSessions,
+  workBreaks,
 } from "@workbench/db/schema";
 
 import { ProjectService } from "../projects/service.js";
@@ -381,6 +382,20 @@ describe("analytics and project work visibility", () => {
     expect(new Date(crossing.endAt).toISOString()).toBe("2026-09-04T16:30:00.000Z");
     expect(crossing.netSeconds).toBe(3600);
     expect(dayOne!.items.at(-1)).toEqual(crossing);
+    const unlinked = await service.teamActivityTimeline(owner, "2026-09-05", { project: "__unlinked" });
+    expect(unlinked?.totals).toEqual([{ membershipId: seeded.coworker.id, daySeconds: 1800, monthSeconds: 3600 }]);
+    expect((await service.teamActivityTimeline({ ...owner, grants: [] }, "2026-09-05"))).toBeNull();
+    const [monthBoundary] = await db.insert(workSessions).values({
+      ...base, content: "跨月休息", startAt: new Date("2026-09-30T15:30:00Z"), endAt: new Date("2026-09-30T16:30:00Z"),
+      breakSeconds: 900, netSeconds: 2700,
+    }).returning();
+    await db.insert(workBreaks).values({
+      workSessionId: monthBoundary!.id, startAt: new Date("2026-09-30T15:50:00Z"), endAt: new Date("2026-09-30T16:05:00Z"),
+    });
+    expect((await service.teamActivityTimeline(owner, "2026-09-30", { project: "__unlinked" }))?.totals)
+      .toEqual([{ membershipId: seeded.coworker.id, daySeconds: 1200, monthSeconds: 4800 }]);
+    expect((await service.teamActivityTimeline(owner, "2026-10-01", { q: "跨月" }))?.totals)
+      .toEqual([{ membershipId: seeded.coworker.id, daySeconds: 1500, monthSeconds: 1500 }]);
 
     const projectManager = { ...owner, grants: [{ permission: "work.view_full_scope", scopeKind: "project", scopeId: seeded.project.id } as const] };
     expect((await service.teamActivity(projectManager)).items[0]).not.toHaveProperty("timing");

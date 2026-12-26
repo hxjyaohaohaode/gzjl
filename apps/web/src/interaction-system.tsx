@@ -35,7 +35,9 @@ export function WorkspaceOrientation({ me }: { me: Me }) {
     ? hasOrganizationGrant(me, "payroll.configure") ? { to: `/payroll-management/periods${search}`, label: "周期结算" } : undefined
     : page.parent;
   const operation = useContext(InteractionContext);
-  const fetching = useIsFetching({ predicate: (query) => query.queryKey[0] !== "me" && query.getObserversCount() > 0 });
+  // Cached data stays usable during background polling. Announce only initial
+  // reads so ordinary refreshes never keep the entire workspace in a busy state.
+  const fetching = useIsFetching({ predicate: (query) => query.state.status === "pending" && query.queryKey[0] !== "me" && query.getObserversCount() > 0 });
   const { reduced } = useMotionPreference();
   const family = workspaceRouteFamily(pathname);
   useEffect(() => {

@@ -13,7 +13,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-import { organizations, orgMemberships } from "./core.js";
+import { organizations, orgMemberships, userCredentials } from "./core.js";
 
 export const jobStatusEnum = pgEnum("job_status", [
   "queued",
@@ -235,6 +235,8 @@ export const notificationPreferences = pgTable(
     inAppEnabled: boolean("in_app_enabled").notNull().default(true),
     pushEnabled: boolean("push_enabled").notNull().default(false),
     emailEnabled: boolean("email_enabled").notNull().default(false),
+    emailEnabledAt: timestamp("email_enabled_at", { withTimezone: true }),
+    emailCredentialId: uuid("email_credential_id").references(() => userCredentials.id, { onDelete: "set null" }),
     quietHours: jsonb("quiet_hours").notNull().default(sql`'{}'::jsonb`),
     mutedUntil: timestamp("muted_until", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -434,3 +436,12 @@ export const outboxEvents = pgTable(
     ),
   ],
 );
+
+// Independent of Web Push. One receipt per notification, no stored mail body or address.
+export const notificationEmails = pgTable("notification_emails", {
+  notificationId: uuid("notification_id").primaryKey().references(() => notifications.id, { onDelete: "cascade" }),
+  status: jobStatusEnum("status").notNull(),
+  attempts: integer("attempts").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+});

@@ -204,7 +204,7 @@ async function eventEnabled(db: Database, membershipId: string, category: string
     .limit(1);
   if (!preference) return true;
   // Persist first; notification display and Push dispatch apply temporary mute.
-  return preference.inAppEnabled || preference.pushEnabled;
+  return preference.inAppEnabled || preference.pushEnabled || preference.emailEnabled;
 }
 
 function messageForError(code: string): string {

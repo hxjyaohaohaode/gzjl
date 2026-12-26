@@ -131,6 +131,11 @@ describe("organization AI provider health check", () => {
       }),
     ]);
     const options = aiGenerationOptionsSchema.parse({ requestTimeoutMs: 150000, maxAttempts: 4, temperature: null, topP: 0.8, tokenLimitParameter: "max_completion_tokens", responseFormat: "json_object", extraBody: { reasoning_effort: "high", thinking: { type: "disabled" } } });
+    await expect(service.updateSettings(actor, {
+      enabled: true, baseUrl: "https://other.example/v1", model: "new-model",
+      maxOutputTokens: 8000, dailyRequestLimit: 50, monthlyRequestLimit: 600, generationOptions: options,
+    })).rejects.toThrow("重新填写密钥");
+    expect(await service.resolveEffective(actor.organizationId)).toMatchObject({ model: "safe-model", apiKey: "provider-secret" });
     const updated = await service.updateSettings(actor, { enabled: true, baseUrl: "https://second.example/api/v1/chat/completions/", model: "vendor/reasoning-model:free", apiKey: "replacement-secret", maxOutputTokens: 8000, dailyRequestLimit: 50, monthlyRequestLimit: 600, generationOptions: options });
     expect(updated).toMatchObject({ baseUrl: "https://second.example/api/v1", model: "vendor/reasoning-model:free", hasApiKey: true, generationOptions: options });
     expect(JSON.stringify(updated)).not.toContain("replacement-secret");

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { aiGenerationOptionsSchema, type AiChatProvider } from "@workbench/shared";
+import { aiEndpointProtocol, aiGenerationOptionsSchema, type AiChatProvider, type AiProtocol } from "@workbench/shared";
 import type { Database } from "./client.js";
 import { organizationAiSettings } from "./schema/core.js";
 import { decryptSecret, SecretCipherError } from "./secret.js";
@@ -10,6 +10,7 @@ export interface AiDeploymentConfig {
   AI_API_KEY?: string | undefined;
   AI_API_BASE_URL?: string | undefined;
   AI_MODEL?: string | undefined;
+  AI_API_PROTOCOL?: AiProtocol | undefined;
   ZHIPU_API_KEY?: string | undefined;
   ZHIPU_API_BASE_URL?: string | undefined;
   ZHIPU_MODEL?: string | undefined;
@@ -23,7 +24,7 @@ export interface EffectiveAiProvider extends AiChatProvider {
 }
 
 export function deploymentAiSettings(config: AiDeploymentConfig) {
-  const generic = Boolean(config.AI_API_BASE_URL || config.AI_MODEL || config.AI_API_KEY);
+  const generic = Boolean(config.AI_API_BASE_URL || config.AI_MODEL || config.AI_API_KEY || config.AI_API_PROTOCOL);
   return {
     baseUrl: generic ? config.AI_API_BASE_URL : config.ZHIPU_API_BASE_URL,
     model: generic ? config.AI_MODEL : config.ZHIPU_MODEL,
@@ -55,6 +56,6 @@ export async function resolveOrganizationAiProvider(db: Database, organizationId
   }
   const { baseUrl, model, apiKey } = deploymentAiSettings(config);
   if (!config.AI_ENABLED || !baseUrl || !model || !apiKey) return null;
-  const generationOptions = aiGenerationOptionsSchema.parse({ requestTimeoutMs: config.AI_REQUEST_TIMEOUT_MS, maxAttempts: config.AI_MAX_RETRIES });
+  const generationOptions = aiGenerationOptionsSchema.parse({ protocol: config.AI_API_PROTOCOL ?? aiEndpointProtocol(baseUrl), requestTimeoutMs: config.AI_REQUEST_TIMEOUT_MS, maxAttempts: config.AI_MAX_RETRIES });
   return { source: "deployment_default", configurationVersion: 0, baseUrl, model, apiKey, maxOutputTokens: 4_096, maxAttempts: generationOptions.maxAttempts, generationOptions };
 }

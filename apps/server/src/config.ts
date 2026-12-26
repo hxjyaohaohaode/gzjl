@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { aiProtocolSchema } from "@workbench/shared";
 
 const booleanString = z.stringbool();
 
@@ -36,6 +37,7 @@ const serverConfigSchema = z.object({
   AI_API_KEY: z.string().min(1).optional(),
   AI_API_BASE_URL: z.url().optional(),
   AI_MODEL: z.string().min(1).optional(),
+  AI_API_PROTOCOL: aiProtocolSchema.optional(),
   ZHIPU_API_KEY: z.string().min(1).optional(),
   ZHIPU_API_BASE_URL: z.url().optional(),
   ZHIPU_MODEL: z.string().min(1).optional(),

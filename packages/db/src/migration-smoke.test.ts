@@ -21,7 +21,11 @@ describe("generated PostgreSQL migration", () => {
       const tables = await database.query<{ count: number }>(
         "select count(*)::int as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
       );
-      expect(tables.rows[0]?.count).toBe(72);
+      expect(tables.rows[0]?.count).toBe(73);
+      const email = await database.query<{ column_name: string }>(
+        "select column_name from information_schema.columns where table_name = 'notification_preferences' and column_name like 'email_%' order by column_name",
+      );
+      expect(email.rows.map((row) => row.column_name)).toEqual(["email_credential_id", "email_enabled", "email_enabled_at"]);
       const handoffIndexes = await database.query<{ indexname: string }>("select indexname from pg_indexes where schemaname = 'public' and tablename in ('payroll_export_batches', 'payroll_export_profiles')");
       expect(handoffIndexes.rows.map((r) => r.indexname)).toEqual(expect.arrayContaining(["payroll_export_batches_run_uidx", "payroll_export_profiles_org_external_uidx"]));
       const aiProviderCheckColumns = await database.query<{

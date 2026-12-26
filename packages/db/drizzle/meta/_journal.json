@@ -113,6 +113,13 @@
       "when": 1793342646973,
       "tag": "0015_silly_wendell_vaughn",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1798261842828,
+      "tag": "0016_opt_in_notification_email",
+      "breakpoints": true
     }
   ]
 }

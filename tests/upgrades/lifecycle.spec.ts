@@ -36,6 +36,9 @@ test("long content, evidence queue, restoration, contextual approval and exact h
     expect((await call(owner.request, "GET", "/api/work-policy")).version).toBe(1);
     const csrf = (await (await member.request.get("/api/auth/csrf")).json()).csrfToken;
     expect((await member.request.put("/api/work-policy", { headers: { "x-csrf-token": csrf }, data: { manualEntryLookbackDays: 366, expectedVersion: 1 } })).status()).toBe(403);
+    const guide = member.locator(".onboarding-path > summary");
+    await expect(guide).toContainText("暂无生效方案");
+    await guide.click();
     await expect(member.getByText("当前没有生效的计薪方案", { exact: false })).toBeVisible();
     await owner.goto("/payroll-management"); await expect(owner.getByRole("heading", { name: "已加入但缺计薪方案" })).toBeVisible();
     const currentMonth = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit" }).format(new Date());

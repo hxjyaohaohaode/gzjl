@@ -485,7 +485,7 @@ export function AppShell({
   const selectedAccent = sanitizeAccent(accent);
   const queryClient = useQueryClient();
   const location = useLocation();
-  const topbar = useAdaptiveTopbar(location.pathname, settingsOpen || notificationsOpen || commandOpen || contextOpen || sidebarOpen);
+  const topbar = useAdaptiveTopbar(location.pathname, location.pathname === "/notification-preferences" || settingsOpen || notificationsOpen || commandOpen || contextOpen || sidebarOpen);
   const navigate = useNavigate();
   const utilityMenuRef = useRef<HTMLDivElement>(null);
   const sidebarTouchStartX = useRef<number | null>(null);

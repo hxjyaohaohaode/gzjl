@@ -766,7 +766,40 @@ export class AnalyticsService {
       lt(workSessions.startAt, to),
     )).orderBy(workSessions.startAt, workSessions.id);
 
-    return { items: rows.flatMap(({ timing, ...content }) => timing ? [{ ...content, ...timing }] : []) };
+    const items = rows.flatMap(({ timing, ...content }) => timing ? [{ ...content, ...timing }] : []);
+    if (!items.length) return { items, totals: [] };
+
+    // Only return sums for displayed members. Reuse the same permission and
+    // project/search predicates as the day query, without the feed's item cap.
+    const month = sql`date_trunc('month', ${date}::date::timestamp)`;
+    const monthFrom = sql`(${month} at time zone ${actor.timezone})`;
+    const monthTo = sql`((${month} + interval '1 month') at time zone ${actor.timezone})`;
+    const eligible = this.submittedTeamWork(actor.organizationId, filters, null, and(
+      timingScope,
+      inArray(workSessions.membershipId, [...new Set(items.map((item) => item.membershipId))]),
+      gt(workSessions.endAt, monthFrom),
+      lt(workSessions.startAt, monthTo),
+    )).as("eligible");
+
+    // Whole records use their stored net duration. Only boundary records
+    // need an intersection with their actual break intervals.
+    const netIn = (start: SQL, end: SQL) => sql<number>`round(sum(case
+      when ${workSessions.endAt} <= ${start} or ${workSessions.startAt} >= ${end} then 0
+      when ${workSessions.startAt} >= ${start} and ${workSessions.endAt} <= ${end}
+        then ${workSessions.netSeconds}
+      else greatest(0, least(${workSessions.netSeconds},
+        extract(epoch from least(${workSessions.endAt}, ${end}) - greatest(${workSessions.startAt}, ${start}))
+        - coalesce((select sum(extract(epoch from least(b.end_at, ${end}) - greatest(b.start_at, ${start})))
+          from ${workBreaks} b where b.work_session_id = ${workSessions.id}
+          and b.end_at > ${start} and b.start_at < ${end}), 0)))
+      end))`.mapWith(Number);
+    const totals = await this.db.select({
+      membershipId: workSessions.membershipId,
+      daySeconds: netIn(from, to),
+      monthSeconds: netIn(monthFrom, monthTo),
+    }).from(workSessions).innerJoin(eligible, eq(eligible.id, workSessions.id))
+      .groupBy(workSessions.membershipId);
+    return { items, totals };
   }
 
   private submittedTeamWork(
