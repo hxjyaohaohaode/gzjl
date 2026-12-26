@@ -9,7 +9,7 @@ const forwarded = new Set([
   "accept", "accept-encoding", "accept-language", "cache-control", "content-type",
   "content-length", "content-encoding", "cookie", "authorization", "user-agent",
   "if-modified-since", "if-none-match", "if-match", "if-range", "range",
-  "x-csrf-token", "idempotency-key", "x-idempotency-key", "sec-fetch-site",
+  "x-csrf-token", "x-yearbook-format", "idempotency-key", "x-idempotency-key", "sec-fetch-site",
   "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user",
 ]);
 const hop = ["connection", "keep-alive", "transfer-encoding", "upgrade",

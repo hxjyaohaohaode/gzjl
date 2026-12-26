@@ -7,11 +7,15 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./annual": {
+      "types": "./dist/annual.d.ts",
+      "import": "./dist/annual.js"
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts --format esm --dts --clean",
-    "dev": "tsup src/index.ts --format esm --dts --watch",
+    "build": "tsup src/index.ts src/annual.ts --format esm --dts --clean",
+    "dev": "tsup src/index.ts src/annual.ts --format esm --dts --watch",
     "lint": "eslint src --max-warnings=0",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -20,7 +24,8 @@
   "dependencies": {
     "date-fns": "4.4.0",
     "decimal.js": "10.6.0",
-    "zod": "4.5.4"
+    "zod": "4.5.4",
+    "lunar-typescript": "1.8.6"
   },
   "devDependencies": {
     "tsup": "8.5.1",

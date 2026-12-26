@@ -124,3 +124,132 @@
   color: white;
   cursor: pointer;
 }
+
+.annual-entry {
+  isolation: isolate;
+  overflow: hidden;
+  gap: 6px;
+  padding-inline: 11px;
+  background: radial-gradient(ellipse 65% 160% at 85% 90%, #154df5, #152f99 65%, #09194c);
+}
+.annual-entry b {
+  display: flex;
+  align-items: center;
+  color: #fff4bd;
+  transform: rotate(-6deg);
+  margin-top: -1px;
+}
+.annual-entry b svg {
+  width: 16px;
+  height: 21px;
+  margin-inline: -1.3px;
+  fill: currentColor;
+  overflow: visible;
+}
+.annual-sparks {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+.annual-sparks i {
+  position: absolute;
+  inset: 14% auto auto 20%;
+  width: 38px;
+  height: 38px;
+  transform: translate(-50%, -50%);
+  color: #ffd684;
+}
+.annual-sparks i:nth-child(2) {
+  inset: 90% auto auto 56%;
+  color: #72ddff;
+}
+.annual-sparks i:nth-child(3) {
+  inset: 24% auto auto 96%;
+  color: #fff2aa;
+}
+.annual-sparks i::before,
+.annual-sparks i::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: repeating-conic-gradient(from 5deg, currentColor 0 4deg, transparent 5deg 30deg);
+  mask-image: radial-gradient(closest-side, transparent 38%, black 70%, transparent 99%);
+  animation: annual-bloom 4.5s ease-out infinite both;
+}
+.annual-sparks i::after {
+  rotate: 15deg;
+  inset: 4px;
+  animation-delay: 0.11s;
+}
+.annual-sparks i:nth-child(2)::before,
+.annual-sparks i:nth-child(2)::after {
+  animation-delay: -1.55s;
+}
+.annual-sparks i:last-child::before,
+.annual-sparks i:last-child::after {
+  animation-delay: -3.2s;
+}
+@keyframes annual-bloom {
+  0%,
+  70%,
+  100% {
+    scale: 0.05;
+    opacity: 0;
+  }
+  3% {
+    opacity: 1;
+  }
+  16% {
+    scale: 0.82;
+    opacity: 0.84;
+  }
+  36% {
+    scale: 1.34;
+    opacity: 0;
+  }
+}
+.annual-wait {
+  z-index: 2;
+  border-radius: 30px;
+  background: linear-gradient(140deg, #001471, #2456fb);
+  padding: 28px 56px;
+  color: #fff;
+  text-align: center;
+  position: relative;
+}
+.annual-wait span {
+  font-size: 32px;
+  letter-spacing: 0.04em;
+}
+.annual-wait button {
+  position: absolute;
+  right: 4px;
+  top: 6px;
+  margin: 0;
+  background: transparent;
+  font-size: 20px;
+}
+.annual-screen section h2 {
+  font-size: 18px;
+  margin: 0;
+}
+@media (max-width: 910px) {
+  .app-topbar .annual-entry {
+    padding: 0;
+    width: 43px;
+  }
+  .annual-entry b svg {
+    width: 10px;
+    height: 13px;
+    margin: 0 -1px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .annual-sparks i::before,
+  .annual-sparks i::after {
+    animation: none;
+    opacity: 0.4;
+  }
+}

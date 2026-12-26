@@ -44,6 +44,7 @@ import type { LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { AnnualEntry } from "./yearbook/Annual.js";
+import { BrandMark } from "./brand-mark.js";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { Button, cn } from "@workbench/ui";
 
@@ -774,7 +775,7 @@ export function AppShell({
       >
         <div className="app-sidebar-brand flex h-[52px] items-center gap-2 px-4">
           <div className="app-brand-mark grid size-[29px] shrink-0 place-items-center rounded-[10px] bg-[var(--accent)] text-[var(--accent-foreground)]">
-            <Clock3 size={16} />
+            <BrandMark size={19} />
           </div>
           <div className="app-sidebar-copy min-w-0">
             <p className="truncate text-[14px] font-bold tracking-[-0.035em]">

@@ -1,5 +1,6 @@
 import type { Database } from "@workbench/db";
 import { annual2026 as edition, annualPhase, roundMoney } from "@workbench/shared";
+import { makeYear, occasion, type ProjectTree } from "@workbench/shared/annual";
 import { ProjectService } from "./projects/service.js";
 import { isAuthorized } from "./auth/authorization.js";
 import { sql } from "drizzle-orm";
@@ -208,7 +209,7 @@ export async function annualData(db: Database, actor: AuthContext, now: number, 
     const query = await db.execute(sql`select body->'node' as node, body->'members' as members
       from ${source} where organization_id=${actor.organizationId} and kind='node' and body->>'projectId'=${primary}
       order by body->'node'->>'id'`);
-    type NodeRow = { node: { id: string; branchId: string }; members: string[] };
+    type NodeRow = { node: ProjectTree["nodes"][number]; members: string[] };
     const items = (
       Array.isArray(query) ? query : (query as unknown as { rows: NodeRow[] }).rows
     ) as NodeRow[];
@@ -279,6 +280,115 @@ export function registerYearbook(
   authenticate: preHandlerHookHandler,
   clock: () => number,
 ) {
+  // Precompute a compact edition while the workspace is opening. The cache is
+  // private to this server and keyed on current grants, membership and revision.
+  // Every read is still authenticated, including a hit after the edition seals.
+  const compose = async (actor: AuthContext, now: number, org: boolean) => {
+    const facts = await annualData(db, actor, now, org);
+    if (!facts) return null;
+    // Yield between calendar batches on the first request after process startup.
+    for (let i = 0; i < facts.summary.byDay.length; i += 8) {
+      const part = facts.summary.byDay.slice(i, i + 8);
+      part.forEach((item) => occasion(item.date));
+      if (part.length === 8) await yieldTurn();
+    }
+    const view = makeYear({
+      ...facts,
+      me: { user: { membershipId: facts.membershipId, displayName: facts.name } },
+    });
+    // Do not send the raw sessions or all project nodes to the viewer.
+    const { organizationId, membershipId, permissions, isOwner, phase } = facts;
+    const { calendar, ...story } = view;
+    return {
+      organizationId,
+      membershipId,
+      permissions,
+      isOwner,
+      phase,
+      story: {
+        ...story,
+        sharedDay: calendar.find((d) => d.together && d.detail) ?? calendar.find((d) => d.together),
+      },
+    };
+  };
+  type Slot = { expires: number; value: ReturnType<typeof compose> };
+  const cache = new Map<string, Slot>();
+  const pending = new Map<string, Promise<string>>();
+  const version = (id: string) => {
+    const reading = pending.get(id);
+    if (reading) return reading;
+    const check = (async () => {
+      const answer = await db.execute(
+        sql`select id from outbox_events where organization_id=${id} order by created_at desc,id desc limit 1`,
+      );
+      const rows = Array.isArray(answer) ? answer : (answer as unknown as { rows: unknown[] }).rows;
+      return JSON.stringify(rows);
+    })().finally(() => pending.delete(id));
+    pending.set(id, check);
+    return check;
+  };
+  async function prepared(actor: AuthContext, now: number, org: boolean) {
+    const phase = annualPhase(now);
+    if (
+      phase === "closed" ||
+      (org &&
+        !(
+          actor.isOwner &&
+          actor.grants.some(
+            (g) => g.permission === "analytics.view_team" && g.scopeKind === "organization",
+          )
+        ))
+    )
+      return null;
+    const revision = await version(actor.organizationId);
+    const key = JSON.stringify([
+      actor.organizationId,
+      actor.membershipId,
+      actor.isOwner,
+      actor.grants,
+      org,
+      phase,
+      dayOf(now),
+      revision,
+    ]);
+    const found = cache.get(key);
+    if (found && found.expires > now) return found.value;
+    for (const [k, v] of cache) if (v.expires <= now) cache.delete(k);
+    if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+    const slot = {
+      expires: Math.min(now + (phase === "sealed" ? 300000 : 15000), edition.closes),
+      value: compose(actor, now, org),
+    };
+    cache.set(key, slot);
+    try {
+      const result = await slot.value;
+      if (!result && cache.get(key) === slot) cache.delete(key);
+      return result;
+    } catch (error) {
+      if (cache.get(key) === slot) cache.delete(key);
+      throw error;
+    }
+  }
+  app.addHook("onClose", async () => {
+    cache.clear();
+    pending.clear();
+  });
+  app.addHook("onResponse", async (req, reply) => {
+    const actor = req.auth,
+      now = clock();
+    if (
+      !actor ||
+      reply.statusCode !== 200 ||
+      req.routeOptions.url !== "/api/me" ||
+      annualPhase(now) === "closed"
+    )
+      return;
+    const team =
+      actor.isOwner &&
+      actor.grants.some((g) => g.permission === "analytics.view_team" && g.scopeKind === "organization");
+    // Avoid delaying login or the first workspace paint, even on a cold server.
+    void prepared(actor, now, team).catch(() => req.log.warn("Annual preload unavailable"));
+  });
   app.get("/api/annual/2026", { preHandler: authenticate }, async (request, reply) => {
     reply.header("Cache-Control", "private, no-store");
     const input = z
@@ -289,7 +399,11 @@ export function registerYearbook(
     const { scope } = input.data;
     const now = clock();
     if (annualPhase(now) === "closed") return reply.code(410).send({ error: "yearbook_closed" });
-    const payload = await annualData(db, request.auth!, now, scope === "organization");
+    const format = request.headers["x-yearbook-format"];
+    const compact = format === "story" || format === "story-v2";
+    const payload = await (
+      compact ? prepared : (a: AuthContext, t: number, o: boolean) => annualData(db, a, t, o)
+    )(request.auth!, now, scope === "organization");
     if (!payload) return reply.code(403).send({ error: "yearbook_forbidden" });
     if (annualPhase(clock()) === "closed") return reply.code(410).send({ error: "yearbook_closed" });
     return payload;

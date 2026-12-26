@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { annual2026, annualPhase } from "@workbench/shared";
 import { ApiError, type Me } from "../api.js";
-import { audience, sessionKey } from "./scope.js";
+import { audience, sessionKey, invitationKey, invitationSeen, rememberInvitation } from "./scope.js";
+import { loadYear } from "./load.js";
 import "./annual.css";
 
 function useEdition(me: Me) {
@@ -34,16 +35,6 @@ function useEdition(me: Me) {
   }, [me.serverNow, client]);
   return phase;
 }
-function marker(me: Me, y: number) {
-  return ["year-in-review", me.user.organizationId, me.user.membershipId, y].join(":");
-}
-function mark(me: Me, y: number) {
-  try {
-    sessionStorage.setItem(marker(me, y), "1");
-  } catch {
-    /* Private windows still get a manual entry. */
-  }
-}
 function Overlay({
   me,
   year,
@@ -57,9 +48,12 @@ function Overlay({
   automatic?: boolean;
   phase: "live" | "sealed";
 }) {
+  const inviteKey = invitationKey(me, year);
+  const client = useQueryClient();
   const frame = useRef<HTMLIFrameElement>(null),
     box = useRef<HTMLDialogElement>(null);
   const [ready, setReady] = useState(false);
+  const [slow, setSlow] = useState(false);
   const [frameFailed, setFrameFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const canSwitch = audience(me) === "organization";
@@ -72,22 +66,12 @@ function Overlay({
     if (!modal || !target || matchMedia("(prefers-reduced-motion: reduce)").matches || !modal.animate)
       return onExit();
     leaving.current = true;
-    const end = target.getBoundingClientRect(),
-      x = end.x + end.width / 2 - innerWidth / 2,
-      y = end.y + end.height / 2 - innerHeight / 2;
     modal.classList.add("leaving");
-    const animation = modal.animate(
-      [
-        { transform: "none", opacity: 1 },
-        {
-          transform: `translate3d(${x * 0.32}px,${y * 0.65}px,0) scale(.46)`,
-          offset: 0.54,
-          opacity: 0.95,
-        },
-        { transform: `translate3d(${x}px,${y}px,0) scale(.045)`, opacity: 0 },
-      ],
-      { duration: 400, easing: "cubic-bezier(.35,0,.27,1)", fill: "forwards" },
-    );
+    const animation = modal.animate([{ opacity: 1 }, { opacity: 0 }], {
+      duration: 145,
+      easing: "ease-in",
+      fill: "forwards",
+    });
     animation.onfinish = () => {
       onExit();
       target.animate([{ scale: "1" }, { scale: "1.13" }, { scale: "1" }], { duration: 300 });
@@ -96,12 +80,12 @@ function Overlay({
   }, [onExit]);
   const query = useQuery({
     queryKey: ["annual", sessionKey(me), year, scope],
-    gcTime: 0,
-    retry: false,
-    staleTime: phase === "sealed" ? Infinity : 3000,
+    gcTime: 45000,
+    retry: (n, error) => n < 1 && !(error instanceof ApiError && error.status < 500),
+    retryDelay: 280,
+    staleTime: phase === "sealed" ? Infinity : 0,
     refetchOnMount: "always",
     queryFn: async ({ signal }) => {
-      const { loadYear } = await import("./load.js");
       signal.throwIfAborted();
       return loadYear(me, year, signal, scope);
     },
@@ -115,27 +99,42 @@ function Overlay({
   const waiting = automatic && !query.data && scope === audience(me) && !attempt;
   const { refetch } = query;
   useEffect(() => {
-    if (denied) onExit();
+    if (denied) {
+      onExit();
+      if (query.error instanceof ApiError && query.error.status === 403)
+        void client.invalidateQueries({ queryKey: ["me"], exact: true });
+      return;
+    }
     if (phase === "sealed" && query.data?.phase === "live") void refetch();
-  }, [phase, query.data?.phase, denied, onExit, refetch]);
+  }, [phase, query.data?.phase, denied, onExit, refetch, client, query.error]);
   useEffect(() => {
     if (waiting && query.isError) onExit();
   }, [waiting, query.isError, onExit]);
   useEffect(() => {
     if (waiting || !box.current) return;
     const modal = box.current;
-    if (automatic && !canInvite()) {
-      onExit();
-      return;
-    }
-    modal.showModal();
+    let disposed = false;
+    const invite = () => {
+      if (disposed) return;
+      if (!canInvite() || invitationSeen(inviteKey) || !rememberInvitation(inviteKey)) {
+        onExit();
+        return;
+      }
+      modal.showModal();
+    };
+    if (!automatic) modal.showModal();
+    else if (navigator.locks) {
+      // A tab opened at the same instant must see the first tab's claim.
+      void navigator.locks.request(inviteKey, invite).catch(() => {
+        if (!disposed) onExit();
+      });
+    } else queueMicrotask(invite);
     const origin = window.location.origin;
     const receive = (e: MessageEvent) => {
       if (e.origin !== origin || !frame.current || e.source !== frame.current.contentWindow) return;
       if (e.data?.type === "annual:exit") dismiss();
       if (e.data?.type === "annual:reading") modal.classList.add("reading");
       if (e.data?.type === "annual:scope" && canSwitch) {
-        setReady(false);
         setAttempt((v) => v + 1);
         setScope((current) => (current === "organization" ? "self" : "organization"));
       }
@@ -143,13 +142,14 @@ function Overlay({
     };
     window.addEventListener("message", receive);
     return () => {
+      disposed = true;
       window.removeEventListener("message", receive);
       modal.close();
     };
-  }, [onExit, automatic, waiting, dismiss, canSwitch]);
+  }, [onExit, automatic, waiting, dismiss, canSwitch, inviteKey]);
   useEffect(() => {
     if (waiting || ready || query.isError) return;
-    const t = window.setTimeout(() => setFrameFailed(true), 20_000);
+    const t = window.setTimeout(() => setFrameFailed(true), 12000);
     return () => window.clearTimeout(t);
   }, [waiting, ready, query.isError, attempt]);
   useEffect(() => {
@@ -158,9 +158,18 @@ function Overlay({
         { type: "annual:render", view: { ...query.data, canSwitch } },
         window.location.origin,
       );
-      mark(me, year);
+      if (!automatic) rememberInvitation(inviteKey);
     }
-  }, [query.data, denied, canSwitch, ready, year, me]);
+  }, [query.data, denied, canSwitch, ready, automatic, inviteKey]);
+  const loading = !query.data || !ready;
+  useEffect(() => {
+    if (!loading || waiting) return;
+    const timer = window.setTimeout(() => setSlow(true), 600);
+    return () => {
+      window.clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [loading, waiting]);
   if (waiting || denied) return null;
   return createPortal(
     <dialog
@@ -174,8 +183,7 @@ function Overlay({
     >
       {(query.isError && !query.data) || frameFailed ? (
         <section role="alert">
-          <h2>这次没能取回记录</h2>
-          <p>等数据连上再读，你的报告还在。</p>
+          <h2>年报暂时无法打开</h2>
           <button
             onClick={() => {
               setReady(false);
@@ -190,13 +198,16 @@ function Overlay({
         </section>
       ) : (
         <>
-          {(!query.data || !ready) && (
-            <section role="status">
-              正在核对这一年的记录…<button onClick={onExit}>返回</button>
-            </section>
+          {slow && loading && (
+            <div className="annual-wait" role="status" aria-label="正在打开年报">
+              <span>{year}</span>
+              <button onClick={onExit} aria-label="关闭年报">
+                ×
+              </button>
+            </div>
           )}
           <iframe
-            key={scope}
+            key={frameFailed ? "failed" : "viewer"}
             title={year + " 年度报告"}
             ref={frame}
             src="/yearbook/index.html"
@@ -224,8 +235,32 @@ export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
   const phase = useEdition(me),
     year = annual2026.year;
   const seasonal = phase !== "closed";
+  const client = useQueryClient();
+  const key = sessionKey(me);
+  useEffect(() => {
+    // A restored shell without an authenticated server clock should not
+    // speculatively request a private report.
+    if (!seasonal || me.serverNow === undefined) return;
+    const scope = audience(me);
+    const t = window.setTimeout(() => {
+      void client.prefetchQuery({
+        queryKey: ["annual", key, year, scope],
+        gcTime: 45000,
+        staleTime: 3000,
+        queryFn: ({ signal }) => loadYear(me, year, signal, scope),
+        retry: false,
+      });
+    }, 180);
+    return () => window.clearTimeout(t);
+  }, [seasonal, client, key, year, me]);
+  useEffect(
+    () => () => {
+      client.removeQueries({ queryKey: ["annual", key], type: "inactive" });
+    },
+    [key, client, seasonal],
+  );
   const timer = useQuery<{ timer: unknown }>({ queryKey: ["timer"], enabled: false });
-  const inviteKey = marker(me, year);
+  const inviteKey = invitationKey(me, year);
   const busy = !home || !!timer.data?.timer || !timer.isSuccess;
   const [shown, setShown] = useState(false);
   const interacted = useRef(false);
@@ -253,11 +288,7 @@ export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
     if (!seasonal || busy || interacted.current) return;
     const t = window.setTimeout(() => {
       if (interacted.current || !canInvite()) return;
-      try {
-        if (sessionStorage.getItem(inviteKey)) return;
-      } catch {
-        return;
-      }
+      if (invitationSeen(inviteKey)) return;
       setShown(true);
     }, 1400);
     return () => window.clearTimeout(t);
@@ -269,9 +300,21 @@ export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
         className="annual-entry"
         aria-label={"打开" + year + (audience(me) === "organization" ? "团队" : "我的") + "年度报告"}
         to={"/annual/" + year}
-        onClick={() => mark(me, year)}
       >
-        <b aria-hidden>{year}</b>
+        <i className="annual-sparks" aria-hidden>
+          <i />
+          <i />
+          <i />
+        </i>
+        <b aria-hidden>
+          {String(year)
+            .split("")
+            .map((digit, index) => (
+              <svg key={index} viewBox="0 0 92 110">
+                <use href={"/yearbook/media/ink.svg#n" + digit} />
+              </svg>
+            ))}
+        </b>
         <em aria-hidden>年报</em>
         <span>{audience(me) === "organization" ? "团队" : "我的"}年度报告</span>
       </Link>

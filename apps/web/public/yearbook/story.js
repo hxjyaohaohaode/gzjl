@@ -1,863 +1,525 @@
-// Only values selected by the signed-in workbench may enter this frame.
+// Each spread carries one fact, one object and one response. Only the
+// authorised, signed-in edition is interpolated. All substitutions are text.
 function humanTime(value) {
-  const h = Math.floor(value / 3600),
-    m = Math.floor((value % 3600) / 60);
-  return h
-    ? h + " 小时" + (m ? " " + m + " 分" : "")
-    : m
-      ? m + " 分钟"
-      : value + " 秒";
+  const s = Math.max(0, Math.floor(value || 0)),
+    h = Math.floor(s / 3600),
+    m = Math.floor((s % 3600) / 60);
+  return h ? h + " 小时" + (m ? " " + m + " 分" : "") : m ? m + " 分钟" : s + " 秒";
+}
+function html(text) {
+  return String(text ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+}
+// An invitation is one line on the narrowest card. Never turn a missing date,
+// a single contributor or a one-off late entry into a whole year's habit.
+function greeting(d) {
+  if (d.rest) return d.voice.invite;
+  const first = dateText(d.first);
+  if (d.days === 1) return first + "，还记得那天吗？";
+  if (d.org)
+    return d.memberCount > 1 ? "一起翻翻这 " + d.days + " 天的日历吧。" : "从 " + first + " 那天说起吧。";
+  if (d.gain) return "从 " + d.gain.from + "% 到 " + d.gain.to + "%，一起回头看看吧。";
+  if (d.overlap > 0 && d.voice.key === "peers") return "有 " + d.overlap + " 天，你和伙伴都在这里。";
+  if (d.voice.key === "night") return "那些很晚才结束的日子，辛苦了。";
+  if (d.closing?.detail) return "还记得 " + dateText(d.closing.date) + " 那天在忙什么吗？";
+  return d.voice.invite;
+}
+function wishFor(d) {
+  if (d.org && !d.rest && d.memberCount > 1) return "愿明年，我们还能一起说「做到了」。";
+  if (d.gain?.to === 100) return "愿下一次说「做完了」时，也有人和你庆祝。";
+  if (d.gain) return "愿你耐心做的事，新的一年都有回音。";
+  return d.voice.key === "regular" && d.subject ? d.motif[2] : d.voice.wish;
+}
+const smallText = (s, n = 22) => {
+  const a = Array.from(s || "");
+  return html(a.length > n ? a.slice(0, n - 1).join("") + "…" : s);
+};
+function brushYear(year) {
+  const figures = Array.from(
+    String(year),
+    (digit) =>
+      '<span class="yearGlyph" aria-hidden="true" data-digit="' +
+      html(digit) +
+      '"><canvas width="368" height="440"></canvas></span>',
+  );
+  return '<span class="inkYear" role="img" aria-label="' + html(year) + '">' + figures.join("") + "</span>";
+}
+// The Sweep renderer samples canvases synchronously. An external SVG <use>
+// would lose its referenced paths when isolated inside a captured frame.
+function paintYear(root) {
+  const cells = all(".yearGlyph", root);
+  function write(digits) {
+    for (const cell of cells) {
+      if (!cell.isConnected) continue;
+      const c = cell.firstChild.getContext("2d"),
+        digit = cell.dataset.digit;
+      if (!c) continue;
+      c.setTransform(4, 0, 0, 4, 0, 0);
+      c.clearRect(0, 0, 92, 110);
+      c.fillStyle = getComputedStyle(cell).color;
+      if (digits["n" + digit]) {
+        for (const [path, rule] of digits["n" + digit]) c.fill(path, rule);
+      } else {
+        c.font = "108px Run";
+        c.textAlign = "center";
+        c.fillText(digit, 46, 94, 88);
+      }
+    }
+  }
+  write({});
+  printInk().then(write);
+}
+function dateText(date) {
+  return date ? Number(date.slice(5, 7)) + " 月 " + Number(date.slice(8, 10)) + " 日" : "";
+}
+function headline(detail) {
+  return (
+    "<h2>" +
+    detail
+      .split("<br>")
+      .map((part) => '<span class="titleLine">' + part + "</span>")
+      .join("") +
+    "</h2>"
+  );
+}
+function artImage(id, x = 50, y = 50, w = 88, rotation = 0, extra = "") {
+  return `<img class="cutout ${extra}" data-prop="${id}" draggable="false" alt="" src="${pictures[id]}" style="left:${x}%;top:${y}%;width:${w}%;--tilt:${rotation}deg">`;
+}
+function openingArt() {
+  return (
+    `<svg viewBox="0 0 360 360" class="flight" fill="none" aria-hidden="true">
+    <path d="M25 245C-26 172 49 84 89 120C120 148 53 163 63 111C73 50 210 12 278 61" stroke="#ffe9a5" stroke-dasharray="5 7" stroke-width="1.6" stroke-linecap="round"/>
+    <path d="M253 292Q320 266 333 195" stroke="#ffdf83" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M267 295Q310 274 326 238" stroke="#fff7d1" stroke-width="1.3" stroke-linecap="round"/>
+    ${[
+      [37, 170, 1],
+      [115, 33, 0.63],
+      [312, 126, 0.72],
+      [76, 282, 0.74],
+      [259, 308, 0.5],
+    ]
+      .map(
+        ([x, y, k]) =>
+          `<g transform="translate(${x} ${y}) scale(${k})"><path fill="#ffe497" d="M0-13Q1-1 10 0Q1 1 0 13Q-1 1-10 0Q-1-1 0-13"/></g>`,
+      )
+      .join("")}
+  </svg>` +
+    artImage("clock", 48.5, 51, 72, -11) +
+    artImage("plane", 83, 16, 23, 3) +
+    artImage("key", 75, 81, 19, 14)
+  );
+}
+function calendarNote(f, team) {
+  const month = Number(f.date.slice(5, 7));
+  const you = team ? "大家" : "你";
+  if (f.label === "情人节")
+    return team ? "这朵花，送给那天一起忙碌的每个人。" : "也送你一朵花。谢谢那天认真的你。";
+  if (month >= 11 || month <= 2)
+    return team ? "想给那天的大家，一人递一杯热茶。" : "想隔着日历，递给那天的你一杯热茶。";
+  if (month <= 5) return "希望那天忙完，" + you + "也有空看看路边的花。";
+  if (month <= 8) return "希望忙完那天的事，" + you + "也吹到了傍晚的风。";
+  return team ? "谢谢大家，把平常的一天过成了共同的回忆。" : "这一页，想留给那天认真做事的你。";
+}
+function projectShare(seconds, total) {
+  if (!total || seconds <= 0 || seconds > total) return "";
+  const share = (100 * seconds) / total;
+  const value =
+    share === 100
+      ? "100"
+      : share < 0.1
+        ? "&lt;0.1"
+        : share > 99.9
+          ? "&gt;99.9"
+          : (+share.toFixed(1)).toString();
+  return (
+    '<div class="value"><strong>' +
+    value +
+    '</strong><span><b class="percent">%</b><span class="partLabel">占总工时</span></span></div>'
+  );
 }
 function narrate(d) {
-  const org = d.org,
-    voice = d.voice,
-    usage = d.usage || {},
-    short = (s, n = 12) => {
-      const t = Array.from(s || "");
-      return t.length > n ? t.slice(0, n - 1).join("") + "…" : t.join("");
-    };
-  const esc = (s) =>
-    String(s ?? "").replace(
-      /[&<>"']/g,
-      (x) =>
-        ({
-          "&": "&amp;",
-          "<": "&lt;",
-          ">": "&gt;",
-          '"': "&quot;",
-          "'": "&#39;",
-        })[x],
-    );
-  const name = esc(short(d.name, 10)),
-    p = d.project,
+  const team = d.org,
+    me = smallText(d.name, 16),
+    who = team ? "大家" : "你",
     f = d.moment,
-    days = d.days,
-    matched = d.overlap;
-  const day = (s) =>
-    s ? Number(s.slice(5, 7)) + " 月 " + Number(s.slice(8, 10)) + " 日" : "";
-  const qty = (s) => {
-    const h = Math.floor(s / 3600),
-      m = Math.floor((s % 3600) / 60);
-    return [
-      h || m || s,
-      h ? "小时" + (m ? " " + m + " 分" : "") : m ? "分钟" : "秒",
-    ];
-  };
-  const dur = (s) => qty(s).join(" "),
-    str = (s) => esc(short(s, 19));
-  const epoch = f
-    ? day(f.date) + (f.label ? "　 /　" + esc(short(f.label, 9)) : "")
-    : "";
-  const block = (a, b, html, cl = "", t = 0) =>
-    `<div class="piece ${cl}" style="--px:${a[0]}px;--py:${a[1]}px;--pw:${a[2] || 366}px;--wx:${b[0]}px;--wy:${b[1]}px;--ww:${b[2] || 550}px" data-t="${t}">${html}</div>`;
-  const mark = (t) => '<span class="kicker">' + t + "</span>";
-  const title = (t) =>
-    "<h2>" +
-    t
-      .split("|")
-      .map((s) => '<span class="ln">' + s + "</span>")
-      .join("") +
-    "</h2>";
-  const note = (t) => '<p class="note">' + t + "</p>";
-  const hand = (t) => '<strong class="hand">' + t + "</strong>";
-  const big = (v, u = "", cl = "") =>
-    `<div class="big ${cl} len${String(v).length}"><i class="digits" data-number="${v}">${v}</i>${u ? "<span>" + u + "</span>" : ""}</div>`;
-  const top = (k, t, b = "", cl = "") =>
-    block(
-      [22, 13],
-      [17, 69, 564],
-      mark(k) + title(t) + (b ? note(b) : ""),
-      cl,
-      85,
-    );
-  const sections = [];
-  const put = (i, label, html, extra) => {
-    sections[i - 1] = { title: label, html, extra };
-  };
-  const minutes = d.total,
-    brief = d.rest,
-    team = d.memberCount;
-  const result =
-    f?.result &&
-    /^(已完成|完成了|已解决|已上线|已提交|已交付|已修复|测试通过|已通过|通过|完成)$/.test(
-      f.result,
-    )
-      ? f.result
-      : "";
-  const mainKey = brief
-    ? "见到你真好"
-    : result
-      ? esc(result)
-      : d.gain
-        ? "有进展了"
-        : voice.key === "first"
-          ? "遇见你"
-          : voice.key === "return"
-            ? "又见面啦"
-            : voice.key === "learn"
-              ? "学了新招"
-              : voice.key === "night"
-                ? "辛苦了"
-                : d.subject
-                  ? esc(d.motif[0])
-                  : "这一年";
-  const backstory = brief
-    ? voice.reply
-    : org
-      ? "这一年，有这么多天|大家在这里记下了工作。"
-      : result && f.start
-        ? day(f.date) +
-          "，你忙了 " +
-          dur(f.seconds) +
-          "。|收工时，你写下了这几个字。"
-        : d.gain
-          ? "从 " +
-            d.gain.from +
-            "% 到 " +
-            d.gain.to +
-            "%，|还记得当时的样子吗？"
-          : voice.key === "return"
-            ? day(d.first) + "，再到 " + day(d.last) + "。|又见到你，真好。"
-            : voice.key === "night"
-              ? "深夜和清晨的时间里，|想先跟你说声谢谢。"
-              : day(d.first) + "，|你写下了这一年的第一笔。";
-  const first =
-    org && !brief
-      ? big(days, "天", "mega")
-      : '<h2 class="display mainword">' + mainKey + "</h2>";
-  const evidence =
-    result && f.start
-      ? "「" + str(f.detail) + "」"
-      : d.gain
-        ? "「" + esc(d.gain.name) + "」"
-        : voice.key === "night"
-          ? "晚十点到早六点，累计 " + dur(d.night) + "。"
-          : voice.key === "first"
-            ? voice.reply
-            : voice.key === "return"
-              ? "从 " +
-                Number(d.first.slice(5, 7)) +
-                " 月到 " +
-                Number(d.last.slice(5, 7)) +
-                " 月，一共 " +
-                d.months.length +
-                " 个月有你的记录。"
-              : d.subject && d.matches
-                ? "有 " +
-                  d.matches +
-                  " 条记录，说的都是" +
-                  esc(d.subject) +
-                  "。"
-                : "接下来，想陪你一起翻翻。";
-  put(
+    p = d.project,
+    g = d.gain,
+    voice = d.voice,
+    day = dateText,
+    hours = humanTime,
+    last = d.closing || f,
+    dates = d.first === d.last ? day(d.first) : day(d.first) + " — " + day(d.last),
+    shared = d.sharedDay || d.calendar?.find((x) => x.together),
+    paid = (!team && d.pay) || {},
+    scenes = [];
+  const num = (v, label = "") =>
+    `<div class="value"><strong data-count="${v}">${Number(v).toLocaleString("zh-CN")}</strong><span>${label}</span></div>`;
+  const span = (t) => '<span class="eyeline">' + t + "</span>";
+  const head = (tag, t) => span(tag) + headline(t);
+  const note = (t) => (t ? "<p>" + t + "</p>" : "");
+  const hand = (t) => '<em class="inscription">' + t + "</em>";
+  const line = (t) => '<strong class="answer">' + t + "</strong>";
+  function add(n, title, words, art, tail, alt = "") {
+    scenes[n - 1] = {
+      title,
+      html: `<div class="lead">${words}</div><div class="illustration" aria-hidden="true"><div class="elements">${art}</div></div><div class="tail">${tail}</div>`,
+      alt,
+    };
+  }
+  const first = (d.first && d.calendar?.find((row) => row.date === d.first)?.detail) || d.firstNote;
+  const start = d.rest
+    ? "很高兴见到你。"
+    : d.days === 1
+      ? "那天的事，<br>你还记得吗？"
+      : team
+        ? "今年的第一笔，<br>落在了这一天。"
+        : "还记得那天，<br>你在忙什么吗？";
+  add(
     1,
     "相遇",
-    block(
-      [23, 23],
-      [19, 103, 560],
-      mark(
-        name +
-          "　 /　" +
-          (usage.joinedOn && !org
-            ? usage.joinedOn.replaceAll("-", ".") + " 加入团队"
-            : brief
-              ? "今天过得好吗"
-              : org
-                ? "和团队一起走过"
-                : result
-                  ? "你写下的结果"
-                  : "你的这一年"),
-      ) + first,
-      "headline",
-      70,
-    ) +
-      block(
-        [23, 515, 363],
-        [21, 375, 556],
-        title(backstory) +
+    head(html(d.year) + " 年　 /　 写给" + me, start),
+    openingArt(),
+    d.rest
+      ? line(html(voice.reply))
+      : line(day(d.first)) +
           note(
-            brief
-              ? hand("辛苦了，记得休息。")
-              : org
-                ? team > 1
-                  ? "把 " + team + " 位伙伴的日历合在一起，才看见这一年。"
-                  : "谢谢每一位认真做事的伙伴。"
-                : evidence,
+            team
+              ? d.memberCount > 1
+                ? "从这天起，日历里陆续有了 " + d.memberCount + " 位伙伴的笔迹。"
+                : "谢谢你，愿意陪我们翻到最开头。"
+              : first
+                ? "「" + smallText(first, 36) + "」"
+                : d.usage?.joinedOn && d.usage.joinedOn <= d.first
+                  ? day(d.usage.joinedOn) + "，你加入了团队。"
+                  : "这是你今年第一天在这里记下工作。",
           ),
-        "intro",
-        520,
-      ),
   );
-  const mmax = Math.max(1, ...d.months.map((m) => m.seconds));
-  const cards = d.months
-    .map(
-      (m, i) =>
-        `<button class="month" data-month="${i}" style="--i:${i};--ratio:${m.seconds / mmax}" aria-label="${+m.month} 月 ${dur(m.seconds)}"><small>${m.month} 月</small><b>${qty(m.seconds)[0]}<em>${m.seconds >= 3600 ? "h" : m.seconds >= 60 ? "m" : "s"}</em></b><span></span></button>`,
-    )
-    .join("");
-  const modes = [];
-  if (d.dailyAverage && d.days > 1)
-    modes.push(
-      (org ? "团队日均 " : "日均 ") +
-        humanTime(d.dailyAverage) +
-        "（按记录日）",
-    );
-  if (d.averageSession && d.count > 1)
-    modes.push("每条记录平均 " + humanTime(d.averageSession) + "。");
-  if (usage.activityDays)
-    modes.push("有 " + usage.activityDays + " 天，你在时序处理工作。");
-  if (usage.timerSeconds)
-    modes.push(
-      (org ? "团队" : "你") + "用计时器记下了 " + dur(usage.timerSeconds),
-    );
-  if (d.months.length > 1)
-    modes.push("翻到 " + Number(d.peakMonth) + " 月，有 " + dur(mmax) + "。");
-  const insight = modes.length
-    ? '<button class="usage" aria-label="切换记录方式与月份细节"><span>' +
-      modes[0] +
-      "</span>" +
-      (modes.length > 1 ? '<i aria-hidden="true">↻</i>' : "") +
-      "</button>"
-    : "";
-  put(
+  const average =
+    d.dailyAverage >= 60 && d.dailyAverage % 60
+      ? "约 " + hours(Math.round(d.dailyAverage / 60) * 60)
+      : hours(d.dailyAverage);
+  const hoursWhole = Math.floor(d.total / 3600),
+    restMinutes = Math.floor(d.total / 60) % 60;
+  const unit = hoursWhole
+    ? "小时" + (restMinutes ? " " + restMinutes + " 分" : "")
+    : restMinutes
+      ? "分钟"
+      : "秒";
+  add(
     2,
-    "有记录的月份",
-    top(
-      day(d.first) + "　 /　这一年的起点",
-      org
-        ? "大家一起投入了"
-        : voice.key === "learn"
-          ? "一路学，一路做"
-          : "这些时间，都有你。",
-      "",
-      "begin",
-    ) +
-      block(
-        [16, 114],
-        [11, 181, 609],
-        big(...qty(minutes), "hours"),
-        "totals",
-        218,
-      ) +
-      block(
-        [22, 299],
-        [19, 405, 556],
-        title(d.count + " 条记录，分布在 " + days + " 天里。") + insight,
-        "fact",
-        595,
-      ) +
-      block(
-        [22, 435, 363],
-        [627, 192, 461],
-        '<div class="months ' +
-          (d.months.length > 6 ? "many" : "") +
-          '">' +
-          cards +
-          '</div><div class="legend" id="monthInfo">轻点月份，看看周几投入的时间最多</div>',
-        "monthsWrap",
-        365,
-      ),
-    modes,
+    "时间",
+    head(dates, team ? "把大家的工时加起来" : "你在这里记下了") +
+      num(hoursWhole || restMinutes || Math.floor(d.total), unit),
+    `<span class="seal">${d.days} 天</span>` +
+      artImage("stamp", 49, 40, 61, -13) +
+      '<span class="impact">' +
+      "<i></i>".repeat(10) +
+      "</span>",
+    line(d.days + " 天，" + d.count + " 条工作记录。") +
+      (d.days > 1
+        ? note(
+            (team ? "有记录的日子，团队平均每天记下 " : "有记录的日子，你平均每天记下 ") + average + "。",
+          )
+        : "") +
+      (d.usage.timerSeconds ? note("其中 " + hours(d.usage.timerSeconds) + " 由计时器记下。") : ""),
   );
-  const h = d.focus,
-    part =
-      h < 5
-        ? "凌晨"
-        : h < 9
-          ? "清晨"
-          : h < 12
-            ? "上午"
-            : h < 14
-              ? "中午"
-              : h < 18
-                ? "下午"
-                : "晚上";
-  const period =
-    String(h).padStart(2, "0") +
-    ":00 — " +
-    String(h + 1).padStart(2, "0") +
-    ":00";
-  const weekday = ["一", "二", "三", "四", "五", "六", "日"],
-    peakWeek = d.week.indexOf(Math.max(...d.week));
-  put(
+  const night = d.focus >= 22 || d.focus < 6,
+    slot =
+      "<span>" + pad(d.focus) + ":00</span> <span>—</span> <span>" + pad((d.focus + 1) % 24) + ":00</span>",
+    peakTied = d.hour.filter((x) => x === d.hour[d.focus]).length > 1;
+  const hourHeading =
+    d.focus < 6
+      ? "凌晨的这一小时"
+      : d.focus < 9
+        ? "清晨的这一小时"
+        : d.focus < 12
+          ? "上午的这一小时"
+          : d.focus < 14
+            ? "中午的这一小时"
+            : d.focus < 18
+              ? "下午的这一小时"
+              : "晚上的这一小时";
+  add(
     3,
-    "昼夜",
-    top(
-      "工作时段　 /　按北京时间",
-      org
-        ? "把团队的时间|放到同一只表上。"
-        : "把 <em>" + days + " 天</em> 的时间|放到同一只表上。",
-      "",
-      "focus",
-    ) +
-      block(
-        [31, 153, 346],
-        [587, 37, 506],
-        '<div class="dial" aria-label="拖动时段查看累计时间"><canvas></canvas><div class="dialtext"><small>累计时长</small><div class="readout"></div><div class="dialstamp"></div></div></div>',
-        "time",
-        115,
-      ) +
-      block(
-        [22, 545],
-        [18, 316, 505],
-        title(
-          voice.key === "night"
-            ? "忙到这么晚，辛苦了。"
-            : part + "，工作时间最集中。",
-        ) +
-          note(
-            period +
-              "　·　" +
-              dur(d.hour[h]) +
-              (voice.key === "night" ? "<br>下回累了，记得叫我们搭把手。" : ""),
-          ) +
-          '<div class="scrub">沿表盘滑动查看其他时段</div>',
-        "dialnote",
-        724,
+    "作息",
+    head(team ? "团队的一天" : "你的一天", hourHeading) + '<div class="timeLine">' + slot + "</div>",
+    deskClock(d, night),
+    line("这个时段累计 " + hours(d.hour[d.focus]) + "。") +
+      note(
+        peakTied
+          ? "一天里，有几个时段并列最多，这是其中之一。"
+          : night
+            ? "夜里还在忙，辛苦啦。今晚早点休息吧。"
+            : d.focus >= 11 && d.focus < 14
+              ? "这一小时最忙。再忙，也记得好好吃午饭呀。"
+              : "这是" + who + "最忙的一小时。歇一歇，喝口水吧。",
       ),
   );
   if (f) {
-    const lead = org
-      ? "把大家的时间加起来，|这一天有这么长。"
-      : f.kind
-        ? "还记得吗？那天，|你在忙<em>" + esc(f.kind) + "。</em>"
-        : f.detail
-          ? "那一天，|你是这样写的。"
-          : "翻到这一天，|想对你说声辛苦了。";
-    const words = f.start
-      ? '<div class="when">' +
-        f.start +
-        " <span>→</span> " +
-        f.end +
-        "</div>" +
-        note("「" + esc(short(f.detail, 32)) + "」") +
-        '<div class="annotation">' +
-        (f.next ? "跨日记录　·　" : "") +
-        dur(f.seconds) +
-        (f.result ? "　 /　" + esc(f.result) : "") +
-        "</div>"
-      : '<div class="when">' +
-        qty(f.seconds)[0] +
-        "<small>" +
-        qty(f.seconds)[1] +
-        "</small></div>" +
-        note(
-          org
-            ? "这是大家各自投入的时间之和。<br>谢谢这一天里，认真做事的每个人。"
-            : "这一天的时间，记在这里了。<br>辛苦了，记得给自己留一点空闲。",
-        );
-    put(
+    const endDay =
+      f.endDate && Date.parse(f.endDate) - Date.parse(f.date) > 86400000
+        ? day(f.endDate) + " "
+        : f.next
+          ? "次日 "
+          : "";
+    const when = f.start ? f.start + " — " + endDay + f.end : team ? "团队共记下" : "你记下了";
+    add(
       4,
-      "日历",
-      top(epoch, lead, "", "winter") +
-        block([22, 430, 366], [18, 280, 573], words, "solstice", 545) +
-        block([22, 611, 366], [18, 494, 500], '<button type="button" class="findDay" aria-haspopup="dialog"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v5M17 3v5M3 11h18M8 16h3"/></svg>换一天看看<span>⌄</span></button>', "daySelect", 730),
+      "那一天",
+      head(
+        (f.label ? html(f.label) + "　 /　 " : "") + day(f.date),
+        team
+          ? d.memberCount > 1
+            ? "这一页，想送给<br>那天的你们。"
+            : "这一页，想送给<br>那天的你。"
+          : f.detail
+            ? "那天，你写下了"
+            : "还记得那天的你吗？",
+      ) + (f.detail ? "<blockquote>「" + smallText(f.detail, 32) + "」</blockquote>" : ""),
+      `<div class="calendarObject">${artImage("date", 50, 49, 80, 0)}<div class="memoryWheel" inert></div></div>` +
+        (f.label === "情人节"
+          ? artImage("lily", 83, 77, 27, 13)
+          : [11, 12, 1, 2].includes(+f.date.slice(5, 7))
+            ? artImage("orange", 82, 78, 26, 8)
+            : ""),
+      (f.start
+        ? line(when) + note("共 " + hours(f.seconds) + (f.result ? "　 /　" + smallText(f.result, 14) : ""))
+        : line(when + ' <span class="duration">' + hours(f.seconds) + "</span>。")) +
+        note(calendarNote(f, team)),
     );
   }
-  let slips = [];
-  const progress = d.gain,
-    spread =
-      !progress && d.portfolio.length > 1 && (!p || p.seconds < 0.65 * d.total);
-  const stages = org && p?.stages?.filter((x) => x.value > 0);
-  if (progress)
-    slips = [
-      [progress.from + "%", day(progress.start), "较早的一次填报"],
-      [progress.to + "%", day(progress.end), "最近一次填报"],
-    ];
-  else if (spread)
-    slips = d.portfolio.map((a) => [
-      qty(a.seconds)[0] +
-        (a.seconds >= 3600 ? "h" : a.seconds >= 60 ? "m" : "s"),
-      a.name,
-      dur(a.seconds),
-    ]);
-  else if (stages?.length)
-    slips = stages
-      .slice(0, 3)
-      .map((a) => [Number(a.value.toFixed(2)) + "%", a.label, "当前阶段进度"]);
-  else if (d.picks.length)
-    slips = d.picks.map((r) => [
-      r.date.slice(5).replace("-", "."),
-      r.text,
-      r.label,
-    ]);
-  else
-    slips = d.months
-      .slice(-3)
-      .map((r) => [+r.month + " 月", dur(r.seconds), "当月工作时长"]);
-  const folioTitle = progress
-    ? "两次填报之间，|这件事又往前走了。"
-    : spread
-      ? "好几件事，|都有" + (org ? "大家" : "你") + "的一份。"
-      : p
-        ? org
-          ? "这个项目里，有大家的|<em>" + dur(p.seconds) + "。</em>"
-          : "<em>" + dur(p.seconds) + "</em>，|花在这个项目上。"
-        : "翻开记录，|看看你做过的事。";
-  const caption = progress
-    ? day(progress.start) + " 到 " + day(progress.end) + "，谢谢你一直记着它。"
-    : spread
-      ? "回头看看，时间都花在哪些项目上了。"
-      : stages?.length
-        ? "翻翻眼下的进展。"
-        : !org && p?.mine
-          ? "目前有 " + p.mine + " 个节点，有你参与。"
-          : d.picks.length
-            ? "轻点卡片，重读当时写下的话。"
-            : "翻开其中的几页。";
-  put(
+  const topic = g?.name || p?.name || d.workType || d.subject || d.picks?.[0]?.text;
+  add(
     5,
-    "做过的事",
-    top(
-      progress
-        ? esc(progress.name)
-        : spread
-          ? "项目足迹"
-          : p
-            ? esc(p.name)
-            : str(d.workType) || "这一年的工作",
-      folioTitle,
-      caption,
-      "folio",
+    "进展",
+    head(
+      g
+        ? "两次记录之间"
+        : p
+          ? d.portfolio?.[1]?.seconds === p.seconds
+            ? "并列投入最多的项目"
+            : "花时间最多的项目"
+          : d.workType
+            ? "投入时间最多的工作类型"
+            : "翻看你的记录",
+      smallText(topic || d.motif[0], 23),
     ) +
-      block(
-        [26, 214, 354],
-        [606, 55, 455],
-        '<div class="slips">' +
-          slips
-            .map(
-              ([a, b, c], i) =>
-                `<button class="slip" aria-pressed="false" data-short="${esc(short(b, 14))}" data-long="${esc(b)}" style="--i:${i}"><b>${esc(a)}</b><div><strong>${esc(short(b, 14))}</strong><small>${esc(c)}</small></div></button>`,
-            )
-            .join("") +
-          "</div>",
-        "files",
-        265,
-      ),
+      (g
+        ? `<div class="progress"><b>${g.from}%</b><span>→</span><strong>${g.to}%</strong></div>`
+        : p
+          ? projectShare(p.seconds, d.total)
+          : ""),
+    projectFile(d),
+    g
+      ? line(day(g.start) + " 到 " + day(g.end)) +
+          note(
+            g.to === 100
+              ? "从 " + g.from + "% 到完成。做到了，你真棒！"
+              : "回头看看，你已经走了这么远。你真棒！",
+          )
+      : p
+        ? line(who + "在这个项目上花了 " + hours(p.seconds) + "。") +
+          note(
+            p.done
+              ? "这个项目已有 " + p.done + " 个节点完成。"
+              : p.people > 1
+                ? "一起做这件事的 " + p.people + " 位伙伴，辛苦啦！"
+                : "",
+          )
+        : line(d.picks?.length ? day(d.picks.at(-1).date) : html(voice.reply)) +
+          note(d.picks?.length ? "「" + smallText(d.picks.at(-1).text, 32) + "」" : ""),
   );
-  const confirmed = d.locked + d.approved,
-    count = d.count;
-  const checks = [
-    [d.locked, "已锁定"],
-    [d.approved, "已批准"],
-    [d.pending, "待审核"],
-  ].filter(([n]) => n > 0);
-  put(
+  const cleared = d.locked + d.approved;
+  const other = d.count - cleared - d.pending - (d.returned || 0) - (d.unsubmitted || 0);
+  add(
     6,
     "回音",
-    top(
-      "工作审批　 /　" + (org ? "团队记录" : "我的记录"),
-      confirmed === count
-        ? org
-          ? "大家写下的每一条，|都通过了审核。"
-          : "你记下的每一条，|团队都<em>确认了。</em>"
-        : confirmed
-          ? "这些记录，|已经通过审核。"
-          : "工作已经记下，|等一个回音。",
-      "",
-      "voteTop",
+    head(team ? "团队工作记录" : "你的工作记录", cleared ? "已经确认了" : "还在等审批的有") +
+      num(cleared || d.pending, "条"),
+    logbook(d),
+    line(
+      [
+        d.approved && "已批准 " + d.approved,
+        d.locked && "已锁定 " + d.locked,
+        d.pending && "待审核 " + d.pending,
+        d.returned && "已退回 " + d.returned,
+        d.unsubmitted && "未提交 " + d.unsubmitted,
+        other > 0 && "其他 " + other,
+      ]
+        .filter(Boolean)
+        .map((t) => `<span class="statusCount">${t}</span>`)
+        .join(""),
     ) +
-      block(
-        [20, 174],
-        [595, 202, 528],
-        big(
-          confirmed || d.pending,
-          confirmed ? " / " + count + " 条" : "条待审核",
-          "approved",
-        ),
-        "response",
-        341,
+      note(
+        cleared === d.count
+          ? team
+            ? "大家写下的每一条，都收到了确认。"
+            : "你写下的每一条，都收到了确认。"
+          : team
+            ? "谢谢大家，忙完了还愿意把这些点滴记下来。"
+            : "忙完手上的事，还记得给这一天留一笔。",
       ) +
-      block(
-        [22, 448, 364],
-        [16, 318, 488],
-        '<div class="status">' +
-          checks
-            .map(
-              ([v], i) =>
-                '<i style="--r:' +
-                (100 * v) / count +
-                "%;background:" +
-                ["#204bfb", "#ff6927", "#faa332"][i] +
-                '"></i>',
-            )
-            .join("") +
-          '</div><div class="key">' +
-          checks
-            .map(([v, k]) => "<span>" + k + " <b>" + v + "</b> 条</span>")
-            .join("") +
-          "</div>" +
-          note(
-            usage.reviews
-              ? "有 " +
-                  usage.reviews +
-                  " 次，你亲自审核了伙伴的工作。谢谢你认真看过。"
-              : confirmed
-                ? org
-                  ? "每一次认真核对，都让伙伴多一份安心。"
-                  : "谢谢你忙完了，还记得告诉大家进展。"
-                : "这段时间辛苦了。先歇一歇吧。",
-          ),
-        "voted",
-        645,
-      ),
+      hand(team ? "大家辛苦啦！" : me + "，辛苦啦！"),
   );
-  const maxDay = Math.max(1, ...d.calendar.map((x) => x.seconds));
-  const ribbon = d.calendar
-    .map(
-      (a) =>
-        '<i style="--energy:' +
-        Math.max(0.16, a.seconds / maxDay) +
-        '" class="' +
-        (a.together ? "joint" : "") +
-        '"></i>',
-    )
-    .join("");
-  const joined = !org && matched > 0;
-  const ranks = [...d.week]
-    .map((seconds, index) => ({ seconds, index }))
-    .filter((a) => a.seconds > 0);
-  const weeks = ranks
-    .map(
-      (t) =>
-        '<button class="weekly" aria-pressed="false" aria-label="周' +
-        weekday[t.index] +
-        "累计　" +
-        dur(t.seconds) +
-        '" style="--v:' +
-        t.seconds / Math.max(...d.week) +
-        '"><i></i><b>周' +
-        weekday[t.index] +
-        "</b></button>",
-    )
-    .join("");
-  const figure = org ? p?.people || team : joined ? matched : p?.mine || 0;
-  const desc = joined
-    ? "伙伴也记下了工作。"
-    : org
-      ? p?.people
-        ? "共同参与这个项目。"
-        : "在这一年里记下了工作。"
-      : "由你负责或参与。";
-  const lead = joined
-    ? "在你记录的 " + days + " 天里，有"
-    : org
-      ? "把视线拉远，能看见"
-      : "项目里，有";
-  const headline =
-    org && p?.total
-      ? p.total +
-        " 个节点" +
-        (p.progress ? "，当前进度 " + p.progress + "%。" : "。")
-      : joined
-        ? "这份日历里，也有彼此。"
-        : "这一段路，有你的一份。";
-  const detail =
-    org && p?.done
-      ? p.done + " 个节点已完成。谢谢每一个接过任务的人。"
-      : joined
-        ? "就算各忙各的，也有许多天，我们在一块儿。"
-        : "谢谢你，和大家一起把想法变成了进展。";
-  put(
+  const joint = !team && d.overlap > 0;
+  add(
     7,
     "并肩",
-    block(
-      [22, 6],
-      [17, 41, 558],
-      mark(
-        joined
-          ? "我们的日历　 /　同日有记录"
-          : p?.name && (!org || p?.people)
-            ? esc(p.name)
-            : "团队记录",
-      ) +
-        title(lead) +
-        big(figure, joined ? "天" : org ? "位伙伴" : "个节点", "together") +
-        title(desc),
-      "twin",
-      80,
+    head(
+      team ? "我们的团队" : joint ? "你和伙伴们" : "在同一个项目里",
+      team ? "这一年，<br>一起做事的有" : joint ? "你和伙伴都<br>留下记录的日子" : "你认领了",
     ) +
-      block(
-        [23, 345, 356],
-        [610, 156, 475],
-        joined
-          ? '<div class="bands active-ribbon" tabindex="0" role="slider" aria-label="逐日查看工作时长" aria-valuemin="1" aria-valuemax="' +
-              days +
-              '" aria-valuenow="1" style="--cols:' +
-              Math.min(48, Math.max(12, Math.ceil(d.days / 6))) +
-              '">' +
-              ribbon +
-              '</div><div class="legend">一格一天 · 轻触橙色格，看看哪天有伴</div>'
-          : '<div class="bands week-view">' +
-              weeks +
-              '</div><div class="legend">周' +
-              weekday[peakWeek] +
-              "累计时长最多　 /　" +
-              dur(d.week[peakWeek]) +
-              "</div>",
-        "teamBands",
-        390,
-      ) +
-      block(
-        [22, 556, 369],
-        [18, 448, 535],
-        title(headline) + note(detail),
-        "twinFoot",
-        830,
+      num(
+        team ? d.memberCount : joint ? d.overlap : p?.mine || 0,
+        team ? "位伙伴" : joint ? "天" : "个项目节点",
       ),
-  );
-  const pay = d.pay || {},
-    primary = qty(d.lockedSec || d.okSec);
-  const settled = pay.settled || [],
-    head = d.lockedSec ? "已锁定工时" : "已批准工时";
-  const rows = [
-    ...(d.okSec && d.lockedSec ? [["已批准，待锁定", dur(d.okSec)]] : []),
-    ...(pay.expenses ? [["报销已批准", pay.expenses + " 笔"]] : []),
-    ...(pay.support?.length ? [["已结算项目", pay.support.join("、")]] : []),
-  ];
-  const money = settled.length
-    ? '<div class="settled">' +
-      settled
-        .map(
-          (x) =>
-            "<span>已结算合计</span><b>" +
-            esc(x.currency) +
-            " " +
-            esc(x.amount) +
-            "</b>",
-        )
-        .join("") +
-      "</div>"
-    : "";
-  const foot = org
-    ? "谢谢你，把每个人的付出放在心上。"
-    : d.weekend >= 60
-      ? "周末，也有你的 " + dur(d.weekend) + "。"
-      : "每一段投入，都值得认真对待。";
-  put(
-    8,
-    "薪资与工时",
-    top(
-      org ? "团队工时　 /　审批进展" : "薪资与工时　 /　仅本人可见",
-      org
-        ? "每一段工时，|都连着一位伙伴。"
-        : settled.length
-          ? "你留下的时间，|也有了回音。"
-          : pay.expenses
-            ? "这几笔报销，|已经有了着落。"
-            : "你记下的时间，|我们一起核对。",
-      "",
-      "payHead",
-    ) +
-      block(
-        [22, 221, 364],
-        [622, 100, 467],
-        '<div class="receipt"><div class="slit"></div>' +
-          (d.lockedSec || d.okSec
-            ? "<small>" +
-              head +
-              "</small>" +
-              big(primary[0], primary[1], "payNum")
-            : "") +
-          (rows.length
-            ? '<div class="paylines">' +
-              rows
-                .map(([a, b]) => "<span>" + a + "</span><b>" + b + "</b>")
-                .join("") +
-              "</div>"
-            : "") +
-          money +
-          "</div>",
-        "bill",
-        365,
-      ) +
-      block(
-        [22, 560, 371],
-        [20, 358, 560],
-        title(foot) +
+    '<svg viewBox="0 0 360 360" class="orbits"><path d="M20 245C0 152 313 26 342 110S60 314 20 245Z"/><circle cx="58" cy="267" r="6"/><circle cx="290" cy="88" r="4"/></svg>' +
+      artImage("links", 50, 50, 72, -4),
+    joint
+      ? line(shared ? day(shared.date) + "，也是其中一天。" : "你们都在同一天写下了工作。") +
           note(
-            org
-              ? "辛苦了。愿大家做事有底气，生活也安心。"
-              : "辛苦了。忙完这些，也给自己留点时间吧。",
-          ),
-        "payFoot",
-        800,
-      ),
-  );
-  const thanks = org
-    ? usage.reviews
-      ? "这一年，你给过 " + usage.reviews + " 次审批答复。"
-      : "有人写下第一笔，也有人接着往下做。"
-    : progress
-      ? "「" +
-        esc(short(progress.name, 14)) +
-        "」|从 " +
-        progress.from +
-        "% 到 " +
-        progress.to +
-        "%。"
-      : d.subject && d.matches
-        ? "翻到 " + d.matches + " 条记录，|都和" + esc(d.subject) + "有关。"
-        : f?.detail
-          ? day(f.date) + "，你写下|「" + esc(short(f.detail, 15)) + "」"
-          : "这一年，感谢有你。";
-  const reply = voice.key === "regular" && d.subject ? d.motif[1] : voice.reply;
-  put(
-    9,
-    "致谢",
-    top(
-      name + "　 /　" + (org ? "团队" : "你的") + "年度关键词",
-      esc(d.motif[0]),
-      "",
-      "thanksHead",
-    ) +
-      block(
-        [21, 442, 376],
-        [20, 289, 561],
-        title(thanks) +
-          note(
-            esc(reply) +
-              "<br>" +
-              hand(
-                org
-                  ? "大家辛苦了，感谢有你们！"
-                  : voice.key === "night"
-                    ? "今晚，睡个好觉。"
-                    : progress
-                      ? "谢谢你，没把它放下。"
-                      : "谢谢你，真的。",
-              ),
-          ),
-        "thanksFoot",
-        625,
-      ),
-  );
-  const hope = esc(
-    voice.key === "regular" && d.subject ? d.motif[2] : voice.wish,
-  );
-  put(
-    10,
-    "明年",
-    block(
-      [21, 10],
-      [14, 41, 615],
-      mark(name + "　 /　新的一年，我们继续") +
-        big(d.year + 1, "", "year") +
-        '<h2 class="hope">' +
-        hope.replaceAll("|", "<br>") +
-        "</h2>",
-      "tomorrow",
-      85,
-    ) +
-      block(
-        [22, 467, 367],
-        [22, 395, 571],
-        hand(
-          brief
-            ? "照顾好自己，明年见！"
-            : voice.key === "night"
-              ? "今晚，早点休息。"
-              : org
-                ? "谢谢每一位伙伴。"
-                : "谢谢你，明年见。",
+            shared?.detail && shared.detail !== first
+              ? "那天，你写的是「" + smallText(shared.detail) + "」。"
+              : "翻开你的日历，会发现这些日子里也有伙伴的笔迹。",
+          )
+      : line(
+          team
+            ? d.peakMonth
+              ? Number(d.peakMonth) + " 月，大家投入的时间最多。"
+              : "共留下 " + d.count + " 条记录。"
+            : smallText(p?.name),
         ) +
           note(
-            brief
-              ? "有空的时候，来找我们聊聊天。"
-              : d.first && d.last !== d.first
-                ? "从 " +
-                  day(d.first) +
-                  " 到 " +
-                  day(d.last) +
-                  "，很高兴有你在。"
-                : "能一起做点事，真好。",
+            team && d.peakMonth
+              ? "这个月，团队合计记录了 " +
+                  hours(d.months.find((row) => row.month === d.peakMonth)?.seconds) +
+                  "。"
+              : html(voice.reply),
           ),
-        "tomorrowNote",
-        600,
-      ) +
-      block(
-        [23, 592, 362],
-        [19, 505, 469],
-        '<div class="actions"><div class="saveHost"><button id="save">保存纪念卡</button></div><button id="again" class="again"><span class="text">再看一遍</span><span aria-hidden="true" class="marquee">再看一遍</span></button></div><div class="legend">卡片隐去姓名、金额和工作明细</div>',
-        "finish",
-        910,
-      ),
   );
-  return sections;
+  const rows = billRows(d);
+  const printed = rows
+    .map(([k, v]) => "<div><span>" + html(k) + "</span><b>" + html(v) + "</b></div>")
+    .join("");
+  add(
+    8,
+    "年度账单",
+    head(
+      team ? "团队工时" : "你的年度账单",
+      paid.settled?.length
+        ? "这一年的结算，<br>给你留一份。"
+        : team
+          ? "这一年的工时，<br>替大家留一份。"
+          : "这一年的付出，<br>给你留一张存根。",
+    ),
+    `<div class="bill"><div class="receipt"><div class="ticketTitle">时序 <b>${d.year}</b></div><div class="ticketName">${me}　 /　 ${team ? "团队工时" : "年度账单"}</div><div class="ticketRows">${printed}</div><div class="ticketEnd">${dates || html(d.year) + " 年"}<i></i></div></div></div>`,
+    line(
+      cleared
+        ? "已有 " + cleared + " 条工作记录获确认。"
+        : paid.expenses
+          ? "有 " + paid.expenses + " 笔报销获批准。"
+          : "这是你今年的结算记录。",
+    ) +
+      note(
+        team
+          ? "这张存根，留给一起做事的伙伴。"
+          : d.weekend
+            ? "周末也记下了 " + hours(d.weekend) + "。<br>愿你也有睡到自然醒的早晨。"
+            : "忙完手里的事，也给自己留点时间。",
+      ),
+    rows.map((r) => r.join(" ")).join("，"),
+  );
+  // The ninth scene is the actual sheet. It remains legible until the next swipe.
+  scenes[8] = {
+    title: "这一年",
+    html: '<canvas class="wholePage" aria-hidden="true"></canvas>',
+    alt:
+      d.name +
+      "，" +
+      d.year +
+      " 年，" +
+      d.motif[0] +
+      "。" +
+      (last?.detail || p?.name || "") +
+      "。" +
+      d.days +
+      " 天，" +
+      hours(d.total),
+  };
+  const specific = team
+    ? p?.name
+      ? "翻到「" + smallText(p.name, 22) + "」，大家在这里留下了 " + hours(p.seconds) + " 的工作记录。"
+      : "从 " +
+        day(d.first) +
+        " 到 " +
+        day(d.last) +
+        "，" +
+        d.memberCount +
+        " 位伙伴一共写下了 " +
+        d.count +
+        " 条记录。"
+    : last?.detail
+      ? day(last.date) + "，你写下了「" + smallText(last.detail, 35) + "」。"
+      : g
+        ? "你把「" + smallText(g.name) + "」从 " + g.from + "% 做到了 " + g.to + "%。"
+        : p
+          ? "你在「" + smallText(p.name) + "」上花了 " + hours(p.seconds) + "。"
+          : "从 " + day(d.first) + " 到 " + day(d.last) + "，你留下了 " + d.count + " 条记录。";
+  const echo = team
+    ? d.usage.reviews
+      ? "这一年，你处理了 " + d.usage.reviews + " 次审批。谢谢你花时间，给伙伴们一个答复。"
+      : d.memberCount > 1
+        ? "这封信，也想寄给每一位一起做事的伙伴。能和你们一起度过这一年，真好。"
+        : "谢谢你，愿意花时间记下这一年的事。"
+    : voice.key === "night"
+      ? html(voice.reply)
+      : first && first !== last?.detail && d.first !== last?.date
+        ? "再往前翻到 " +
+          day(d.first) +
+          "，你写的是「" +
+          smallText(first, 32) +
+          "」。谢谢你，愿意把这些日子一一记下。"
+        : d.subject && voice.key === "regular"
+          ? html(d.motif[1])
+          : html(voice.reply);
+  add(
+    10,
+    "一封回信",
+    head("时序来信　 /　 " + d.year, me + "，") +
+      `<p class="letterBody"><span>${specific}</span><span>${echo}</span></p>`,
+    artImage("letter", 50, 50, 82, -5),
+    hand(
+      team
+        ? "大家辛苦了。"
+        : voice.key === "night"
+          ? "今晚，早点休息。"
+          : echo.includes("辛苦")
+            ? "谢谢你的用心。"
+            : "这一年，你辛苦了。",
+    ),
+  );
+  const wish = html(wishFor(d));
+  add(
+    11,
+    "新年",
+    span(me + "　 /　 新的一年") + brushYear(d.year + 1) + headline("新年快乐！"),
+    artImage("sprout", 50, 50, 72, 1),
+    line(wish) +
+      `<div class="actions"><div class="saveHost"><button id="save">保存纪念卡</button></div><button id="again" class="again">再看一遍</button></div>`,
+  );
+  return scenes;
 }
-function polish(sc, n, d) {
-  // Measure dynamic copy in its own typeface before applying the stage zoom.
-  function balance() {
-    const lines = all(".ln,.mainword,.big,.kicker,.when", sc);
-    for (const l of lines) l.style.fontSize = "";
-    // Batch measurements. A long display name must not trigger one layout pass per pixel.
-    for (let round = 0; round < 2; round++) {
-      const updates = [];
-      for (const l of lines) {
-        const available = l.clientWidth,
-          needed = l.scrollWidth;
-        if (available && needed > available + 2)
-          updates.push([
-            l,
-            Math.max(
-              15,
-              Math.floor(
-                (parseFloat(getComputedStyle(l).fontSize) * available) / needed,
-              ),
-            ),
-          ]);
-      }
-      for (const [l, size] of updates)
-        l.style.setProperty("font-size", size + "px", "important");
-      if (!updates.length) break;
-    }
-  }
-  balance();
-  document.fonts.ready.then(() => {
-    if (sc.isConnected) balance();
-  });
-  const usageButton = sc.querySelector(".usage");
-  if (usageButton) {
-    const choices = list[n - 1].extra;
-    if (choices.length < 2) usageButton.disabled = true;
-    let index = 0;
-    usageButton.onclick = () => {
-      const label = usageButton.querySelector("span");
-      index = (index + 1) % choices.length;
-      label.textContent = choices[index];
-      anim(
-        label,
-        [
-          { opacity: 0.1, transform: "rotateX(-85deg) translateY(8px)" },
-          { opacity: 1, transform: "none" },
-        ],
-        360,
-      );
-    };
-  }
-  sc.querySelectorAll(".month").forEach((node, i) => {
-    node.onclick = () => {
-      const stats = Array(7).fill(0);
-      for (const a of d.calendar.filter(
-        (m) => m.date.slice(5, 7) === d.months[i].month,
-      ))
-        stats[(new Date(a.date + "T12:00:00Z").getUTCDay() + 6) % 7] +=
-          a.seconds;
-      const k = stats.indexOf(Math.max(...stats)),
-        value = d.months[i].seconds;
-      sc.querySelector("#monthInfo").textContent =
-        +d.months[i].month +
-        "月 · " +
-        Math.floor(value / 3600) +
-        "小时" +
-        Math.floor((value % 3600) / 60) +
-        "分　/　周" +
-        "一二三四五六日"[k] +
-        "最多";
-      sc.querySelectorAll(".month").forEach((x) => {
-        x.classList.toggle("selected", x === node);
-        x.setAttribute("aria-pressed", String(x === node));
-      });
-    };
-  });
+
+function billRows(d) {
+  const paid = (!d.org && d.pay) || {},
+    hours = humanTime;
+  return [
+    d.lockedSec && ["已锁定工时", hours(d.lockedSec)],
+    d.okSec && ["已批准工时", hours(d.okSec)],
+    paid.expenses && ["已批准报销", paid.expenses + " 笔"],
+    paid.support?.length && ["结算项目", paid.support.join(" · ")],
+    ...(paid.settled || []).map((x) => ["已结算", x.currency + " " + x.amount]),
+  ].filter(Boolean);
 }

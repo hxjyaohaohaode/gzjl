@@ -1,4 +1,4 @@
-const CACHE_NAME = "workbench-shell-v4";
+const CACHE_NAME = "workbench-shell-v5";
 const SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 const CACHEABLE_DESTINATIONS = new Set(["script", "style", "font", "image"]);
 
@@ -21,7 +21,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))),
+      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("workbench-shell-") && key !== CACHE_NAME).map((key) => caches.delete(key)))),
   );
   self.clients.claim();
 });

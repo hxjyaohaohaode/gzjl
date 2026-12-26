@@ -25,6 +25,9 @@ export function WorkspaceTransition({ render }: { render: (outlet: ReactNode) =>
   const navigationType = useNavigationType();
   const locationContext = useContext(UNSAFE_LocationContext);
   const family = workspaceRouteFamily(pathname);
+  // The annual route owns a modal portal and choreographs its own entry.
+  // It must mount even if a background tab has suspended the outgoing scene.
+  if (family === "/annual" || family.startsWith("/annual/")) return render(outlet);
   return <AnimatePresence mode="wait" initial={false}><PageScene key={family} family={family} resetScroll={navigationType !== "POP"}><UNSAFE_LocationContext.Provider value={locationContext}>{render(outlet)}</UNSAFE_LocationContext.Provider></PageScene></AnimatePresence>;
 }
 

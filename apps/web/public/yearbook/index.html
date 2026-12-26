@@ -1,25 +1,97 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#0b183b"><title>时序 · 年度报告</title>
-<link rel="stylesheet" href="media/glass-v4.css"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="edition.css"><link rel="preload" href="media/clock.webp" as="image"><link rel="preload" href="media/run.woff2" as="font" type="font/woff2" crossorigin></head><body>
-<div id="veil"></div>
-<main id="report" aria-label="时序 {{year}} {{role}}年度报告" data-n="0">
-<div class="tone" id="toneA"></div><div class="tone" id="toneB"></div><div id="haze"></div><canvas id="grain" aria-hidden="true"></canvas>
-<div id="paper"><div id="stage">
-<div id="art"></div>
-<div id="bridge" aria-hidden="true"></div><div id="tracks"></div>
-</div></div>
-<header id="header"><div class="brand"><b class="sig"></b>时序<span>{{year}} {{role}}年度报告</span></div><div class="controls glass"><button id="sound" aria-label="关闭音乐" aria-pressed="true"><i></i><i></i><i></i><i></i><i></i></button><button class="x" id="close" aria-label="退出年度报告"></button></div></header>
-<footer><div id="rail"><b id="idx">01</b><span id="meter"></span><span id="length"></span></div><button id="hint" aria-label="下一幕"><span>上滑继续</span><b class="arrow"></b></button><div id="nav"><button id="prev" class="glass" aria-label="上一幕"><b class="arrow"></b></button><button id="next" class="glass" aria-label="下一幕"><b class="arrow"></b></button></div></footer>
-<section id="invite" role="dialog" aria-label="{{role}}年度报告已生成"><div class="brand"><b class="sig"></b>时序<span>{{role}}年度报告</span><button id="switch" hidden></button></div><button class="glass x" id="later" aria-label="稍后再看"></button><canvas id="water" aria-hidden="true"></canvas><div id="bigYear">{{year}}</div><div class="ask"><small>{{first}}，你好</small><h1>{{entry}}</h1><p>{{head}}</p><div id="start"><button type="button">开启年度报告</button></div>
-<div class="asof" id="instruction">轻点或向右滑动开启　·　含音乐</div><div class="asof cut">{{edition}}　·　{{expires}}</div></div></section>
-</main>
-<div id="sr" role="status" aria-live="polite"></div>
-<div id="notice" role="status"></div>
-<dialog id="preview"><div class="printhead">年度纪念卡<button class="x" aria-label="关闭纪念卡"></button></div><img alt="可保存的年度纪念卡"><div class="privacy">卡片已隐去姓名、工时、金额和内部项目信息</div><a class="action" download="时序-{{year}}纪念卡.png">保存到设备 ↓</a></dialog>
-<dialog id="daybook" aria-labelledby="dayTitle">
-<div class="printhead"><span id="dayTitle">翻到这一天</span><button type="button" class="x" aria-label="关闭日期选择"></button></div>
-<div class="reelHost"></div><div class="jumpDays"></div>
-<div class="dayResult" aria-live="polite" aria-atomic="true"><small></small><b></b><p></p></div>
-</dialog>
-<audio preload="metadata" id="music" loop src="media/letter-2026.mp3"></audio>
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#0b183b" />
+    <title>时序 · 年度报告</title>
+    <link rel="stylesheet" href="media/glass-v4.css" />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="objects.css" />
+    <link rel="stylesheet" href="edition.css" />
+    <link rel="preload" href="media/clock.webp" as="image" />
+    <link rel="preload" href="media/run.woff2" as="font" type="font/woff2" crossorigin />
+  </head>
+  <body>
+    <div id="veil"></div>
+    <main id="report" aria-label="时序 {{year}} {{role}}年度报告" data-n="0">
+      <div class="tone" id="toneA"></div>
+      <div id="haze"></div>
+      <canvas id="grain" aria-hidden="true"></canvas>
+      <div id="paper">
+        <div id="stage">
+          <div id="art"></div>
+          <div id="tracks"></div>
+        </div>
+      </div>
+      <header id="header">
+        <div class="brand"><b class="sig"></b>时序<span>{{year}} {{role}}年度报告</span></div>
+        <div class="controls glass">
+          <button id="sound" aria-label="关闭音乐" aria-pressed="true">
+            <i></i><i></i><i></i><i></i><i></i></button
+          ><button class="x" id="close" aria-label="退出年度报告"></button>
+        </div>
+      </header>
+      <footer>
+        <div id="rail"><b id="idx">01</b><span id="meter"></span><span id="length"></span></div>
+        <button id="hint" aria-label="下一幕"><span>上滑继续</span><b class="arrow"></b></button>
+        <div id="nav">
+          <button id="prev" class="glass" aria-label="上一幕"><b class="arrow"></b></button
+          ><button id="next" class="glass" aria-label="下一幕"><b class="arrow"></b></button>
+        </div>
+      </footer>
+      <section id="invite" role="dialog" aria-label="{{role}}年度报告已生成">
+        <div class="brand">
+          <b class="sig"></b>时序
+          <div id="version"></div>
+        </div>
+        <button class="glass x" id="later" aria-label="稍后再看"></button
+        ><canvas id="water" aria-hidden="true"></canvas>
+        <canvas id="farSky" class="fireSky" aria-hidden="true"></canvas>
+        <div id="bigYear"></div>
+        <canvas id="nearSky" class="fireSky" aria-hidden="true"></canvas>
+        <div class="ask">
+          <small>{{first}}，你好</small>
+          <h1>{{entry}}</h1>
+          <p>{{head}}</p>
+          <div id="start"><button type="button">开启年度报告</button></div>
+          <div class="asof cut">{{edition}}　·　{{expires}}</div>
+        </div>
+      </section>
+    </main>
+    <div id="sr" role="status" aria-live="polite"></div>
+    <div id="notice" role="status"></div>
+    <dialog id="preview" aria-label="年度卡包">
+      <div class="cardPair"></div>
+      <button class="x" aria-label="关闭纪念卡"></button>
+      <a class="action" download="时序-{{year}}纪念卡.png"
+        >保存到设备
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" /></svg
+      ></a>
+    </dialog>
+    <audio preload="metadata" id="music" loop src="media/reply.mp3"></audio>
 
-<script src="media/glass-v4.js"></script><script src="media/anime.umd.min.js"></script><script src="story.js"></script><script src="motion.js"></script><script src="continuity.js"></script><script src="glass.js"></script><script src="ticket.js"></script><script src="souvenir.js"></script><script src="app.js"></script></body></html>
+    <script src="media/glass-v4.js"></script>
+    <script src="media/anime.umd.min.js"></script>
+    <script src="objects.js"></script>
+    <script src="story.js"></script>
+    <script src="motion.js"></script>
+    <script src="fireworks.js"></script>
+    <script src="continuity.js"></script>
+    <script src="glass.js"></script>
+    <script src="ticket.js"></script>
+    <script src="souvenir.js"></script>
+    <script src="keepsake.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

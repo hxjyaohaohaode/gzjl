@@ -1,3 +1,4 @@
+import { BrandMark } from "./brand-mark.js";
 import { reducedMotion } from "./motion-preference.js";
 import { CompactDisclosure, CollectionPager, StepForm, WorkspaceDialog } from "./reference-primitives.js";
 import { pageSlice, visualDate } from "./work-visualization-model.js";
@@ -2458,7 +2459,7 @@ function AuthFrame({
       <section className="auth-story relative hidden overflow-hidden p-12 lg:flex lg:flex-col lg:justify-between">
         <div className="auth-brand flex items-center gap-3 text-sm font-bold text-[#253150]">
           <div className="auth-brand-mark grid size-10 place-items-center rounded-[14px]">
-            <Clock3 size={20} />
+            <BrandMark size={25} />
           </div>
           <span>时序 · 工作智能</span>
         </div>
@@ -2499,7 +2500,7 @@ function AuthFrame({
           <CardContent>
             <div className="mb-8">
               <div className="mb-5 grid size-10 place-items-center rounded-[14px] bg-[var(--accent-soft)] text-[var(--accent-strong)] lg:hidden">
-                <Clock3 size={20} />
+                <BrandMark size={25} />
               </div>
               <p className="app-page-kicker">安全访问</p>
               <h1 className="mt-2 text-2xl font-extrabold tracking-[-0.04em]">

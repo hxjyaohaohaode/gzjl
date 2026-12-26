@@ -1,6 +1,7 @@
 import { AnnualRoute } from "./yearbook/Annual.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Clock3 } from "lucide-react";
+import { AlertCircle } from "lucide-react";
+import { BrandMark } from "./brand-mark.js";
 import { useEffect } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Button, Card, CardContent } from "@workbench/ui";
@@ -84,7 +85,7 @@ function AppConnectionState({
             {isError ? (
               <AlertCircle size={23} />
             ) : (
-              <Clock3 className="animate-pulse" size={23} />
+              <BrandMark className="animate-pulse" size={26} />
             )}
           </div>
           <p className="app-page-kicker mt-6">安全连接</p>

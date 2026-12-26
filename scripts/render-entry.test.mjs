@@ -39,11 +39,12 @@ test("one origin, isolated cookies, no replay or redirect, streamed bodies and r
   assert.equal((await fetch(root+"//example.com")).status,403);
   assert.equal(seen.length,0);
   const bytes=Buffer.alloc(8*1024*1024,81);
-  const r=await fetch(root+"/api/upload",{method:"PUT",headers:{origin,cookie:"session=only","x-csrf-token":"token","x-forwarded-for":"127.0.0.1"},body:bytes});
+  const r=await fetch(root+"/api/upload",{method:"PUT",headers:{origin,cookie:"session=only","x-csrf-token":"token","x-yearbook-format":"story-v2","x-forwarded-for":"127.0.0.1"},body:bytes});
   assert.deepEqual(Buffer.from(await r.arrayBuffer()),bytes);
   assert.equal(seen[0].origin,"https://gz.jianxiaoh.cn");
   assert.equal(seen[0].cookie,"session=only");
   assert.equal(seen[0]["x-csrf-token"],"token");
+  assert.equal(seen[0]["x-yearbook-format"],"story-v2");
   assert.equal(seen[0]["x-forwarded-for"],undefined);
   assert.equal(r.headers.getSetCookie().length,2);
   assert.equal(r.headers.get("access-control-allow-origin"),origin);

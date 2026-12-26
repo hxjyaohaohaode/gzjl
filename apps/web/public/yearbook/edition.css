@@ -31,17 +31,29 @@
 #invite .brand {
   z-index: 3;
 }
-#switch:not([hidden]) {
-  display: inline-flex;
-  background: #162e945e;
-  border: 1px solid #fff6;
-  color: #fff;
-  padding: 1.1cqw 2cqw;
-  font-size: 3cqw;
-  border-radius: 9cqw;
+#invite .fireSky {
+  position: absolute;
+  inset: 0 0 auto;
+  width: 100%;
+  height: 57%;
+  mix-blend-mode: screen;
+  pointer-events: none;
+  mask-image: linear-gradient(#000 72%, transparent);
 }
-#switch[hidden] {
-  display: none;
+#farSky {
+  z-index: 0;
+}
+#nearSky {
+  z-index: 2;
+}
+#invite :is(.brand, .ask, #later) {
+  z-index: 4;
+}
+#invite #water {
+  z-index: 3;
+}
+#report[data-n="0"] #grain {
+  z-index: -1;
 }
 #invite .ask {
   bottom: 4.5cqw;
@@ -80,7 +92,7 @@
 .saveHost > button:not([data-glass-host]) {
   width: 100%;
   height: 100%;
-  background: #0a6cff;
+  background: #171717;
   border-radius: 999px;
   color: white;
 }
@@ -157,7 +169,7 @@
   font-size: 15px;
 }
 .actions #save:not([data-glass-ready]) {
-  background: #0a6cff;
+  background: #171717;
   color: white;
 }
 /* Preserve the separate droplet and its merge on the kit's CSS renderer. */
@@ -170,16 +182,16 @@
   position: absolute;
   inset: 0;
   border-radius: 999px;
-  background: #0a6cff;
+  background: #171717;
   z-index: -1;
   transition: right 0.36s cubic-bezier(0.22, 0.83, 0.34, 1);
-  box-shadow: 0 4px 12px #0a6cff23;
+  box-shadow: 0 4px 12px #17171723;
 }
 #save[data-state="idle"]:not([data-glass-ready])::before {
   right: 55px;
 }
 #save:not([data-glass-ready]) [data-glass-drop] {
-  background: #0a6cff;
+  background: #171717;
   border-radius: 50%;
 }
 #save:not([data-glass-ready]) [data-glass-fallback] {
@@ -195,6 +207,64 @@
     transition: none;
   }
 }
+/* A single clear droplet during compression. Never let an outgoing glyph,
+   the spinner or the new state be sampled into the sweep snapshot. */
+#report .actions .saveHost {
+  justify-content: center;
+  width: 182px;
+}
+#report .actions .saveHost #save[data-glass-host] {
+  --glass-tint: #17191e;
+  transition:
+    padding-right 0.45s cubic-bezier(0.38, 0.55, 0.28, 1),
+    box-shadow 0.3s;
+}
+#report
+  .actions
+  .saveHost
+  #save[data-glass-host]:is([data-generating], [data-state="pending"], [data-state="success"]) {
+  --glass-tint: #caebff;
+  padding-right: 24px !important;
+  background: transparent;
+}
+#save:is([data-generating], [data-state="pending"], [data-state="success"]) > span[aria-hidden] {
+  visibility: hidden !important;
+  opacity: 0 !important;
+}
+#save:is([data-generating], [data-state="pending"], [data-state="success"]) > [data-glass-label] {
+  width: 0 !important;
+}
+#save[data-glass-host] > :is([data-glass-label], [data-glass-label] + span) {
+  transition: width 0.45s cubic-bezier(0.38, 0.55, 0.28, 1);
+}
+#save[data-glass-host]:is([data-generating], [data-state="pending"], [data-state="success"])::after {
+  content: "";
+  position: absolute;
+  inset: 0.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 28% 9%, #ffffffc2 0%, #ffffff00 32%),
+    radial-gradient(ellipse at 65% 97%, #dfffff88 0%, #fff0 34%);
+  box-shadow:
+    inset 0.6px 1px 1.25px #fff,
+    inset -1px -1.5px 1px #c4e4ff99,
+    inset 2px 3px 4px #4b679733,
+    0 3px 7px #23407619;
+}
+#save[data-glass-host]:not([data-glass-ready]):is(
+    [data-generating],
+    [data-state="pending"],
+    [data-state="success"]
+  )::before {
+  right: 0;
+  background: linear-gradient(147deg, #ffffff72, #add9ff0d 45%, #8fbeee24);
+  box-shadow:
+    inset 1px 2px 1px #fff,
+    inset -1px -2px 2px #94adbf91,
+    0 5px 12px #08163018;
+  backdrop-filter: saturate(1.2) blur(1.1px);
+}
 .actions #save svg {
   display: block;
 }
@@ -203,12 +273,6 @@
 }
 #report .actions {
   gap: 8px;
-}
-#preview .action {
-  min-height: 45px;
-}
-#preview img {
-  object-fit: contain;
 }
 @media (prefers-reduced-motion: reduce) {
   #report *,
@@ -231,189 +295,6 @@
   }
 }
 
-.findDay,
-.jumpDays button {
-  pointer-events: auto;
-  display: inline-flex;
-  gap: 8px;
-  font-weight: 600;
-  font-size: 16px;
-  height: 44px;
-  border-radius: 99px;
-  padding: 0 19px;
-  background: #fffc;
-  color: #263862;
-  box-shadow:
-    inset 0 1px 1px #fff,
-    0 6px 15px #4c32101a;
-}
-.findDay span {
-  margin-top: -5px;
-}
-.findDay:hover {
-  background: white;
-}
-#daybook {
-  width: min(402px, calc(100vw - 26px));
-  max-height: calc(100dvh - 22px);
-  overflow: auto;
-  border: 1px solid #fff9;
-  border-radius: 28px;
-  padding: 21px;
-  margin: auto;
-  background: #fffdf7;
-  color: #16224c;
-  box-shadow: 0 20px 60px #24142438;
-}
-#daybook::backdrop {
-  background: #0b152e60;
-  backdrop-filter: blur(7px);
-}
-#daybook .printhead {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 18px;
-  font-weight: 700;
-}
-#daybook .x {
-  background: #12204412;
-  width: 35px;
-  height: 35px;
-  border-radius: 50%;
-}
-.reelHost {
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  height: 220px;
-}
-.reelHost > * {
-  grid-area: 1/1;
-}
-.reelHost [data-reel] {
-  font:
-    500 19px/1.4 NS,
-    sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-.jumpDays {
-  display: flex;
-  gap: 6px;
-  justify-content: center;
-}
-.jumpDays button {
-  font-size: 13px;
-  height: 36px;
-  padding: 0 13px;
-  background: #e9effe;
-  box-shadow: none;
-}
-.jumpDays button[aria-pressed="true"] {
-  background: #1858ed;
-  color: #fff;
-}
-.dayResult {
-  margin-top: 20px;
-  min-height: 112px;
-  border-top: 1px dashed #21367542;
-  padding-top: 14px;
-}
-.dayResult b {
-  display: block;
-  font-size: 22px;
-  margin: 4px 0;
-}
-.dayResult p {
-  font-size: 14px;
-  color: #485170;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 362px) {
-  .jumpDays button {
-    padding: 0 8px;
-    font-size: 12px;
-  }
-}
-@media (max-height: 534px) and (orientation: landscape) {
-  #daybook[open] {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    width: min(94vw, 632px);
-    gap: 10px 20px;
-    padding: 14px 20px;
-  }
-  #daybook .printhead {
-    grid-column: 1/-1;
-  }
-  .reelHost {
-    grid-row: 2/4;
-    height: 195px;
-  }
-  .jumpDays {
-    align-self: end;
-    flex-wrap: wrap;
-  }
-  .jumpDays button {
-    padding: 0 8px;
-    font-size: 12px;
-  }
-  .dayResult {
-    margin-top: 5px;
-  }
-}
-
-#report .bill {
-  rotate: -3deg;
-  filter: drop-shadow(0 16px 14px #16453220);
-}
-#report .receipt {
-  transform: none;
-  box-shadow: none;
-}
-#report .receipt:after,
-.receipt .slit {
-  display: none;
-}
-.tearStub {
-  position: absolute;
-  inset: 0 0 auto;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  color: #284196;
-  background: #fffdf5;
-  pointer-events: none;
-  padding: 0 22px 12px;
-  font: 700 13px NS;
-}
-.tearStub i {
-  width: 28%;
-  height: 20px;
-  background: repeating-linear-gradient(
-    to right,
-    #17357e 0 2px,
-    transparent 2px 4px,
-    #17357e 4px 5px,
-    transparent 5px 8px,
-    #17357e 8px 12px,
-    transparent 12px 14px
-  );
-}
-
-.reelHost input,
-.reelHost [data-reel] [contenteditable] {
-  border: 0;
-  padding: 0;
-  outline: 0;
-}
-.reelHost [data-reel] :focus-visible {
-  box-shadow: inset 0 0 0 2px #2074ee;
-}
-.reelHost {
-  margin-bottom: 9px;
-}
 #report .foldSegment {
   display: inline-block;
   font: inherit;
@@ -432,38 +313,6 @@
 #report .hope .foldGlyph {
   transform-origin: 50% 100%;
 }
-#report.turning {
-  color: #fff9ed;
-  --ink: #fff9ed !important;
-  --accent: #ffdf6c !important;
-}
-#report.turning #paper {
-  pointer-events: none;
-}
-#report .farewell {
-  position: absolute;
-  inset: 0;
-  z-index: 43;
-  display: grid;
-  place-items: center;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse at 52% 76%, #274ef8, transparent 66%),
-    linear-gradient(145deg, #0e1744, #0c30b3 60%, #111c58);
-  overflow: hidden;
-}
-.farewell canvas {
-  width: min(118vw, 94dvh, 634px);
-  height: auto;
-  display: block;
-  position: absolute;
-  filter: drop-shadow(0 15px 18px #03144248);
-  will-change: transform;
-}
-.farewell[data-phase="fold"] canvas {
-  filter: none;
-}
-
 .foldGlyph .crease {
   position: absolute;
   inset: 0;

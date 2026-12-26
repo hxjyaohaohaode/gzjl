@@ -271,14 +271,14 @@ export async function buildApp({
       }
       return payload;
     });
+    const authenticate = createAuthenticationPreHandler(authService, config);
+    registerYearbook(app, database, authenticate, annualClock);
     await registerAuthRoutes(
       app,
       authService,
       config,
       annualClock,
     );
-    const authenticate = createAuthenticationPreHandler(authService, config);
-    registerYearbook(app, database, authenticate, annualClock);
     const workService = new WorkSessionService(database);
     await registerWorkRoutes(
       app,

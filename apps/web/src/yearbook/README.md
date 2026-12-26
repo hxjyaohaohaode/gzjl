@@ -5,12 +5,12 @@
 ## 时间和范围
 
 - 这一期按北京时间计算。沿用 2026 年 12 月 15 日的开放日。2026 年 12 月 31 日 23:59 整分钟计入，2027 年 1 月 1 日 00:00 起定稿，1 月 3 日 12:00 关闭。关闭后按钮与打开的报告一起消失，接口返回 410。服务端校验每次请求。
-- 自动邀请会避让计时、已打开的弹窗和正在进行的操作。会话存储只记住组织和成员是否已看到邀请。工时、原文和金额随报告关闭释放。
+- 自动邀请会避让计时、已打开的弹窗和正在进行的操作。同一浏览器配置和站点（含协议、域名与端口）按组织、成员和年份记录一次邀请，关掉标签页、重登和切换视角不重复弹。更换设备或地址、清除站点数据后可重新邀请。拒绝本地存储时只保留手动入口。本地只存是否已读，不保存年报数据。打开、重新聚焦和收到数据变更时重新获取授权范围内的数据，定稿前在前台每 15 秒复核。
 - 登录用户查看本人。拥有组织级团队分析权限的负责人可在邀请上切换团队版和个人版。团队只含汇总，个人版按现有权限显示本人记录和结算。用户在查看期间被撤权后不能沿用之前的授权。
 
 ## 数据来源
 
-`/api/me` 提供身份和服务器时间。`/api/annual/2026` 接受 `scope=self` 或 `scope=organization`。服务端读取同一份投影，客户端不指定成员或服务器日期。工作台实时变更、重新进入前台均可触发刷新，年内每 15 秒补查。当前页和音乐连续保留。
+`/api/me` 提供身份和服务器时间。`/api/annual/2026` 接受 `scope=self` 或 `scope=organization`。服务端读取同一份投影，客户端不指定成员或服务器日期。登录后预先汇总。请求带上 `x-yearbook-format: story` 时只返回当前账号的故事和展示数据，省去传输全部流水与日历。缓存按组织、成员、权限、数据版本、视角和阶段隔离，年内最长复用 15 秒。工作台实时变更、重新进入前台均可触发刷新，年内每 15 秒补查。当前页和音乐连续保留。
 
 - 工作时间按 2026 年内的实际记录计算，扣除休息。跨界时间按有效区间计入，不引用跨年描述。日均只除以有有效记录的天数。计时器时长和实际操作天数分别统计。只比较同一节点不同日期的真实进度填报。
 - 项目汇总取有实际工作的项目。主要项目的节点和成员按当前访问权限过滤，个人版只保留本人节点。团队交集只表示同一天都留下了记录。
@@ -29,17 +29,18 @@
 | 学习、项目、同伴等线索更强 | 各自调整章节先后、主数据、插图和回应。节气和节日由平台日历按实际日期匹配。 |
 | 组织负责人 | 看团队全景、项目阶段、伙伴投入、审批和本人审核，无个人排名。 |
 
-`model.ts` 决定场景与顺序，`voices.ts` 提供 9 种情形各 3 组开场、回应、祝愿。同一账号同一年度稳定选句，事实变化可以改变情形。常规回顾还有 15 类工作主题的专属表达。内容通过本地规则匹配，无在线生成服务或第三方业务数据传输。
+`packages/shared/src/annual.ts` 决定场景与顺序，`annual-voices.ts` 提供 9 种情形各 3 组开场、回应、祝愿。同一账号同一年度稳定选句，事实变化可以改变情形。常规回顾还有 15 类工作主题的专属表达。内容通过本地规则匹配，无在线生成服务或第三方业务数据传输。
 
 ## 交互与资源
 
-- 邀请卡使用 [Liquid Glass Slide to Confirm](https://liquidglass.onemorethink.dev/)，短拖会回弹。用 [Date Reel](https://liquidglass.onemorethink.dev/docs/date-reel) 翻看本年度任意已过去的一天，或跳到第一天、工时最多的一天和最近一次。[Action Button](https://liquidglass.onemorethink.dev/docs/action-button) 的水滴合入按钮后生成并预览纪念卡。三个源组件均由 `scripts/yearbook-glass.jsx` 挂载。构建依赖、版本和源码提交号见 `scripts/build-yearbook-glass.mjs`，运行 `node scripts/build-yearbook-glass.mjs <liquid-glass仓库> <独立依赖目录>` 重新打包。
-- [Tear Ticket](https://reactbits.dev/micro/tear-ticket) 的票根在结算页自动撕下，正文留在原位。[Fold Text](https://reactbits.dev/text-animations/fold-text) 的折叠字效用于标题。翻到最后一页时，当年的真实数据出现在一张纸上，自动揉起、抛出，再迎接新年。`node scripts/yearbook-paper.mjs` 用 [Paper Crumple](https://reactbits.dev/micro/paper-crumple) 的网格约束预计算纸的形变，浏览器只在过渡期间绘制纹理。减少动态效果时直接进入新年。
-- [Canvas UI](https://canvasui.dev/components) 的 Ripple 与 Heatmap Reveal 思路分别用于触点波纹、逐日格与周分布揭示。月份片过渡为真实的小时刻度，可拖动表盘查看。
-- [React Bits](https://reactbits.dev/c/components) 的 Blur Text、CountUp、Card Swap、Glare Hover、Folder 和 Fold Send 用于数字、文件夹、光泽与收藏过程。总工时正向首次入场采用一次落印与短促位移，其他章节保留轻动效。
-- [Uiverse](https://uiverse.io/elements) 的 zanina-yassine、doniaskima 和 Nawsome 按钮交互启发了边缘高光、重看文字与收卡动作。素材各自独立透明，组件自己的运动参数在 `public/yearbook/motion.js`，跨页衔接在 `continuity.js`。
-- 本地 [Anime.js](https://github.com/juliangarnier/anime) 和字体、参考组件许可在 `public/yearbook/media` 下。配乐在开启动作后淡入，支持循环、静音与切后台暂停。开启系统减少动态效果时保留数据与交互。
-- 纪念卡以白名单重新绘制，只用年份、主题、祝愿和独立插图。卡片不读取界面截图，不带姓名、工时、金额、项目和工作原文。
+- [Liquid Glass](https://liquidglass.onemorethink.dev/) 提供滑钮、整页波动、视角菜单、日期滚轮与保存按钮。日期随回忆自动翻动，读者不需要手动选择。
+- `scripts/yearbook-glass.jsx` 挂载控件。用 `node scripts/build-yearbook-glass.mjs <源码目录> <依赖目录>` 打包，脚本中列出了源码版本与依赖。图形加速不可用时使用 CSS 按钮与折射带。
+- [Anime.js](https://github.com/juliangarnier/anime) 分章编排文字、插图与数据。上滑或滚动随时可继续，返回上一幕时加快入场。响应系统的减少动态效果设置。配乐在开启后淡入并循环，切到后台暂停。
+- [Tear Ticket](https://reactbits.dev/micro/tear-ticket) 的穿孔边、转轴和纸纤维用于自动撕下存根。先显示账单，随后存根滑入卡包。结尾可分别下载纪念卡和账单存根，年报关闭后不保留独立的在线存根副本。
+- 年度回顾本身是完整纸面。`scripts/yearbook-paper.mjs` 根据 [Paper Crumple](https://reactbits.dev/micro/paper-crumple) 预计算形变，翻页时将屏幕上的同一张纸贴到网格上。WebGL 一次绘制整帧，另有 Canvas 回退。纸团飞离时展开回信，随后进入新年。
+- 纪念卡写入姓名、工作主题与实际投入。存根只显示该视角已获授权的汇总。卡包不会把个人明细写入团队版。
+
+正文的图像、标题、刻度和说明分别使用测量后的尺寸与运动参数。印章在文字停稳约 1 秒后飞入，日历的年、月、日全部归位约 1 秒后逐行显示回忆。减少动态效果时直接呈现。两张可用的卡片始终同时留在预览区，下载当前选中的卡片。
 
 ## 验收
 

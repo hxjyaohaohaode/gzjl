@@ -1,0 +1,330 @@
+/* A square artboard is shared by portrait and landscape. The clock and plot
+   have separate, non-overlapping areas within it, even on a 320px screen. */
+.glints,
+.hourScale,
+.cheers {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.glints path,
+.cheers path,
+.hourScale text,
+.hourScale rect {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.hourScale rect {
+  transform-origin: center bottom;
+}
+.s3 .illustration::before,
+.s2 .illustration::before {
+  content: none;
+}
+.deskClock {
+  position: absolute;
+  container-type: inline-size;
+  width: 77%;
+  height: 37%;
+  left: 8%;
+  top: 21%;
+  rotate: -5deg;
+  perspective: 620px;
+}
+.clockShell {
+  position: absolute;
+  inset: 0;
+  border-radius: 11% / 24%;
+  background:
+    radial-gradient(ellipse 80% 90% at 26% -19%, #fff7d7 0, #ffdf9659 42%, #f7732500 80%),
+    linear-gradient(168deg, #fa9836, #ff5e15 46%, #ce390c 96%);
+  box-shadow:
+    0 7.5cqw 9cqw -3cqw #0614528a,
+    0.35cqw 1.7cqw 0.12cqw #7e220d,
+    0.12cqw 1.1cqw #b9380c,
+    inset 0.48cqw 0.54cqw 0.32cqw #ffeba299,
+    inset 0.65cqw 0.4cqw 0.94cqw #ffe4ab8e,
+    inset -0.8cqw -1.4cqw 0.81cqw #892004aa;
+}
+.clockShell::before,
+.clockShell::after {
+  content: "";
+  position: absolute;
+  bottom: -7.2%;
+  width: 12%;
+  height: 9%;
+  border-radius: 0 0 22% 22%;
+  background: linear-gradient(90deg, #161723, #4d4550 17%, #191525 71%);
+  box-shadow: inset 0 1.4cqw 1cqw #070914e0;
+}
+.clockShell::before {
+  left: 12%;
+}
+.clockShell::after {
+  right: 12%;
+}
+.bellSwitch {
+  position: absolute;
+  left: 14%;
+  top: -6.5%;
+  width: 17%;
+  height: 7.4%;
+  background: linear-gradient(90deg, #c3ac78, #ffe2a8 9%, #ffefc9 17%, #d4933a 75%, #684126 95%);
+  border-radius: 18% 18% 0 0 / 54% 54% 0 0;
+  box-shadow:
+    inset 0 0.45cqw 0.35cqw #fff8d4,
+    inset 0 -0.53cqw 0.43cqw #82411b99;
+}
+.clockGlass,
+.dialFace {
+  position: absolute;
+  display: block;
+}
+.clockGlass {
+  inset: 8.7% 4.3% 11%;
+  border-radius: 8.1% / 19%;
+  background: linear-gradient(164deg, #922b0c, #d74a12 67%, #ff9249);
+  box-shadow:
+    0 0.6cqw 0.3cqw #ffa559,
+    inset 0.28cqw 0.56cqw 1cqw #5018057a;
+}
+.dialFace {
+  inset: 11% 5.5% 13%;
+  border-radius: 7% / 17%;
+  background: linear-gradient(146deg, #191c27 7%, #070c1a 72%, #30303d);
+  box-shadow:
+    inset 0.3cqw 0.7cqw 2.2cqw #000,
+    inset -0.27cqw -0.56cqw 0.36cqw #52525c;
+}
+.flipDigit {
+  position: absolute;
+  top: 18.6%;
+  width: 18.4%;
+  height: 59.5%;
+  display: grid;
+  place-items: center;
+  border-radius: 14% / 8%;
+  background: linear-gradient(#363a49, #242837 48%, #383c49 51%, #262933);
+  color: #fff8db;
+  box-shadow:
+    inset 0.16cqw 0.22cqw 0.22cqw #7c7f89a8,
+    0 0.58cqw 0.5cqw #020411;
+  transform-origin: 50% 50%;
+  backface-visibility: hidden;
+}
+.flipDigit b {
+  display: block;
+  line-height: 1;
+  font:
+    700 22.2cqw/1 NS,
+    sans-serif;
+  text-shadow: 0 0.3cqw 0.18cqw #000b;
+  font-variant-numeric: tabular-nums;
+}
+.flipDigit::after {
+  position: absolute;
+  inset: 49.2% -0.34cqw auto;
+  height: max(1px, 0.58cqw);
+  background: #080c16;
+  content: "";
+  box-shadow: 0 0.3cqw 0.18cqw #d8dded54;
+}
+.timeColon {
+  position: absolute;
+  top: 37.5%;
+  left: 49%;
+  width: 2.1%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #ffcf6a;
+  box-shadow: 0 9cqw #ffcf6a;
+}
+.s3 .cutout[data-prop="coffee"] {
+  filter: drop-shadow(-2px 8px 5px #0b174973);
+}
+
+/* Project and confirmation pages share a stock and brass clip, but keep the
+   separate slips, their printed facts, the pen and the tick on their own paths. */
+.projectSlip,
+.workSheets {
+  position: absolute;
+  container-type: inline-size;
+  color: #1a3055;
+  font:
+    600 16px/1.2 NS,
+    sans-serif;
+  text-align: left;
+}
+.projectSlip {
+  width: 51%;
+  height: 51%;
+  left: 23%;
+  top: 9%;
+  rotate: -12deg;
+}
+.workSheets {
+  width: 58%;
+  height: 73%;
+  left: 17%;
+  top: 13%;
+  rotate: -9deg;
+}
+.filePaper,
+.workPaper,
+.underSheet {
+  position: absolute;
+  inset: 0;
+  border-radius: 5cqw;
+  background:
+    repeating-linear-gradient(174deg, #d1915406 0 1px, transparent 1px 3px),
+    linear-gradient(150deg, #fffdf2, #fff7dc 50%, #ecc991);
+  box-shadow:
+    0 1.5cqw 3.6cqw #230b492b,
+    0 0.64cqw 0.4cqw #daa666,
+    inset 0.4cqw 0.4cqw 0.38cqw #fff9;
+}
+.filePaper {
+  border-radius: 4.3cqw 4.3cqw 2cqw 2cqw;
+}
+.underSheet {
+  background: linear-gradient(120deg, #316efd, #183fcd);
+  rotate: 15deg;
+  translate: 5% 2%;
+  box-shadow:
+    0 3cqw 10cqw #401d1544,
+    inset 0.4cqw 0.42cqw 0.4cqw #92cfff;
+}
+.workPaper {
+  background: linear-gradient(147deg, #fffef8, #fff9ed 63%, #f2d5a3);
+}
+.paperClip {
+  position: absolute;
+  right: 11%;
+  top: -4.3cqw;
+  width: 11cqw;
+  height: 27cqw;
+  border-radius: 8cqw;
+  border: 1.54cqw solid #bf6809;
+  border-bottom-color: #d88019;
+  border-right-color: #fbae4b;
+  border-top-color: #ffba49;
+  box-shadow:
+    0.44cqw 0.61cqw 0.9cqw #67371651,
+    inset 0.4cqw 0.08cqw 0.4cqw #631e0059;
+  rotate: 7deg;
+}
+.paperClip::before {
+  position: absolute;
+  content: "";
+  inset: 3.2cqw 1.3cqw -1.52cqw;
+  border-radius: 6cqw;
+  border: 1.39cqw solid #f29523;
+  border-bottom-color: transparent;
+  border-left-color: #ffd284;
+}
+.slipName,
+.slipCount,
+.progressTrack,
+.logHeading,
+.logTotal,
+.logRule {
+  position: absolute;
+  left: 9%;
+  width: 74%;
+  white-space: nowrap;
+}
+.slipName,
+.logHeading {
+  top: 8%;
+  font-size: 7.3cqw;
+  letter-spacing: 0.015em;
+  color: #344565;
+}
+.slipCount {
+  top: 19%;
+  color: #e5571c;
+  font:
+    normal 19cqw/1 Run,
+    NS;
+}
+.slipCount.long {
+  font: 700 9.2cqw/1.15 NS;
+  top: 22%;
+}
+.progressTrack {
+  top: 39.5%;
+  height: 3.1%;
+  width: 77%;
+  border-radius: 4cqw;
+  background: #dec59c8a;
+}
+.progressTrack b {
+  display: block;
+  height: 100%;
+  background: #e97620;
+  border-radius: inherit;
+}
+.logHeading {
+  top: 10%;
+  font-size: 6.9cqw;
+}
+.workSheets .paperClip {
+  right: 7%;
+}
+.workSheets .logHeading {
+  letter-spacing: 0;
+}
+.s4 .answer .duration {
+  white-space: nowrap;
+  display: inline-block;
+}
+.s3 .hourScale {
+  color: #fff6cc;
+}
+.logTotal {
+  top: 22%;
+  font:
+    normal 27cqw/1 Run,
+    NS;
+  color: #1d4ae0;
+}
+.logTotal small {
+  font: 700 9cqw/1 NS;
+}
+.logRule {
+  top: 53%;
+  height: 2cqw;
+  border-radius: 3cqw;
+  background: #243e7130;
+}
+.logRule.short {
+  top: 61%;
+  width: 33%;
+}
+.s5 .cutout[data-prop="pen"] {
+  filter: drop-shadow(3px 7px 5px #060c4f80);
+}
+.s6 .cutout {
+  filter: drop-shadow(3px 9px 6px #6b281455);
+}
+.s6 .tail .inscription {
+  margin-top: 14px;
+  color: #ba3c12;
+  font-size: calc(30px * var(--textRatio));
+}
+.wide .s6 .tail .inscription {
+  font-size: calc(40px * var(--textRatio));
+}
+.s4 .tail .answer {
+  text-wrap: balance;
+}
+.s4 .tail .answer + p {
+  margin-top: 8px;
+}
+.s4 blockquote,
+.s4 .answer {
+  font-weight: 600;
+}
