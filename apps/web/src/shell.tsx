@@ -446,6 +446,18 @@ export function AppShell({
   syncStatus: RealtimeSyncStatus;
 }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const [drawerLayout, setDrawerLayout] = useState(() => window.matchMedia("(width < 64rem)").matches);
+  useEffect(() => {
+    const layout = window.matchMedia("(width < 64rem)");
+    const update = () => {
+      setDrawerLayout(layout.matches);
+      if (!layout.matches) setSidebarOpen(false);
+    };
+    update();
+    layout.addEventListener("change", update);
+    return () => layout.removeEventListener("change", update);
+  }, []);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => readPreference("workbench-sidebar-collapsed") === "true",
   );
@@ -671,6 +683,9 @@ export function AppShell({
         openCommand();
       }
       if (event.key === "Escape") {
+        // Closing search also closes its mobile drawer. Restore keyboard focus
+        // to the visible menu button, not the now off-screen search opener.
+        if (sidebarOpen) sidebarToggle.current?.focus({ preventScroll: true });
         setCommandOpen(false);
         setSettingsOpen(false);
         setNotificationsOpen(false);
@@ -680,7 +695,7 @@ export function AppShell({
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [openCommand]);
+  }, [openCommand, sidebarOpen]);
   useEffect(() => {
     if (!settingsOpen && !notificationsOpen) return;
     const closeUtilityMenus = (event: PointerEvent) => {
@@ -736,6 +751,9 @@ export function AppShell({
       ) : null}</AnimatePresence>
       <aside
         aria-label="主导航"
+        id="workspace-sidebar"
+        aria-hidden={drawerLayout && !sidebarOpen}
+        inert={drawerLayout && !sidebarOpen}
         className={cn(
           "app-sidebar fixed inset-y-0 left-0 z-40 flex w-[var(--sidebar-width)] max-w-[88vw] flex-col border-r border-[var(--border)] backdrop-blur-xl transition-[transform,width] duration-300 lg:max-w-none lg:translate-x-0",
           sidebarCollapsed && "lg:w-[76px]",
@@ -943,6 +961,9 @@ export function AppShell({
         <header className={cn("app-topbar sticky top-0 z-20 flex h-[76px] items-center gap-3 border-b border-[var(--border)] px-4 backdrop-blur-xl md:px-7", topbar.hidden && "is-auto-hidden")}>
           <Button
             aria-label="打开导航"
+            ref={sidebarToggle}
+            aria-controls="workspace-sidebar"
+            aria-expanded={sidebarOpen}
             className="lg:hidden"
             onClick={() => setSidebarOpen(true)}
             size="icon"

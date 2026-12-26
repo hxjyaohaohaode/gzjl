@@ -1805,7 +1805,9 @@ test("mobile sidebar stays usable after a desktop collapse preference", async ({
   expect(box?.width).toBeLessThanOrEqual(420);
   expect(box?.width).toBeLessThanOrEqual(390);
   await sidebar.getByRole("button", { name: "关闭导航" }).click();
-  await expect(sidebar).toHaveClass(/-translate-x-full/);
+  await expect(page.locator("#workspace-sidebar")).toHaveClass(/-translate-x-full/);
+  await expect(page.locator("#workspace-sidebar")).toHaveAttribute("inert", "");
+  await expect(sidebar).toHaveCount(0);
 });
 
 test("manual work recording persists primary and auxiliary project-node associations", async ({
@@ -6430,10 +6432,14 @@ for (const capability of ["disabled", "resolved-without-entering"] as const) {
 test("resilience: global search traps keyboard focus and restores its opener", async ({ page }) => {
   await mockAuthenticatedWorkspace(page);
   await loginForResilience(page, "/work");
-  if (await page.getByRole("button", { name: "打开导航", exact: true }).isVisible()) {
-    await page.getByRole("button", { name: "打开导航", exact: true }).click();
-  }
+  // Authentication resolves after navigation. Only inspect the layout once
+  // the target workspace has mounted, including on a cold mobile load.
+  await expect(page.getByRole("heading", { name: "工作记录", exact: true })).toBeVisible();
+  const menu = page.getByRole("button", { name: "打开导航", exact: true });
+  const mobile = await menu.isVisible();
+  if (mobile) await menu.click();
   const opener = page.getByRole("button", { name: /搜索工作台/ });
+  await expect(opener).toBeInViewport();
   await opener.click();
   const dialog = page.getByRole("dialog", { name: "全局导航" });
   await expect(page.getByRole("combobox", { name: "搜索工作台" })).toBeFocused();
@@ -6443,8 +6449,18 @@ test("resilience: global search traps keyboard focus and restores its opener", a
   await expect(page.getByRole("combobox", { name: "搜索工作台" })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
-  // On mobile Escape also closes navigation, so focus must return to a visible control.
-  if (await opener.isVisible()) await expect(opener).toBeFocused();
+  // A translated drawer can be "visible" to the DOM but entirely off screen.
+  const returnTarget = mobile ? menu : opener;
+  await expect(returnTarget).toBeFocused();
+  await expect(returnTarget).toBeInViewport();
+  if (mobile) {
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
+    await expect(opener).toHaveCount(0);
+    await page.setViewportSize({ width: 1280, height: 840 });
+    await expect(opener).toBeInViewport();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(opener).toHaveCount(0);
+  }
 });
 
 test("resilience: sending an AI turn preserves edits and drafts in another conversation", async ({ page }) => {
