@@ -70,12 +70,7 @@ async function renderPrint(d, stub = false) {
     c.restore();
   }
   const name = d.name,
-    range = d.first
-      ? [d.first, d.last]
-          .filter((x, i, a) => a.indexOf(x) === i)
-          .map((t) => t.replaceAll("-", "."))
-          .join("   —   ")
-      : String(d.year);
+    range = reportRange(d, (date) => date.replaceAll("-", "."), "   —   ");
   const bg = c.createLinearGradient(0, 0, 650, 1440);
   const round = (x, y, w, h, r, fill) => {
     c.beginPath();

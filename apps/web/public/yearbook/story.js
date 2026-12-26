@@ -74,6 +74,13 @@ function paintYear(root) {
 function dateText(date) {
   return date ? Number(date.slice(5, 7)) + " 月 " + Number(date.slice(8, 10)) + " 日" : "";
 }
+// The server supplies the Beijing reporting day (Dec 31 once sealed).
+// The last day with work belongs only to the memories of those records.
+function reportRange(d, format = dateText, separator = " — ") {
+  const end = format(d.cutoff);
+  if (!d.first) return "截至 " + end;
+  return d.first === d.cutoff ? end : format(d.first) + separator + end;
+}
 function headline(detail) {
   return (
     "<h2>" +
@@ -150,7 +157,7 @@ function narrate(d) {
     day = dateText,
     hours = humanTime,
     last = d.closing || f,
-    dates = d.first === d.last ? day(d.first) : day(d.first) + " — " + day(d.last),
+    dates = reportRange(d),
     shared = d.sharedDay || d.calendar?.find((x) => x.together),
     paid = (!team && d.pay) || {},
     scenes = [];
@@ -454,7 +461,7 @@ function narrate(d) {
       : "从 " +
         day(d.first) +
         " 到 " +
-        day(d.last) +
+        day(d.cutoff) +
         "，" +
         d.memberCount +
         " 位伙伴一共写下了 " +
@@ -466,7 +473,7 @@ function narrate(d) {
         ? "你把「" + smallText(g.name) + "」从 " + g.from + "% 做到了 " + g.to + "%。"
         : p
           ? "你在「" + smallText(p.name) + "」上花了 " + hours(p.seconds) + "。"
-          : "从 " + day(d.first) + " 到 " + day(d.last) + "，你留下了 " + d.count + " 条记录。";
+          : "从 " + day(d.first) + " 到 " + day(d.cutoff) + "，你留下了 " + d.count + " 条记录。";
   const echo = team
     ? d.usage.reviews
       ? "这一年，你处理了 " + d.usage.reviews + " 次审批。谢谢你花时间，给伙伴们一个答复。"

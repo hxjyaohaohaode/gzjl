@@ -233,6 +233,9 @@ test("annual viewer turns the calendar, tears a stub and folds the private page 
   await next.click();
   await expect(report).toHaveAttribute("data-n", "2");
   const stamp = viewer.locator(".s2");
+  const [, month, day] = edition.cutoff.split("-").map(Number);
+  const range = `3 月 10 日 — ${month} 月 ${day} 日`;
+  await expect(stamp.locator(".eyeline")).toHaveText(range);
   await expect(stamp).toHaveAttribute("data-stamp", "waiting");
   await expect(stamp.locator(".seal")).toHaveCSS("opacity", "0");
   await expect(stamp.locator("[data-prop='stamp']")).toHaveCSS("opacity", "0");
@@ -276,6 +279,7 @@ test("annual viewer turns the calendar, tears a stub and folds the private page 
   await expect(viewer.locator(".tearStub")).toHaveCount(0);
   await expect(viewer.locator(".bill[data-stowed=true] .walletFront")).toContainText("已收入年度卡包");
   await expect(viewer.locator(".receipt")).toContainText("已批准工时");
+  await expect(viewer.locator(".receipt .ticketEnd")).toHaveText(range);
   await next.click();
   await expect(report).toHaveAttribute("data-n", "9");
   await expect(viewer.locator(".wholePage")).toBeVisible();
@@ -286,6 +290,18 @@ test("annual viewer turns the calendar, tears a stub and folds the private page 
   await expect(viewer.locator(".s10 img[data-prop=letter]")).toBeVisible();
   await expect(viewer.locator(".foldGlyph").first()).toBeAttached();
   await expect(viewer.locator(".s10")).toContainText("辛苦");
+  // Capture both PNG headers as they are drawn, including idle pre-encoding.
+  // The last work entry is in September, well before this edition's cutoff.
+  await report.evaluate((node) => {
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      if (this.canvas.width === 1080 && this.canvas.height === 1440) {
+        if (x === 1015 && y === 101) node.dataset.cardRange = text;
+        if (x === 115 && y === 365) node.dataset.stubRange = text;
+      }
+      return original.call(this, text, x, y, maxWidth);
+    };
+  });
   await next.click();
   await expect(report).toHaveAttribute("data-n", "11");
   await expect(viewer.locator(".s11")).not.toContainText("隐去");
@@ -299,6 +315,9 @@ test("annual viewer turns the calendar, tears a stub and folds the private page 
   await expect(save.locator("[data-glass-drop]")).toHaveCSS("visibility", "hidden");
   await expect(save).toHaveAttribute("data-state", "success");
   await expect(viewer.locator("#preview .cardSlide img")).toHaveCount(2);
+  const printed = "2026.03.10   —   " + edition.cutoff.replaceAll("-", ".");
+  await expect(report).toHaveAttribute("data-card-range", printed);
+  await expect(report).toHaveAttribute("data-stub-range", printed);
   await expect(viewer.locator("#preview .cardSlide img").first()).toBeVisible();
   await expect(viewer.getByRole("tablist", { name: "选择卡片" })).toBeVisible();
   await expect(viewer.getByRole("tab", { name: "年度纪念卡" })).toHaveAttribute("aria-selected", "true");

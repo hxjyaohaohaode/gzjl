@@ -124,7 +124,7 @@ function paintLetter(scene) {
     const focus = d.gain?.name || d.project?.name || d.workType || d.subject;
     const label = focus
       ? "「" + Array.from(focus).slice(0, 19).join("") + (Array.from(focus).length > 19 ? "…" : "") + "」"
-      : dateText(d.first) + " — " + dateText(d.last);
+      : reportRange(d);
     write(
       label,
       left,
