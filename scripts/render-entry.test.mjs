@@ -1,0 +1,64 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { makeEntry } from "./render-entry.mjs";
+
+const origin = "https://gzjl-hxjyaohaohaode-web.onrender.com";
+test("one origin, isolated cookies, no replay or redirect, streamed bodies and realtime", {timeout: 15000}, async (t) => {
+  const seen = [];
+  const service = http.createServer(async (req, res) => {
+    seen.push(req.headers);
+    if (req.url === "/api/fail") return req.destroy();
+    if (req.url === "/api/download") return res.writeHead(302, {location:"https://example.com/key"}).end();
+    if (req.url === "/login") return res.writeHead(302,{location:"https://gz.jianxiaoh.cn/work"}).end();
+    res.setHeader("set-cookie", ["session=test; Secure; HttpOnly", "csrf=test; Secure"]);
+    res.setHeader("access-control-allow-origin","https://gz.jianxiaoh.cn");
+    req.pipe(res);
+  });
+  service.on("upgrade",(req,socket)=>{
+    seen.push(req.headers);
+    const answer=createHash("sha1").update(req.headers["sec-websocket-key"]+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.on("error",()=>socket.destroy());
+    socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+answer+"\r\n\r\nOK");
+  });
+  service.listen(0,"127.0.0.1");
+  await once(service,"listening");
+  const entry=makeEntry((opts, cb)=>{
+    assert.equal(opts.hostname,"gz.jianxiaoh.cn");
+    assert.equal(opts.rejectUnauthorized,true);
+    return http.request({...opts,hostname:"127.0.0.1",port:service.address().port},cb);
+  });
+  entry.listen(0,"127.0.0.1");
+  t.after(()=>{entry.close();service.close();});
+  await once(entry,"listening");
+  const root="http://127.0.0.1:"+entry.address().port;
+  assert.equal((await fetch(root+"/healthz")).status,200);
+  assert.equal((await fetch(root+"/api/me",{headers:{origin:"https://example.com"}})).status,403);
+  assert.equal((await fetch(root+"//example.com")).status,403);
+  assert.equal(seen.length,0);
+  const bytes=Buffer.alloc(8*1024*1024,81);
+  const r=await fetch(root+"/api/upload",{method:"PUT",headers:{origin,cookie:"session=only","x-csrf-token":"token","x-forwarded-for":"127.0.0.1"},body:bytes});
+  assert.deepEqual(Buffer.from(await r.arrayBuffer()),bytes);
+  assert.equal(seen[0].origin,"https://gz.jianxiaoh.cn");
+  assert.equal(seen[0].cookie,"session=only");
+  assert.equal(seen[0]["x-csrf-token"],"token");
+  assert.equal(seen[0]["x-forwarded-for"],undefined);
+  assert.equal(r.headers.getSetCookie().length,2);
+  assert.equal(r.headers.get("access-control-allow-origin"),origin);
+  assert.equal(r.headers.get("cache-control"),"private, no-store");
+  assert.equal((await fetch(root+"/api/download",{redirect:"manual"})).headers.get("location"),"https://example.com/key");
+  assert.equal((await fetch(root+"/login",{redirect:"manual"})).headers.get("location"),"/work");
+  assert.equal((await fetch(root+"/api/fail",{method:"POST",body:"once"})).status,502);
+  assert.equal(seen.length,4);
+  const upgrade=(o)=>http.get(root+"/api/realtime",{headers:{connection:"Upgrade",upgrade:"websocket",origin:o,"sec-websocket-version":"13","sec-websocket-key":"dGhlIHNhbXBsZSBub25jZQ=="}});
+  const [forbidden]=await once(upgrade("https://example.com"),"response");
+  assert.equal(forbidden.statusCode,403);
+  forbidden.resume();
+  const [status,socket,head]=await once(upgrade(origin),"upgrade");
+  assert.equal(status.statusCode,101);
+  assert.equal(seen.at(-1).origin,"https://gz.jianxiaoh.cn");
+  assert.equal((head.length?head:(await once(socket,"data"))[0]).toString(),"OK");
+  socket.destroy();
+});
