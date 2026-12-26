@@ -98,7 +98,9 @@ function narrate(d) {
               ? "学了新招"
               : voice.key === "night"
                 ? "辛苦了"
-                : "这一年";
+                : d.subject
+                  ? esc(d.motif[0])
+                  : "这一年";
   const backstory = brief
     ? voice.reply
     : org
@@ -107,9 +109,7 @@ function narrate(d) {
         ? day(f.date) +
           "，你忙了 " +
           dur(f.seconds) +
-          "。|结果一栏，你写下这" +
-          "零一二三四五六七八九"[Array.from(result).length] +
-          "个字。"
+          "。|收工时，你写下了这几个字。"
         : d.gain
           ? "从 " +
             d.gain.from +
@@ -142,7 +142,13 @@ function narrate(d) {
                 " 月，一共 " +
                 d.months.length +
                 " 个月有你的记录。"
-              : "接下来，想陪你一起翻翻。";
+              : d.subject && d.matches
+                ? "有 " +
+                  d.matches +
+                  " 条记录，说的都是" +
+                  esc(d.subject) +
+                  "。"
+                : "接下来，想陪你一起翻翻。";
   put(
     1,
     "相遇",
@@ -190,6 +196,14 @@ function narrate(d) {
     )
     .join("");
   const modes = [];
+  if (d.dailyAverage && d.days > 1)
+    modes.push(
+      (org ? "团队日均 " : "日均 ") +
+        humanTime(d.dailyAverage) +
+        "（按记录日）",
+    );
+  if (d.averageSession && d.count > 1)
+    modes.push("每条记录平均 " + humanTime(d.averageSession) + "。");
   if (usage.activityDays)
     modes.push("有 " + usage.activityDays + " 天，你在时序处理工作。");
   if (usage.timerSeconds)
@@ -269,7 +283,7 @@ function narrate(d) {
     3,
     "昼夜",
     top(
-      "工作时段　 /　按当地时间",
+      "工作时段　 /　按北京时间",
       org
         ? "把团队的时间|放到同一只表上。"
         : "把 <em>" + days + " 天</em> 的时间|放到同一只表上。",
@@ -336,7 +350,8 @@ function narrate(d) {
       4,
       "日历",
       top(epoch, lead, "", "winter") +
-        block([22, 436, 366], [18, 300, 573], words, "solstice", 545),
+        block([22, 430, 366], [18, 280, 573], words, "solstice", 545) +
+        block([22, 611, 366], [18, 494, 500], '<button type="button" class="findDay" aria-haspopup="dialog"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v5M17 3v5M3 11h18M8 16h3"/></svg>换一天看看<span>⌄</span></button>', "daySelect", 730),
     );
   }
   let slips = [];
@@ -371,7 +386,7 @@ function narrate(d) {
       .slice(-3)
       .map((r) => [+r.month + " 月", dur(r.seconds), "当月工作时长"]);
   const folioTitle = progress
-    ? "再看这两次<em>进度</em>，|是不是挺有成就感？"
+    ? "两次填报之间，|这件事又往前走了。"
     : spread
       ? "好几件事，|都有" + (org ? "大家" : "你") + "的一份。"
       : p
@@ -380,7 +395,7 @@ function narrate(d) {
           : "<em>" + dur(p.seconds) + "</em>，|花在这个项目上。"
         : "翻开记录，|看看你做过的事。";
   const caption = progress
-    ? "谢谢你，把这件事又往前推了一步。"
+    ? day(progress.start) + " 到 " + day(progress.end) + "，谢谢你一直记着它。"
     : spread
       ? "回头看看，时间都花在哪些项目上了。"
       : stages?.length
@@ -617,14 +632,20 @@ function narrate(d) {
   const foot = org
     ? "谢谢你，把每个人的付出放在心上。"
     : d.weekend >= 60
-      ? "有 " + dur(d.weekend) + " 在周六和周日。"
+      ? "周末，也有你的 " + dur(d.weekend) + "。"
       : "每一段投入，都值得认真对待。";
   put(
     8,
     "薪资与工时",
     top(
       org ? "团队工时　 /　审批进展" : "薪资与工时　 /　仅本人可见",
-      org ? "每一段工时，|都连着一位伙伴。" : "你的这份辛苦，|我们一起核对。",
+      org
+        ? "每一段工时，|都连着一位伙伴。"
+        : settled.length
+          ? "你留下的时间，|也有了回音。"
+          : pay.expenses
+            ? "这几笔报销，|已经有了着落。"
+            : "你记下的时间，|我们一起核对。",
       "",
       "payHead",
     ) +
@@ -664,12 +685,22 @@ function narrate(d) {
       ),
   );
   const thanks = org
-    ? "今年，也想谢谢你。"
+    ? usage.reviews
+      ? "这一年，你给过 " + usage.reviews + " 次审批答复。"
+      : "有人写下第一笔，也有人接着往下做。"
     : progress
-      ? "从 " + progress.from + "% 到 " + progress.to + "%，还记得吗？"
+      ? "「" +
+        esc(short(progress.name, 14)) +
+        "」|从 " +
+        progress.from +
+        "% 到 " +
+        progress.to +
+        "%。"
       : d.subject && d.matches
         ? "翻到 " + d.matches + " 条记录，|都和" + esc(d.subject) + "有关。"
-        : "这一年，感谢有你。";
+        : f?.detail
+          ? day(f.date) + "，你写下|「" + esc(short(f.detail, 15)) + "」"
+          : "这一年，感谢有你。";
   const reply = voice.key === "regular" && d.subject ? d.motif[1] : voice.reply;
   put(
     9,
@@ -691,8 +722,10 @@ function narrate(d) {
                 org
                   ? "大家辛苦了，感谢有你们！"
                   : voice.key === "night"
-                    ? "晚安，明天见！"
-                    : "辛苦了，感谢有你！",
+                    ? "今晚，睡个好觉。"
+                    : progress
+                      ? "谢谢你，没把它放下。"
+                      : "谢谢你，真的。",
               ),
           ),
         "thanksFoot",
@@ -708,7 +741,7 @@ function narrate(d) {
     block(
       [21, 10],
       [14, 41, 615],
-      mark(name + "　 /　明年见") +
+      mark(name + "　 /　新的一年，我们继续") +
         big(d.year + 1, "", "year") +
         '<h2 class="hope">' +
         hope.replaceAll("|", "<br>") +
@@ -719,11 +752,25 @@ function narrate(d) {
       block(
         [22, 467, 367],
         [22, 395, 571],
-        hand(brief ? "照顾好自己，明年见！" : "新的一年，一起加油！") +
+        hand(
+          brief
+            ? "照顾好自己，明年见！"
+            : voice.key === "night"
+              ? "今晚，早点休息。"
+              : org
+                ? "谢谢每一位伙伴。"
+                : "谢谢你，明年见。",
+        ) +
           note(
             brief
               ? "有空的时候，来找我们聊聊天。"
-              : "一起学点新东西，一起进步。",
+              : d.first && d.last !== d.first
+                ? "从 " +
+                  day(d.first) +
+                  " 到 " +
+                  day(d.last) +
+                  "，很高兴有你在。"
+                : "能一起做点事，真好。",
           ),
         "tomorrowNote",
         600,
@@ -731,7 +778,7 @@ function narrate(d) {
       block(
         [23, 592, 362],
         [19, 505, 469],
-        '<div class="actions"><button class="action" id="save"><span class="saveText">保存纪念卡</span><span class="frameIcon" aria-hidden="true"><i></i><b></b></span></button><button id="again" class="again"><span class="text">再看一遍</span><span aria-hidden="true" class="marquee">再看一遍</span></button></div><div class="legend">卡片隐去姓名、金额和工作明细</div>',
+        '<div class="actions"><div class="saveHost"><button id="save">保存纪念卡</button></div><button id="again" class="again"><span class="text">再看一遍</span><span aria-hidden="true" class="marquee">再看一遍</span></button></div><div class="legend">卡片隐去姓名、金额和工作明细</div>',
         "finish",
         910,
       ),
@@ -741,13 +788,28 @@ function narrate(d) {
 function polish(sc, n, d) {
   // Measure dynamic copy in its own typeface before applying the stage zoom.
   function balance() {
-    for (const l of sc.querySelectorAll(".ln,.mainword,.big,.kicker,.when")) {
-      l.style.fontSize = "";
-      let size = parseFloat(getComputedStyle(l).fontSize);
-      while (l.scrollWidth > l.clientWidth + 2 && size > 15) {
-        size -= 1;
-        l.style.setProperty("font-size", size + "px", "important");
+    const lines = all(".ln,.mainword,.big,.kicker,.when", sc);
+    for (const l of lines) l.style.fontSize = "";
+    // Batch measurements. A long display name must not trigger one layout pass per pixel.
+    for (let round = 0; round < 2; round++) {
+      const updates = [];
+      for (const l of lines) {
+        const available = l.clientWidth,
+          needed = l.scrollWidth;
+        if (available && needed > available + 2)
+          updates.push([
+            l,
+            Math.max(
+              15,
+              Math.floor(
+                (parseFloat(getComputedStyle(l).fontSize) * available) / needed,
+              ),
+            ),
+          ]);
       }
+      for (const [l, size] of updates)
+        l.style.setProperty("font-size", size + "px", "important");
+      if (!updates.length) break;
     }
   }
   balance();

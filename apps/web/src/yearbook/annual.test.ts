@@ -8,7 +8,8 @@ import {
   type YearInput,
 } from "./model.js";
 import { audience, period } from "./scope.js";
-import { loadYear, personalPay } from "./load.js";
+import { annualPhase } from "@workbench/shared";
+import { loadYear } from "./load.js";
 
 const zone = "Asia/Shanghai",
   now = new Date("2026-12-26T07:12:00Z");
@@ -74,15 +75,15 @@ function fact(date: string, content = "练习写作", progress?: number): Sessio
 }
 afterEach(() => vi.unstubAllGlobals());
 describe("annual report selection", () => {
-  it("resolves local dates, a leap year, and the January season", () => {
-    expect(period(zone, new Date("2026-12-31T16:30:00Z"))).toMatchObject({
+  it("uses only the Beijing 2026 year during the January season", () => {
+    expect(period(new Date("2026-12-31T16:30:00Z"))).toMatchObject({
       year: 2026,
       seasonal: true,
       from: "2025-12-31T16:00:00.000Z",
       to: "2026-12-31T16:00:00.000Z",
     });
-    expect(period(zone, now, 2024).cutoff).toBe("2024-12-31");
-    expect(() => period(zone, now, 2027)).toThrow();
+    expect(() => period(now, 2024)).toThrow();
+    expect(() => period(now, 2027)).toThrow();
   });
   it("turns an all-zero padded series into just two greetings", () => {
     const x = input();
@@ -109,6 +110,15 @@ describe("annual report selection", () => {
     expect(r.months.map((m) => m.month)).toEqual(["02", "09", "10", "11"]);
     expect(r.moment).toMatchObject({ date: "2026-09-23", label: "秋分" });
     expect(r.voice.key).toBe("return");
+  });
+  it("keeps the wheel on recorded days and redacts team and private content", () => {
+    const x = input(["09-23", "10-10"]);
+    x.work = [fact("09-23", "整理页面排版"), fact("10-10", "账号和密码"),
+      {...fact("10-10", "其他成员的工作"), membershipId: "someone-else"}];
+    const rows = makeYear(x).calendar;
+    expect(rows[0]).toMatchObject({date:"2026-09-23",label:"秋分",detail:"整理页面排版",seconds:3600});
+    expect(rows[1]?.detail).toBeUndefined();
+    expect(makeYear({...x,org:true}).calendar.every(day=>!day.detail)).toBe(true);
   });
   it("separates scoped platform activity from timer and total work", () => {
     const x = input(["02-08", "02-09"]);
@@ -203,134 +213,93 @@ describe("annual report selection", () => {
       progress: 100,
     });
   });
-  it("never mixes currencies, pending pay, or overlapping periods", () => {
-    const run = { status: "settled" },
-      components = [{ type: "bonus", label: "奖励", amount: "1" }];
-    const items = [
-      {
-        period: { startsAt: "2026-04-01", endsAt: "2026-05-01" },
-        run,
-        components,
-      },
-    ];
-    const summary = [
-      { currency: "CNY", settledAmount: "12" },
-      { currency: "USD", settledAmount: "15" },
-    ];
-    const from = "2026-01-01",
-      to = "2027-01-01";
-    expect(personalPay({ items, summary }, from, to)).toMatchObject({
-      settled: [
-        { currency: "CNY", amount: "12" },
-        { currency: "USD", amount: "15" },
-      ],
-      support: ["奖励"],
+  it("uses inclusive Beijing dates, then seals and closes on the exact boundaries", () => {
+    for (const [at, phase] of [
+      ["2026-12-14T15:59:59.999Z", "closed"],
+      ["2026-12-14T16:00Z", "live"],
+      ["2026-12-31T15:59:59.999Z", "live"],
+      ["2026-12-31T16:00Z", "sealed"],
+      ["2027-01-03T03:59:59.999Z", "sealed"],
+      ["2027-01-03T04:00Z", "closed"],
+    ] as const)
+      expect(annualPhase(Date.parse(at))).toBe(phase);
+  });
+  it("chooses the reviewed text from evidence independently of user id", () => {
+    const x = input(["01-01"]);
+    x.work = [fact("01-01", "核对发票")];
+    expect(makeYear(x)).toMatchObject({
+      voice: { invite: "那天写下的事，你还记得吗？" },
+      subject: "财务核对",
+      dailyAverage: 3600,
+      averageSession: 3600,
     });
-    items[0]!.period.startsAt = "2025-12-31";
-    expect(personalPay({ items, summary }, from, to)).toEqual({
-      settled: [],
-      support: [],
-    });
-    run.status = "pending";
-    expect(personalPay({ items, summary }, from, to).settled).toHaveLength(0);
+    expect(makeYear(input()).voice.invite).toBe("今天，想先问问你过得怎么样。");
   });
 });
 describe("authenticated sources", () => {
-  it("reads each page, requests only self, checks identity again, and tolerates optional failures", async () => {
-    const x = input(["02-15", "04-15"]),
-      urls: string[] = [];
-    x.me.permissions.push({
-      permission: "payroll.view_own",
-      scopeId: null,
-      scopeKind: "self",
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, init: RequestInit) => {
-        urls.push(url);
-        expect(init.cache).toBe("no-store");
-        expect(init.credentials).toBe("include");
-        if (url === "/api/me") return Response.json(x.me);
-        if (url.startsWith("/api/analytics/")) return Response.json(x.summary);
-        if (url.startsWith("/api/reimbursements?ownOnly=true"))
-          return Response.json({
-            items: [{ id: "r", membershipId: "self", status: "approved" }],
-          });
-        if (url.startsWith("/api/work-sessions"))
-          return Response.json(
-            url.includes("before=cursor")
-              ? { items: [fact("02-15")] }
-              : { items: [fact("04-15")], nextCursor: "cursor" },
-          );
-        return Response.json({ error: "forbidden" }, { status: 403 });
-      }),
-    );
-    const r = await loadYear(x.me, 2026, new AbortController().signal, now);
-    expect(r.picks).toHaveLength(2);
-    expect(r.pay?.expenses).toBe(1);
-    expect(urls[0]).toContain("memberIds=self");
-    expect(urls.filter((p) => p.includes("analytics"))).toHaveLength(1);
-    expect(urls.at(-1)).toBe("/api/me");
-  });
-  it("keeps the organization scope aggregate and avoids side-effectful management reads", async () => {
-    const me = member(true),
-      urls: string[] = [];
-    me.permissions.push({
-      permission: "payroll.configure",
-      scopeId: null,
-      scopeKind: "organization",
-    });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        urls.push(url);
-        return Response.json(url === "/api/me" ? me : input(["02-15"]).summary);
-      }),
-    );
-    const view = await loadYear(me, 2026, new AbortController().signal, now);
-    expect(view.org).toBe(true);
-    expect(view.pay).toBeUndefined();
-    expect(urls).toHaveLength(3);
-    expect(urls.some((url) => url.startsWith("/api/payroll/"))).toBe(false);
-    expect(urls[0]).not.toContain("memberIds");
-  });
-  it("allows every signed-in member an own summary without requesting restricted detail", async () => {
-    const me = { ...member(), permissions: [] },
-      routes: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        routes.push(url);
-        return Response.json(
-          url === "/api/me"
-            ? me
-            : url.includes("/activity")
-              ? { days: 2, reviews: 0, joinedAt: null }
-              : input(["08-03"]).summary,
-        );
-      }),
-    );
-    const report = await loadYear(me, 2026, new AbortController().signal, now);
-    expect(report.org).toBe(false);
-    expect(report.name).toBe(me.user.displayName);
-    expect(
-      routes.some(
-        (url) => url.includes("work-sessions") || url.includes("payroll"),
-      ),
-    ).toBe(false);
-  });
-  it("fails closed on a new account or revoked permissions", async () => {
+  function respond(me: Me, extra: object = {}) {
+    const data = {
+      ...input(["02-15", "04-15"]),
+      ...me.user,
+      permissions: me.permissions,
+      name: me.user.displayName,
+      phase: "live",
+      org: me.user.isOwner,
+      ...extra,
+    };
+    const fetch = vi.fn(async () => Response.json(data));
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+  it("loads every month in a single private read", async () => {
     const me = member();
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        Response.json(
-          url === "/api/me" ? { ...me, permissions: [] } : input().summary,
-        ),
-      ),
+    const fetch = respond(me, { work: [fact("04-15"), fact("02-15")] });
+    expect(
+      (await loadYear(me, 2026, new AbortController().signal)).picks,
+    ).toHaveLength(2);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      "/api/annual/2026?scope=self",
+      expect.objectContaining({ cache: "no-store" }),
     );
+  });
+  it("keeps team and personal reports separate, including for an owner", async () => {
+    const me = member(true),
+      ctrl = new AbortController();
+    const fetch = respond(me);
+    expect((await loadYear(me, 2026, ctrl.signal)).org).toBe(true);
+    expect(fetch).toHaveBeenCalledWith(
+      "/api/annual/2026?scope=organization",
+      expect.anything(),
+    );
+    respond(me, { org: false });
+    expect((await loadYear(me, 2026, ctrl.signal, "self")).org).toBe(false);
     await expect(
-      loadYear(me, 2026, new AbortController().signal, now),
+      loadYear(member(), 2026, ctrl.signal, "organization"),
+    ).rejects.toThrow();
+  });
+  it("returns self totals but rejects restricted data and non-campaign years", async () => {
+    const me = { ...member(), permissions: [] },
+      ctrl = new AbortController();
+    respond(me);
+    expect((await loadYear(me, 2026, ctrl.signal)).total).toBe(7200);
+    for (const extra of [
+      { pay: {} },
+      { work: [] },
+      { year: 2025 },
+      { org: true },
+      { membershipId: "other" },
+      { organizationId: "other" },
+    ]) {
+      respond(me, extra);
+      await expect(loadYear(me, 2026, ctrl.signal)).rejects.toThrow();
+    }
+    await expect(loadYear(me, 2025, ctrl.signal)).rejects.toThrow();
+  });
+  it("fails closed on revoked permissions", async () => {
+    const me = member();
+    respond(me, { permissions: [] });
+    await expect(
+      loadYear(me, 2026, new AbortController().signal),
     ).rejects.toThrow("登录范围已变化");
     expect(audience({ ...me, permissions: [] })).toBe("self");
   });

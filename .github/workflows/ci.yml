@@ -60,11 +60,23 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Restore local task cache
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml','turbo.json') }}-${{ github.sha }}
+          restore-keys: |
+            turbo-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml','turbo.json') }}-
+
       - name: Apply database migrations
         run: pnpm db:migrate
 
       - name: Run all quality gates
-        run: pnpm check
+        run: |
+          pnpm exec turbo run lint typecheck test build --concurrency=4
+          pnpm exec eslint tests/e2e tests/live tests/upgrades tests/payroll apps/server/test playwright*.config.ts --max-warnings=0
+          pnpm exec tsc --project tsconfig.acceptance.json
+          node --test scripts/render-entry.test.mjs
 
       - name: Share the verified production build
         uses: actions/upload-artifact@v4
@@ -77,6 +89,8 @@ jobs:
             packages/shared/dist
             packages/db/dist
             packages/ui/dist
+            !**/*.map
+          compression-level: 1
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 1
@@ -102,11 +116,17 @@ jobs:
           - suite: e2e-3
             command: pnpm exec playwright test --shard=3/3
           - suite: live
-            command: pnpm exec playwright test -c playwright.live.config.ts
+            command: pnpm exec playwright test -c playwright.live.config.ts --project=desktop-1440 --project=desktop-1920
+          - suite: live-mobile
+            command: pnpm exec playwright test -c playwright.live.config.ts --project=mobile-360 --project=mobile-390
+          - suite: live-tablet
+            command: pnpm exec playwright test -c playwright.live.config.ts --project=tablet-768
           - suite: wide
             command: pnpm exec playwright test -c playwright.wide.config.ts
           - suite: engines
-            command: pnpm exec playwright test -c playwright.engines.config.ts
+            command: pnpm exec playwright test -c playwright.engines.config.ts --project=firefox-desktop
+          - suite: webkit
+            command: pnpm exec playwright test -c playwright.engines.config.ts --project=webkit-mobile
           - suite: accounts
             command: pnpm exec playwright test -c playwright.accounts.config.ts
           - suite: upgrades

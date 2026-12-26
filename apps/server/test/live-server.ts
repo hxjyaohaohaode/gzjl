@@ -76,7 +76,9 @@ const aiProviderFetch: typeof fetch = async (input, init) => {
   aiProviderCalls.push({ url, body: JSON.parse(String(init?.body)), acceptanceKeyMatched: new Headers(init?.headers).get("authorization") === "Bearer acceptance-key-only" });
   return new Response(JSON.stringify({ id: "acceptance-check", choices: [{ message: { content: '{"ok":true}' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { headers: { "content-type": "application/json" } });
 };
-const app = await buildApp({ config, database: db, aiProviderFetch, readiness: { async check() { await database.query("select 1"); } } });
+const clockStart = Date.now();
+const annualClock = () => Date.parse("2026-12-26T08:00:00Z") + (Date.now() - clockStart);
+const app = await buildApp({ config, database: db, annualClock, aiProviderFetch, readiness: { async check() { await database.query("select 1"); } } });
 app.get("/__acceptance/ai-provider-calls", () => ({ items: aiProviderCalls }));
 await app.register(staticFiles, { root: resolve(import.meta.dirname, "../../web/dist") });
 app.setNotFoundHandler((request, reply) => request.url.startsWith("/api/")

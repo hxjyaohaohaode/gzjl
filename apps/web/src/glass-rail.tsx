@@ -116,7 +116,7 @@ function mountOptics(rail: HTMLElement) {
   };
 }
 
-type Press = { id: number; start: number; at: number; from: HTMLElement; over: HTMLElement; moved: boolean };
+type Press = { left:number; centers:{item:HTMLElement;x:number}[]; id: number; start: number; at: number; from: HTMLElement; over: HTMLElement; moved: boolean };
 
 /** Keep links and native buttons in charge of activation. Only a horizontal
  * drag on a fully visible strip retargets the click to the release item. */
@@ -146,7 +146,7 @@ export function GlassRail({ as: Tag = "div", className, children, ...props }: HT
     // a swipe. Handle only a short follow-up tap here, leaving normal clicks,
     // modifier keys, long presses and cancelled vertical gestures to the UA.
     const touch = event.pointerType === "touch";
-    const followUp = touch && track.at - lastTouchSlide.current < 800 && event.timeStamp - track.at < 400;
+    const followUp = touch && (track.at - lastTouchSlide.current < 1200 || (rail.tagName==="NAV" && track.over.tagName==="A")) && event.timeStamp - track.at < 450;
     const activate = event.type === "pointerup" && !outside && track.over.isConnected && (track.moved || followUp);
     lastTouchSlide.current = activate && touch && track.moved ? event.timeStamp : -Infinity;
     skipClick.current = activate || outside;
@@ -178,11 +178,13 @@ export function GlassRail({ as: Tag = "div", className, children, ...props }: HT
       const rail = event.currentTarget;
       const item = (event.target as Element).closest<HTMLElement>("a,button");
       if (!item || item.parentElement !== rail || item.matches(":disabled") || rail.hasAttribute("data-overflow")) return;
-      press.current = { id: event.pointerId, start: event.clientX, at: event.timeStamp, from: item, over: item, moved: false };
+      const left=rail.getBoundingClientRect().left;
+      const centers=[...rail.querySelectorAll<HTMLElement>(controls)].map(item=>({item,x:item.offsetLeft+item.offsetWidth/2}));
+      press.current = { left,centers,id: event.pointerId, start: event.clientX, at: event.timeStamp, from: item, over: item, moved: false };
       item.setPointerCapture(event.pointerId);
       item.dataset.preview = "true";
       rail.dataset.lifted = "true";
-      rail.style.setProperty("--light-x", (event.clientX - rail.getBoundingClientRect().left) + "px");
+      rail.style.setProperty("--light-x", (event.clientX - left) + "px");
       optics.current?.down(event, item);
     }}
     onPointerMove={event => {
@@ -191,10 +193,14 @@ export function GlassRail({ as: Tag = "div", className, children, ...props }: HT
       if (!track.moved && Math.abs(event.clientX - track.start) < 6) return;
       track.moved = true;
       const rail = event.currentTarget;
-      const x = event.clientX - rail.getBoundingClientRect().left;
-      const items = [...rail.querySelectorAll<HTMLElement>(controls)];
-      const distance = (item: HTMLElement) => Math.abs(x - item.offsetLeft - item.offsetWidth / 2);
-      const over = items.reduce((a, b) => distance(a) <= distance(b) ? a : b, track.from);
+      const x = event.clientX - track.left;
+      // Item geometry is constant for this captured gesture. Don't force a
+      // style/layout read for every sample on a 120 Hz touch screen.
+      let nearest=Infinity, over=track.from;
+      for(const slot of track.centers){
+        const distance=Math.abs(x-slot.x);
+        if(distance<nearest && slot.item.isConnected){nearest=distance;over=slot.item;}
+      }
       if (track.over !== over) {
         delete track.over.dataset.preview;
         track.over = over;

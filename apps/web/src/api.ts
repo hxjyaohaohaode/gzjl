@@ -206,6 +206,7 @@ export interface Appearance {
 }
 
 export interface Me {
+  serverNow?: number;
   appearance?: Appearance | null;
   user: {
     id: string;

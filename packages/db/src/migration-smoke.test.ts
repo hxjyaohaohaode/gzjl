@@ -21,7 +21,11 @@ describe("generated PostgreSQL migration", () => {
       const tables = await database.query<{ count: number }>(
         "select count(*)::int as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
       );
-      expect(tables.rows[0]?.count).toBe(74);
+      expect(tables.rows[0]?.count).toBe(76);
+      const annual = await database.query<{count:number}>("select count(*)::int as count from pg_trigger where tgname='preserve_yearbook_2026'");
+      expect(annual.rows[0]?.count).toBe(16);
+      await database.exec("select seal_yearbook_2026(); select seal_yearbook_2026();");
+      expect((await database.query("select singleton from yearbook_2026_seal")).rows).toEqual([{singleton:true}]);
       const appearance = await database.query<{ column_name: string }>(
         "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'user_appearance' order by ordinal_position",
       );

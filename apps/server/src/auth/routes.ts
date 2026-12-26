@@ -116,6 +116,7 @@ export async function registerAuthRoutes(
   app: FastifyInstance,
   service: AuthService,
   config: ServerConfig,
+  annualClock = Date.now,
 ): Promise<void> {
   const cookieName = sessionCookieName(config);
   const authenticate = createAuthenticationPreHandler(service, config);
@@ -473,6 +474,7 @@ export async function registerAuthRoutes(
           }
         : null,
       permissions: request.auth?.grants ?? [],
+      serverNow: annualClock(),
       appearance: await service.getAppearance(request.auth!.userId),
     }),
   );

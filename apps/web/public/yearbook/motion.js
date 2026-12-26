@@ -153,7 +153,20 @@ const refs = {},
   idle = {},
   cache = {},
   propMotion = {},
-  imgReady = [];
+  imgReady = new Map();
+function loadPicture(id) {
+  if (!imgReady.has(id)) {
+    const img = refs[id].querySelector("img");
+    img.src = pictures[id];
+    imgReady.set(
+      id,
+      img.decode().catch(() => {
+        imgReady.delete(id);
+      }),
+    );
+  }
+  return imgReady.get(id);
+}
 // React Bits CountUp / Glare Hover，改为共享一只时钟，旧幕可以就地中止。
 const makeSpring = (overshoot) => {
   const log = Math.log(clamp(overshoot, 0.001, 0.5)),
@@ -188,8 +201,8 @@ const DATE_REEL = {
   zeta: 1.04,
 };
 function paintGrain() {
-  let w = Math.min(innerWidth, 1600),
-    h = Math.min(innerHeight, 1450);
+  let w = Math.min(innerWidth, 512),
+    h = Math.min(innerHeight, 512);
   if (w * h === grainCode) return;
   grainCode = w * h;
   grain.width = w;
@@ -220,7 +233,7 @@ function size(n) {
         : Math.min(w / 406, room / 680);
   view.style.setProperty("--fit", fit);
   stage.style.marginTop = "0px";
-  paintGrain();
+  if (!n) paintGrain();
 }
 function attach() {
   Object.entries(pictures).forEach(([id, url]) => {
@@ -236,13 +249,14 @@ function attach() {
         : "") +
       "</div>";
     const img = layer.querySelector("img");
-    img.src = url;
+    img.decoding = "async";
     layer.style.setProperty("--cut", "url(" + url + ")");
-    imgReady.push(img.decode().catch(() => {}));
+
     art.appendChild(layer);
     refs[id] = layer;
     refs[id].inner = layer.firstChild;
   });
+  for (const id of Object.keys(layout[0])) loadPicture(id);
 }
 function layoutAt(n, id) {
   let a = layout[n][id];
@@ -310,6 +324,7 @@ function animateProps(n, prev, instant) {
       target = layoutAt(n, id),
       last = cache[id];
     if (!last && !target) return;
+    if (target) loadPicture(id);
     if (idle[id]) {
       idle[id].cancel();
       delete idle[id];
@@ -459,10 +474,7 @@ function atmosphere(n, instant, dir) {
   if (n === 3 && data.focus >= 7 && data.focus <= 17) sky = daylight;
   view.style.setProperty("--ink", ink);
   view.style.setProperty("--accent", accent);
-  view.style.setProperty(
-    "--halo",
-    n === 3 ? "#5e76ff7a" : n === 7 ? "#fd693952" : "#fff1b34d",
-  );
+  if (!n) view.style.setProperty("--halo", "#fff1b34d");
   b.style.background = sky;
   b.style.zIndex = "-4";
   a.style.zIndex = "-5";
@@ -482,18 +494,13 @@ function atmosphere(n, instant, dir) {
     [65, 43],
     [41, 57],
   ][n] || [50, 50];
+  let done = false;
   let fx = (ms) => {
-    let e = instant ? 1 : clamp(ms / 720);
+    if (done) return;
+    let e = instant ? 1 : clamp(ms / 615);
+    done = e === 1;
     b.style.clipPath = sweep(Math.max(n, n - dir), e, dir, focus);
     a.style.opacity = 1 - smooth(0.71, 1, e);
-    el("haze").style.transform =
-      "translate3d(" +
-      (e - 1) * dir * 22 +
-      "%, " +
-      (e - 1) * -8 +
-      "%,0) rotate(" +
-      -dir * (1 - e) * 20 +
-      "deg)";
   };
   fx(0);
   return fx;
@@ -551,7 +558,34 @@ function buildDigit(node) {
 function incoming(sc, n, dir, instant) {
   let frames = [];
   for (let part of all(".piece", sc)) {
-    const delay = +part.dataset.t;
+    const delay = +part.dataset.t * (dir < 0 ? 0.25 : 0.77);
+    // React Bits FoldText, paper hinge. Fold by character, reverse the
+    // hinge on the last wish. Keep the line height and accessible text stable.
+    if (!instant && dir > 0) {
+      for (const word of all(".mainword,.hope,.thanksHead .ln", part)) {
+        if (word.childElementCount) continue;
+        const chars=Array.from(word.textContent);
+        if (chars.length > 32) continue;
+        const sign=word.classList.contains("hope") ? 1:-1;
+        word.setAttribute("aria-label",word.textContent);
+        word.replaceChildren(...chars.map((char,i)=>{
+          const segment=document.createElement("span"),glyph=document.createElement("span");
+          segment.className="foldSegment";
+          segment.setAttribute("aria-hidden","true");
+          glyph.className="foldGlyph";
+          glyph.textContent=char;
+          segment.append(glyph);
+          const crease=document.createElement("span");
+          crease.className="crease";
+          crease.textContent=char;
+          glyph.append(crease);
+          const start=delay+i*Math.min(45,680/chars.length);
+          anim(glyph,[{opacity:0,transform:"rotateX("+sign*92+"deg)"},{opacity:1,transform:"rotateX(0deg)"}],650,start,"cubic-bezier(.165,.84,.44,1)");
+          anim(crease,[{opacity:.55},{opacity:0}],650,start);
+          return segment;
+        }));
+      }
+    }
     const angle = [0, 7, 0, -10, 6, 13, -9, 0, -4, 7, 0][n] * dir;
     if (!instant && !(n === 2 && dir > 0 && part.classList.contains("totals")))
       anim(
@@ -734,31 +768,6 @@ function incoming(sc, n, dir, instant) {
             : "none";
       });
     });
-  let receipt = sc.querySelector(".receipt");
-  if (receipt && !instant)
-    anim(
-      receipt,
-      [
-        {
-          clipPath: "inset(0 0 99% 0)",
-          transform: "rotate(4deg) translateY(-35px)",
-          filter: "blur(14px)",
-        },
-        {
-          clipPath: "inset(0 0 -8% 0)",
-          transform: "rotate(-4deg)",
-          filter: "blur(7px)",
-          offset: 0.54,
-        },
-        {
-          clipPath: "inset(-8% -10% -12% -12%)",
-          transform: "rotate(-3deg)",
-          filter: "blur(0px)",
-        },
-      ],
-      930,
-      290,
-    );
   if (!instant)
     for (const node of all(".hand", sc))
       anim(

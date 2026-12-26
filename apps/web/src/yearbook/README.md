@@ -1,28 +1,21 @@
 # 时序 · 个人与团队年度报告
 
-工作台入口在首页标题下方。打开 `/annual` 或 `/annual/年份` 后，用手指向右拖动圆钮，或者用键盘右键、End、Enter、空格开启。上下滑、滚轮、方向键和底部箭头都能翻页。点按或拖动组件可深入查看，阅读本身不需要点击每一张卡。
+年报入口在工作台顶栏。点击入口、登录后的小卡片或访问 `/annual/2026` 即可查看。轻点滑钮、拖到右侧、回车或空格都能开启。上下滑动、滚轮、方向键和底部箭头都能翻页。退出后入口仍在顶栏。
 
-## 哪一年，哪一个人
+## 时间和范围
 
-- 以平台组织时区计算本地年度边界，开始包含，结束不含。未完年度截到发起请求的时刻。1 至 2 月默认回顾上一年，其他月份默认当年。首页 12 月 15 日至次年 1 月底尝试弹出一次。正在计时、已有弹窗或正在填写内容时避让。也可以随时点入口。
-- 每个已登录成员都有本人的汇总。只有组织所有者同时具备组织级 `analytics.view_team` 才看到团队版。授权经理仍看个人版。没有替他人指定姓名或成员 ID 的入口。
-- `Annual.tsx` 按组织、成员、权限、年份隔离查询。打开、恢复前台、工作台实时事件失效通知都会重新读取，前台每两分钟补查。切换账号、权限或时区时重新校验。主数据读取失败显示重试，不把网络错误包装成安慰语。可选来源失败只略过相关内容。
-- 仅在本会话存一个按组织、成员、年份区分的弹窗标记。年报查询关闭即释放，不持久存储金额和工作描述。父页与同源内嵌页互验来源窗口和站点。报表静态资源不覆盖离线工作台的首页缓存。
+- 这一期按北京时间计算。沿用 2026 年 12 月 15 日的开放日。2026 年 12 月 31 日 23:59 整分钟计入，2027 年 1 月 1 日 00:00 起定稿，1 月 3 日 12:00 关闭。关闭后按钮与打开的报告一起消失，接口返回 410。服务端校验每次请求。
+- 自动邀请会避让计时、已打开的弹窗和正在进行的操作。会话存储只记住组织和成员是否已看到邀请。工时、原文和金额随报告关闭释放。
+- 登录用户查看本人。拥有组织级团队分析权限的负责人可在邀请上切换团队版和个人版。团队只含汇总，个人版按现有权限显示本人记录和结算。用户在查看期间被撤权后不能沿用之前的授权。
 
-## 数据从哪里来
+## 数据来源
 
-| 读取接口 | 用途与口径 |
-| --- | --- |
-| `/api/me` | 显示名、组织、成员、时区、身份和权限。在汇总结束后再次核验。 |
-| `/api/analytics/summary` | 只统计实际工时。采用平台按休息、跨日和时间范围切分后的每日、每小时、项目、类型、来源、审批汇总。个人版带本人 memberIds。工作日是有正工时的自然日。 |
-| `/api/work-sessions` | 有本人记录读取权限时，按 fact 与游标读取完整年份，每批最多 100 条。校验成员、去重、跳过计划、无效时长与不适合展示的内容。跨年截断时长只进汇总，避开整条描述造成的误解。 |
-| `/api/work-reviews/me/activity` | 本分支新增的只读接口，按登录身份提取加入日期、平台工作操作天数、本人审核次数。工作操作包括新建、编辑、提交工时、填报项目进度、认领节点和审核。按组织当地日期去重，不读取审计正文，不返回他人事件。它不衡量在线分钟。 |
-| `/api/projects/:projectId/tree` | 读取有权限的主项目当前节点、阶段与分配情况，按项目工作区同一算法计算当前进度。项目快照不能代替年内进度变化。 |
-| `/api/payroll/me` | 仅本人有权限时读取。只显示已结算周期，按币种分列，奖励与补贴来自已结算正值项目。遇到跨界周期不使用覆盖整个周期的汇总数。 |
-| `/api/reimbursements?ownOnly=true` | 仅本人、按所属计薪周期，分页统计已批准的报销笔数。已批准不等于已付款。 |
-| 获授权的团队每日汇总 | 有团队分析权限才比较同日记录。只留交集日期与数量，不推断同时在线、共同完成某项任务或其他成员姓名。 |
+`/api/me` 提供身份和服务器时间。`/api/annual/2026` 接受 `scope=self` 或 `scope=organization`。服务端读取同一份投影，客户端不指定成员或服务器日期。工作台实时变更、重新进入前台均可触发刷新，年内每 15 秒补查。当前页和音乐连续保留。
 
-团队版展示项目、伙伴、团队审批和锁定工时，不拉取薪资管理面板。该面板的服务方法会同步计薪周期。这里的工时不代替薪资结算，也不将计时器累计时长当成网页使用时长。计划、未结算估值、身份凭据、附件和其他人的工作原文都不作为个人故事素材。
+- 工作时间按 2026 年内的实际记录计算，扣除休息。跨界时间按有效区间计入，不引用跨年描述。日均只除以有有效记录的天数。计时器时长和实际操作天数分别统计。只比较同一节点不同日期的真实进度填报。
+- 项目汇总取有实际工作的项目。主要项目的节点和成员按当前访问权限过滤，个人版只保留本人节点。团队交集只表示同一天都留下了记录。
+- 个人结算限完整落在年度内的已结算周期，按最新有效批次、币种分组后取整到分。奖励和补贴取正值明细，报销按费用日期计入已批准笔数。
+- `0019_yearbook.sql` 创建年度投影和定稿表。跨年后第一次读取或第一次相关写入前，在同一事务固定所有账号的数据。到期后的下一次相关写入清除临时定稿。需在截止时间前应用该迁移才能保留跨年后的首次修订前状态。
 
 ## 根据事实选择内容
 
@@ -36,26 +29,28 @@
 | 学习、项目、同伴等线索更强 | 各自调整章节先后、主数据、插图和回应。节气和节日由平台日历按实际日期匹配。 |
 | 组织负责人 | 看团队全景、项目阶段、伙伴投入、审批和本人审核，无个人排名。 |
 
-`model.ts` 决定场景与顺序，`voices.ts` 提供 9 种情形各 3 组开场、回应、祝愿。同一账号同一年度稳定选句，事实变化可以改变情形。常规回顾还有 9 类工作主题的专属表达。内容通过本地规则匹配，无在线生成服务或第三方业务数据传输。
+`model.ts` 决定场景与顺序，`voices.ts` 提供 9 种情形各 3 组开场、回应、祝愿。同一账号同一年度稳定选句，事实变化可以改变情形。常规回顾还有 15 类工作主题的专属表达。内容通过本地规则匹配，无在线生成服务或第三方业务数据传输。
 
 ## 交互与资源
 
-- [Liquid Glass](https://liquidglass.onemorethink.dev/) 的 Slide to Confirm、Date Reel、Action Button、Dialog 分别用于滑动开启、日期滚动、按压和纪念卡预览。滑条支持短拖回弹、速度阈值和取消。
+- 邀请卡使用 [Liquid Glass Slide to Confirm](https://liquidglass.onemorethink.dev/)，短拖会回弹。用 [Date Reel](https://liquidglass.onemorethink.dev/docs/date-reel) 翻看本年度任意已过去的一天，或跳到第一天、工时最多的一天和最近一次。[Action Button](https://liquidglass.onemorethink.dev/docs/action-button) 的水滴合入按钮后生成并预览纪念卡。三个源组件均由 `scripts/yearbook-glass.jsx` 挂载。构建依赖、版本和源码提交号见 `scripts/build-yearbook-glass.mjs`，运行 `node scripts/build-yearbook-glass.mjs <liquid-glass仓库> <独立依赖目录>` 重新打包。
+- [Tear Ticket](https://reactbits.dev/micro/tear-ticket) 的票根在结算页自动撕下，正文留在原位。[Fold Text](https://reactbits.dev/text-animations/fold-text) 的折叠字效用于标题。翻到最后一页时，当年的真实数据出现在一张纸上，自动揉起、抛出，再迎接新年。`node scripts/yearbook-paper.mjs` 用 [Paper Crumple](https://reactbits.dev/micro/paper-crumple) 的网格约束预计算纸的形变，浏览器只在过渡期间绘制纹理。减少动态效果时直接进入新年。
 - [Canvas UI](https://canvasui.dev/components) 的 Ripple 与 Heatmap Reveal 思路分别用于触点波纹、逐日格与周分布揭示。月份片过渡为真实的小时刻度，可拖动表盘查看。
-- [React Bits](https://reactbits.dev/get-started/index) 的 CountUp、Card Swap、Glare Hover、Folder 和 Fold Send 用于数字、文件夹、光泽与收藏过程。总工时正向首次入场采用一次落印与短促位移，其他章节保留轻动效。
+- [React Bits](https://reactbits.dev/c/components) 的 Blur Text、CountUp、Card Swap、Glare Hover、Folder 和 Fold Send 用于数字、文件夹、光泽与收藏过程。总工时正向首次入场采用一次落印与短促位移，其他章节保留轻动效。
 - [Uiverse](https://uiverse.io/elements) 的 zanina-yassine、doniaskima 和 Nawsome 按钮交互启发了边缘高光、重看文字与收卡动作。素材各自独立透明，组件自己的运动参数在 `public/yearbook/motion.js`，跨页衔接在 `continuity.js`。
-- 本地 Anime.js 和字体、参考组件许可在 `public/yearbook/media` 下。配乐在开启动作后淡入，支持循环、静音与切后台暂停。开启系统减少动态效果时保留数据与交互。
+- 本地 [Anime.js](https://github.com/juliangarnier/anime) 和字体、参考组件许可在 `public/yearbook/media` 下。配乐在开启动作后淡入，支持循环、静音与切后台暂停。开启系统减少动态效果时保留数据与交互。
 - 纪念卡以白名单重新绘制，只用年份、主题、祝愿和独立插图。卡片不读取界面截图，不带姓名、工时、金额、项目和工作原文。
 
 ## 验收
 
-在已有平台开发环境中构建共享包和数据库包后，运行以下检查。无需上线或变更业务表。
+在已有平台开发环境中构建共享包和数据库包后，运行以下检查。数据库验收请使用隔离实例。
 
 ```sh
 pnpm --filter @workbench/web lint
 pnpm --filter @workbench/web test
 pnpm --filter @workbench/web build
 pnpm --filter @workbench/server typecheck
+pnpm exec playwright test -c playwright.accounts.config.ts
 pnpm --filter @workbench/server exec vitest run src/work/lifecycle.integration.test.ts src/work/lifecycle.driver.test.ts --testTimeout=55000
 ```
 

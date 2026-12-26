@@ -41,8 +41,9 @@ import {
   Zap,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import { AnnualEntry } from "./yearbook/Annual.js";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { Button, cn } from "@workbench/ui";
 
@@ -675,7 +676,7 @@ export function AppShell({
       window.removeEventListener("offline", setStatus);
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const listener = (event: KeyboardEvent) => {
       if (document.querySelector('[data-workspace-dialog="true"]')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -1007,6 +1008,7 @@ export function AppShell({
             className="relative ml-auto flex items-center gap-1.5"
             ref={utilityMenuRef}
           >
+            <AnnualEntry me={me} home={location.pathname === "/"} />
             {pendingOwnershipTransfer.data?.transfer ? (
               <>
                 <Button

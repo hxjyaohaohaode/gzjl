@@ -1,4 +1,5 @@
 import { registerWorkPolicyRoutes } from "./work/policy.js";
+import { registerYearbook } from "./yearbook.js";
 import { existsSync } from "node:fs";
 import { extname, resolve } from "node:path";
 
@@ -63,6 +64,7 @@ export interface ReadinessProbe {
 }
 
 export interface BuildAppOptions {
+  annualClock?: () => number;
   config: ServerConfig;
   readiness: ReadinessProbe;
   database?: Database;
@@ -70,6 +72,7 @@ export interface BuildAppOptions {
 }
 
 export async function buildApp({
+  annualClock = Date.now,
   config,
   readiness,
   database,
@@ -272,8 +275,10 @@ export async function buildApp({
       app,
       authService,
       config,
+      annualClock,
     );
     const authenticate = createAuthenticationPreHandler(authService, config);
+    registerYearbook(app, database, authenticate, annualClock);
     const workService = new WorkSessionService(database);
     await registerWorkRoutes(
       app,

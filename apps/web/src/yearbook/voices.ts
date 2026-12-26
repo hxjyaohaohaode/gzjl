@@ -155,10 +155,12 @@ export const voices = {
   ],
 } as const;
 export type Voice = keyof typeof voices;
-export function voiceFor(key: Voice, memberId: string, year: number) {
-  // Keep the wording stable while refreshing the same year. No identifier goes into the rendered view.
-  let variant = year;
-  for (const c of memberId) variant = (variant * 31 + c.charCodeAt(0)) >>> 0;
-  const [invite, reply, wish] = voices[key][variant % voices[key].length]!;
+// Lead with the reviewed lines. A variant needs a reason in the record.
+const preferred: Record<Voice, number> = {
+  quiet: 1, first: 1, return: 0, night: 1, progress: 0,
+  learn: 2, peers: 0, team: 1, regular: 0,
+};
+export function voiceFor(key: Voice, variant = preferred[key]) {
+  const [invite, reply, wish] = voices[key][variant]!;
   return { key, invite, reply, wish };
 }

@@ -36,14 +36,16 @@ export function startRealtimeSync(
     try { channel?.postMessage(value); } catch { /* Each tab also has its own socket. */ }
     try { localStorage.setItem(REALTIME_TAB_STORAGE_KEY, value); } catch { /* Storage can be unavailable. */ }
   };
+  let readyTimer:number|undefined;
   const invalidate = (broadcast = false) => {
+    if(readyTimer!==undefined){window.clearTimeout(readyTimer);readyTimer=undefined;}
     if (disposed) return;
-    if (broadcast) publishToOtherTabs();
     if (invalidateTimer !== undefined) return;
+    if (broadcast) publishToOtherTabs();
     invalidateTimer = window.setTimeout(() => {
       invalidateTimer = undefined;
       if (!disposed) void queryClient.invalidateQueries({ type: "all", refetchType: "active" });
-    }, 1_500);
+    }, 180);
   };
   const clearReconnect = () => {
     if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
@@ -112,7 +114,20 @@ export function startRealtimeSync(
       }
       // Ready reconciles even the first connection: facts can change between
       // the initial HTTP query and the server establishing its event cursor.
-      invalidate(message.type !== "realtime.ready");
+      if(message.type === "realtime.ready"){
+        // Reconcile only data read before the socket became authoritative. A
+        // freshly opened page, an in-flight read or a retry control must not
+        // be torn down by the handshake. Actual changes always run promptly.
+        const readyAt=Date.now();
+        if(readyTimer!==undefined) window.clearTimeout(readyTimer);
+        readyTimer=window.setTimeout(()=>{
+          readyTimer=undefined;
+          if(current()) void queryClient.invalidateQueries({
+            type:"all",refetchType:"active",
+            predicate:q=>q.state.status==="success" && q.state.fetchStatus==="idle" && q.state.dataUpdatedAt<=readyAt,
+          });
+        },900);
+      } else invalidate(true);
     });
     connection.addEventListener("close", (event) => {
       if (!current()) return;
@@ -148,6 +163,7 @@ export function startRealtimeSync(
     clearReconnect();
     closeSocket();
     if (invalidateTimer !== undefined) window.clearTimeout(invalidateTimer);
+    if (readyTimer !== undefined) window.clearTimeout(readyTimer);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOffline);
     window.removeEventListener("storage", onStorage);

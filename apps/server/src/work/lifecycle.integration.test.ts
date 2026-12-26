@@ -1,13 +1,15 @@
 import ExcelJS from "exceljs";
+import { annualData } from "../yearbook.js";
+import type { AuthContext } from "../auth/service.js";
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@workbench/db";
-import { auditLogs, organizationOwners, organizations, orgMemberships, payrollAdjustments, payrollExportBatches, payrollExportProfiles, payrollRuns, users, workSessions, workSessionVersions } from "@workbench/db/schema";
+import { workBreaks, auditLogs, organizationOwners, organizations, orgMemberships, payrollAdjustments, payrollExportBatches, payrollExportProfiles, payrollRuns, users, workSessions, workSessionVersions } from "@workbench/db/schema";
 import { AnalyticsService, type AnalyticsActor } from "../analytics/service.js";
 import { PayrollService } from "../payroll/service.js";
 import { PayrollHandoffService } from "../payroll/handoff.js";
@@ -50,6 +52,41 @@ async function preparedHandoff(periodName = "正式九月") {
   const run = await f.payroll.calculate(owner, period.id);
   return { ...f, owner, run, period };
 }
+
+describe("annual edition",()=>{
+  it("seals a single dataset for all readers including a first visit after later edits",async()=>{
+    const f=await preparedHandoff();
+    const me:AuthContext={...f.actors[1]!,userId:f.people[1]!.id,displayName:"同名成员",timezone:"America/Los_Angeles",isOwner:false,
+      grants:[{permission:"work.view_own",scopeKind:"self",scopeId:null},{permission:"payroll.view_own",scopeKind:"self",scopeId:null}]};
+    const live=Date.parse("2026-12-31T15:59:59Z"),frozen=live+1000;
+    expect((await annualData(f.db,me,live,false))?.pay?.settled).toEqual([]);
+    await f.payroll.settle(f.owner,f.run.id);
+    const [cross]=await f.db.insert(workSessions).values({
+      organizationId:me.organizationId,membershipId:me.membershipId,
+      startAt:new Date("2025-12-31T15:00Z"),endAt:new Date("2025-12-31T17:00Z"),
+      timezone:"Asia/Shanghai",netSeconds:6600,grossSeconds:7200,breakSeconds:600,source:"manual",content:"跨年部分不讲故事"
+    }).returning();
+    await f.db.insert(workBreaks).values({workSessionId:cross!.id,startAt:new Date("2025-12-31T16:10Z"),endAt:new Date("2025-12-31T16:20Z")});
+    const updated=await annualData(f.db,me,live,false);
+    expect(updated?.summary.totals).toEqual({sessionCount:2,totalSeconds:6600});
+    expect(updated?.summary.byDay[0]).toEqual({date:"2026-01-01",seconds:3000});
+    expect(updated?.work).toHaveLength(1);
+    expect(updated?.pay?.settled).toEqual([{currency:"CNY",amount:"9.00"}]);
+    expect(await annualData(f.db,me,live,true)).toBeNull();
+    const owner={...me,...f.owner,isOwner:true,grants:[...me.grants,{permission:"analytics.view_team" as const,scopeKind:"organization" as const,scopeId:null}]};
+    const org=await annualData(f.db,owner,live,true);
+    expect(org?.summary.totals.sessionCount).toBe(3);
+    expect(org?.work).toBeUndefined();expect(org?.pay).toBeUndefined();
+    await f.db.execute(sql`select seal_yearbook_2026()`);
+    await f.db.update(users).set({displayName:"后改名"}).where(eq(users.id,me.userId));
+    await f.db.update(workSessions).set({deletedAt:new Date()}).where(eq(workSessions.id,cross!.id));
+    const first=await annualData(f.db,me,frozen,false);
+    expect(first).toEqual({...updated,phase:"sealed"});
+    expect(await annualData(f.db,me,Date.parse("2027-01-03T03:59:59Z"),false)).toEqual(first);
+    expect(await annualData(f.db,{...me,grants:[]},frozen,false)).not.toHaveProperty("pay");
+    expect(await annualData(f.db,me,Date.parse("2027-01-03T04:00Z"),false)).toBeNull();
+  });
+});
 
 describe("full cycle facts, repair and immutable handoff", () => {
   it("enforces owner lookback and exact monthly cutoff for creation, mutation, restoration and submission", async () => {

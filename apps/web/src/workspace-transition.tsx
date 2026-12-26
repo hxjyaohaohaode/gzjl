@@ -31,12 +31,12 @@ export function WorkspaceTransition({ render }: { render: (outlet: ReactNode) =>
 function RegionScene({ children, className }: { children: ReactNode; className?: string | undefined }) {
   const present = useIsPresent();
   const { reduced } = useMotionPreference();
-  return <motion.div className={className} inert={!present} aria-hidden={!present} initial={{ opacity: reduced ? 1 : 0, y: reduced ? 0 : 7 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reduced ? 0 : -3 }} transition={{ duration: reduced ? 0 : .34, ease: [.16,1,.3,1] }}>{children}</motion.div>;
+  return <motion.div className={className} inert={!present} aria-hidden={!present} initial={{ opacity: reduced ? 1 : 0, y: reduced ? 0 : 7 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: reduced ? 0 : -3 }} transition={{ duration: reduced ? 0 : .18, ease: [.16,1,.3,1] }}>{children}</motion.div>;
 }
 
 /** Only the changing panel leaves; the frame and active tab remain mounted. */
 export function RegionTransition({ changeKey, children, className }: { changeKey: string; children: ReactNode; className?: string | undefined }) {
   const locationContext = useContext(UNSAFE_LocationContext);
   const { reduced } = useMotionPreference();
-  return <motion.div layout={reduced ? false : "size"} layoutDependency={changeKey} transition={{ duration: .52, ease: [.16,1,.3,1] }} className="fx-region-host"><AnimatePresence initial={false} mode="wait"><RegionScene key={changeKey} className={className}><UNSAFE_LocationContext.Provider value={locationContext}>{children}</UNSAFE_LocationContext.Provider></RegionScene></AnimatePresence></motion.div>;
+  return <motion.div layout={reduced ? false : "size"} layoutDependency={changeKey} transition={{ duration: .29, ease: [.16,1,.3,1] }} className="fx-region-host"><AnimatePresence initial={false} mode="wait"><RegionScene key={changeKey} className={className}><UNSAFE_LocationContext.Provider value={locationContext}>{children}</UNSAFE_LocationContext.Provider></RegionScene></AnimatePresence></motion.div>;
 }

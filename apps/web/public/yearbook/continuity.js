@@ -1,6 +1,6 @@
 // 跨幕接力。锚点总是取舞台上的实际比例，回滑时交换起点和终点。
 function connect(n, prev, dir, instant) {
-  if (instant || !prev || Math.abs(n - prev) !== 1) return;
+  if (instant || !prev) return;
   const step = Math.max(n, prev),
     l = el("bridge");
   const start = (x, y, w, h, r, c, b = 2) => ({ x, y, w, h, r, c, b });
@@ -12,14 +12,17 @@ function connect(n, prev, dir, instant) {
     item.style.background = a.c;
     const init = n > prev ? a : b,
       dest = n > prev ? b : a;
+    item.style.width = init.w + "px";
+    item.style.height = init.h + "px";
     sets.push((u) => {
+      if (!item.isConnected) return;
       let t = clamp((u - delay) / duration),
         q = smootherstep(t),
         arc = Math.sin(q * Math.PI),
         x = mix(init.x, dest.x, q),
         y = mix(init.y, dest.y, q);
-      item.style.width = mix(init.w, dest.w, q) + "px";
-      item.style.height = mix(init.h, dest.h, q) + "px";
+      const sx = mix(init.w, dest.w, q) / init.w,
+        sy = mix(init.h, dest.h, q) / init.h;
       item.style.borderRadius = mix(init.b, dest.b, q) + "px";
       item.style.opacity = 0.88 * smooth(0, 0.13, t) * (1 - smooth(0.68, 1, t));
       item.style.transform =
@@ -31,11 +34,84 @@ function connect(n, prev, dir, instant) {
         mix(init.r, dest.r, q) +
         "deg) rotateY(" +
         arc * 22 +
-        "deg)";
+        "deg) scale(" +
+        sx +
+        "," +
+        sy +
+        ")";
       if (t === 1) item.remove();
     });
   }
-  if (step === 3) {
+  // The personal order is data-dependent. Carry one point of attention even
+  // between nonconsecutive scenes, using a reversible quadratic path.
+  if (Math.abs(n - prev) > 1 || step === 2 || step >= 9) {
+    const centers = wide
+      ? [
+          [0, 0],
+          [841, 290],
+          [853, 296],
+          [842, 292],
+          [795, 301],
+          [820, 198],
+          [866, 287],
+          [853, 270],
+          [837, 278],
+          [872, 295],
+          [839, 310],
+        ]
+      : [
+          [0, 0],
+          [211, 351],
+          [202, 491],
+          [204, 332],
+          [212, 284],
+          [193, 334],
+          [218, 371],
+          [197, 408],
+          [204, 353],
+          [204, 291],
+          [228, 305],
+        ];
+    const [x, y] = centers[prev],
+      [u, v] = centers[n];
+    const radius = wide ? 115 : 70,
+      qx = (x + u) / 2 + ((prev + n) % 2) * radius - radius * 0.5,
+      qy = Math.min(y, v) - radius;
+    const timeline = (prev === 1 && n === 2) || (prev === 2 && n === 1);
+    const count = timeline
+      ? Math.max(2, data.months.length)
+      : n === 7 || prev === 7
+        ? 8
+        : 5;
+    for (let i = 0; i < count; i++) {
+      const dot = document.createElement("i");
+      l.append(dot);
+      const f = i / (count - 1) - 0.5;
+      dot.style.cssText =
+        "width:11px;height:11px;border-radius:12px;background:" +
+        (i % 2 ? "#fffbe3" : "#ffbd55");
+      sets.push((ms) => {
+        if (!dot.isConnected) return;
+        const t = clamp((ms - 22 * i) / 615),
+          p = smootherstep(t),
+          q = 1 - p,
+          spread = timeline ? (n === 2 ? p : q) : Math.sin(p * Math.PI),
+          cx =
+            q * q * x +
+            2 * q * p * qx +
+            p * p * u +
+            f * spread * (wide ? 398 : 298),
+          cy =
+            q * q * y +
+            2 * q * p * qy +
+            p * p * v -
+            (timeline ? 0 : Math.sin(2 * Math.PI * f) * spread * 52);
+        dot.style.opacity = Math.min(1, Math.sin(t * Math.PI) * 1.35);
+        dot.style.transform = `translate3d(${cx}px,${cy}px,0) rotate(${timeline ? (1 - spread) * -64 : dir * 90 * t}deg) scale(${1 + spread * (timeline ? 3 : 1)},${0.7 + spread * 0.2})`;
+        if (t >= 1) dot.remove();
+      });
+    }
+  } else if (step === 3) {
     // Sample actual month-card positions. Months with no records never seed a transition.
     const bounds = stage.getBoundingClientRect();
     const anchors = all(".month", tracks).map((b) => {
@@ -93,6 +169,7 @@ function connect(n, prev, dir, instant) {
       l.appendChild(ring);
       const from = wide ? 474 - i * 56 : 320 - i * 34;
       sets.push((ms) => {
+        if (!ring.isConnected) return;
         let u = clamp((ms - i * 56) / 764),
           p = smooth(0, 1, u);
         if (dir < 0) p = 1 - p;

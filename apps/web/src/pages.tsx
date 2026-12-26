@@ -1,4 +1,3 @@
-import { AnnualEntry } from "./yearbook/Annual.js";
 import { reducedMotion } from "./motion-preference.js";
 import { CompactDisclosure, CollectionPager, StepForm, WorkspaceDialog } from "./reference-primitives.js";
 import { pageSlice, visualDate } from "./work-visualization-model.js";
@@ -3363,7 +3362,6 @@ export function HomePage({ me }: { me: Me }) {
   return (
     <div className="home-page">
       <PageHeader title={`${me.user.displayName}，今天好`} />
-      <AnnualEntry me={me} busy={!!activeTimer || !timer.isSuccess} />
       <nav className="home-shortcuts" aria-label="快速操作">
         <Link to="/work?entry=manual"><Plus size={17} />补录一段工作</Link>
         <Link to="/projects"><ListTodo size={17} />查看项目推进</Link>

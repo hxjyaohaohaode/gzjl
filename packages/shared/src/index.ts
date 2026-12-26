@@ -16,3 +16,4 @@ export * from "./record-filters.js";
 export * from "./submission-policy.js";
 
 export * from "./record-range.js";
+export * from "./yearbook.js";

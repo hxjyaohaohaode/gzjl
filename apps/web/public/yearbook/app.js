@@ -138,12 +138,15 @@ function setupDial(sc) {
   };
   return { render };
 }
+let releaseControl;
 function artStep(n, initial = false) {
   const prev = active,
     position = order.indexOf(n) + 1,
     dir = order.indexOf(prev) < position - 1 ? 1 : -1,
     instant = initial || reduced || !n;
   if (n < 0 || n > 10 || closed) return;
+  releaseControl?.();
+  releaseControl = null;
   if (motion) {
     motion.pause();
     motion = null;
@@ -187,6 +190,10 @@ function artStep(n, initial = false) {
   view.dataset.n = n;
   document.body.classList.toggle("open", n > 0);
   size(n);
+  const nextScene = order[position];
+  if (n && nextScene)
+    for (const id of Object.keys(layout[nextScene]))
+      if (layoutAt(nextScene, id)) loadPicture(id);
   el("bridge").replaceChildren();
   let fs = [atmosphere(n, instant, dir), ...animateProps(n, prev, instant)];
   const cross = connect(n, prev, dir, instant);
@@ -206,8 +213,14 @@ function artStep(n, initial = false) {
       "。" +
       list[n - 1].html.replace(/<[^>]*>/g, " ");
     interactions(sc, n, data);
+    if (n === 4) sc.querySelector(".findDay").onclick = browseDays;
+    if (n === 8) tearBill(sc, instant);
+    if (order[position] === 10 && !reduced) primePaper();
     if (n === 10) {
-      el("save").onclick = prepareCard;
+      const slot = sc.querySelector(".saveHost");
+      if (window.YearGlass)
+        releaseControl = YearGlass.action(slot, prepareCard);
+      else el("save").onclick = prepareCard;
       el("again").onclick = () => artStep(1);
     }
   }
@@ -234,13 +247,18 @@ function artStep(n, initial = false) {
       onUpdate: () => render(clock.ms),
       onComplete: () => render(2600),
     })
-    .add(clock, { ms: 1980, duration: 1980, ease: "linear" }, 0);
+    .add(
+      clock,
+      { ms: 1980, duration: dir < 0 ? 925 : 1630, ease: "linear" },
+      0,
+    );
   motion.play();
 }
 function invite() {
   closed = false;
   entry.reset();
   artStep(0, true);
+  entry.mount();
   if (!reduced) {
     anim(
       view,
@@ -279,7 +297,7 @@ let fadeId;
 function play(opening = false) {
   if (!wants || (!opening && !active) || closed || document.hidden) return;
   if (!music.paused) return;
-  music.volume = 0.01;
+  music.volume = 0.12;
   music
     .play()
     .then(() => {
@@ -288,8 +306,8 @@ function play(opening = false) {
       const now = performance.now();
       const fade = (t) => {
         if (music.paused) return;
-        const p = clamp((t - now) / 1650);
-        music.volume = 0.01 + 0.2 * smooth(0, 1, p);
+        const p = clamp((t - now) / 620);
+        music.volume = 0.12 + 0.66 * smooth(0, 1, p);
         if (p < 1) fadeId = requestAnimationFrame(fade);
       };
       fadeId = requestAnimationFrame(fade);
@@ -305,15 +323,30 @@ function end() {
   status();
   Object.values(idle).forEach((a) => a.cancel());
   entry.reset();
+  releaseControl?.();
+  rewindPaper();
   gesture = null;
   window.parent.postMessage({ type: "annual:exit" }, location.origin);
 }
+el("switch").onclick = () => {
+  if (!active && data.canSwitch)
+    window.parent.postMessage({ type: "annual:scope" }, location.origin);
+};
 el("close").onclick = end;
 el("later").onclick = end;
 const entry = glassEntry(el("start"), (ox, oy) => {
   const box = view.getBoundingClientRect();
   window.inviteScale = fit;
   artStep(1);
+  setTimeout(() => {
+    if (!closed)
+      window.parent.postMessage({ type: "annual:reading" }, location.origin);
+  }, 840);
+  if (pendingEdition) {
+    const payload = pendingEdition;
+    pendingEdition = null;
+    refresh(payload);
+  }
   play();
   const x = innerWidth / 2 - box.width / 2,
     y = innerHeight / 2 - box.height / 2;
@@ -364,8 +397,14 @@ document.addEventListener("visibilitychange", () => {
   status();
 });
 function page(step) {
-  if (el("preview").open || !active || closed) return;
+  if (el("preview").open || el("daybook").open || !active || closed) return;
+  if (turning) {
+    rewindPaper();
+    if (step > 0) artStep(10);
+    return;
+  }
   const next = order[order.indexOf(active) + step];
+  if (next === 10 && !reduced && step > 0) return turnYear();
   if (next) artStep(next);
 }
 el("next").onclick = el("hint").onclick = () => page(1);
@@ -454,7 +493,14 @@ view.addEventListener("pointerup", (e) => {
 });
 view.addEventListener("pointercancel", dropGesture);
 document.addEventListener("keydown", (e) => {
-  if (el("preview").open || closed || e.metaKey || e.ctrlKey || e.altKey)
+  if (
+    el("daybook").open ||
+    el("preview").open ||
+    closed ||
+    e.metaKey ||
+    e.ctrlKey ||
+    e.altKey
+  )
     return;
   if (e.key === "Escape") {
     end();
@@ -483,33 +529,36 @@ addEventListener("resize", () => {
 });
 quiet.addEventListener?.("change", () => {
   reduced = quiet.matches;
-  if (data && !closed) artStep(active, true);
+  if (reduced && turning) {
+    rewindPaper();
+    artStep(10, true);
+  } else if (data && !closed) artStep(active, true);
 });
 // 纪念卡从允许公开的文字和无业务数据的物件重新绘制，不读取上一幕 DOM。
 async function prepareCard() {
-  const b = el("save");
-  if (!b || b.disabled) return;
-  b.disabled = true;
-  b.setAttribute("aria-busy", "true");
-  const label = b.querySelector(".saveText");
-  label.textContent = "正在装裱";
-  b.classList.add("fold");
+  const b = el("save"),
+    current = () =>
+      b?.isConnected && active === 10 && !closed && el("save") === b;
+  if (!current() || el("preview").open || b.dataset.generating) return;
+  b.dataset.generating = "yes";
   try {
-    if (!reduced) await new Promise((r) => setTimeout(r, 455));
-    if (!b.isConnected || active !== 10 || closed) return;
-    await saveCard();
-    label.textContent = "再次预览";
-    b.classList.add("done");
-  } catch {
-    label.textContent = "重新生成";
+    const [blob] = await Promise.all([
+      saveCard(),
+      new Promise((r) => setTimeout(r, reduced ? 0 : 540)),
+    ]);
+    if (!current() || !blob) return;
+    setTimeout(
+      () => {
+        if (current() && !el("preview").open) showCard(blob);
+      },
+      reduced ? 0 : 435,
+    );
   } finally {
-    b.classList.remove("fold");
-    b.removeAttribute("aria-busy");
-    b.disabled = false;
+    delete b.dataset.generating;
   }
 }
 async function saveCard() {
-  await Promise.all(imgReady);
+  await Promise.all(["lily", "plane", "key"].map(loadPicture));
   await document.fonts.load("159px Qing");
   await document.fonts.ready;
   if (closed || active !== 10) return;
@@ -526,7 +575,7 @@ async function saveCard() {
   function put(str, x, y, font, color = "#fff8e5") {
     c.fillStyle = color;
     c.font = font;
-    c.fillText(str, x, y);
+    c.fillText(str, x, y, 960);
   }
   function cut(n, x, y, w, a) {
     let p = refs[n].querySelector("img"),
@@ -547,15 +596,34 @@ async function saveCard() {
   cut("key", 864, 1083, 257, 0.07);
   put(data.rest ? "新年快乐" : data.motif[0], 67, 1200, "159px Qing");
   put(
-    data.rest ? "祝你忙有所获，也能好好休息。" : "感谢有你，新的一年一起加油！",
+    data.voice.key === "regular" && data.subject
+      ? data.motif[2]
+      : data.voice.wish,
     80,
     1310,
     "700 43px NS",
   );
   el("preview").querySelector("a").download =
     "时序-" + data.year + "纪念卡.png";
-  const dlg = el("preview"),
-    src = cv.toDataURL("image/png");
+  return new Promise((resolve, reject) =>
+    cv.toBlob(
+      (value) => (value ? resolve(value) : reject(new Error("无法生成纪念卡"))),
+      "image/png",
+    ),
+  );
+}
+function showCard(blob) {
+  const dlg = el("preview");
+  const src = URL.createObjectURL(blob);
+  dlg.addEventListener(
+    "close",
+    () => {
+      URL.revokeObjectURL(src);
+      dlg.querySelector("a").removeAttribute("href");
+      dlg.querySelector("img").removeAttribute("src");
+    },
+    { once: true },
+  );
   dlg.querySelector("img").src = src;
   dlg.querySelector("a").href = src;
   dlg.showModal();
@@ -565,6 +633,7 @@ el("preview").addEventListener("click", (e) => {
   if (e.target === el("preview")) el("preview").close();
 });
 
+let pendingEdition;
 const fields = [];
 const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
 while (walker.nextNode()) {
@@ -586,8 +655,17 @@ function refresh(payload) {
   )
     return;
   if (!firstLoad && JSON.stringify(data) === JSON.stringify(payload)) return;
-  if (!firstLoad && el("preview").open) el("preview").close();
+  // An already generated privacy card stays available while the live source changes.
+  if (!firstLoad && !active && el("start").matches(".dragging,.confirming")) {
+    pendingEdition = payload;
+    return;
+  }
+  pendingEdition = null;
   data = payload;
+  if (el("daybook").open) {
+    if (!data.moment || !data.calendar.length) el("daybook").close();
+    else refreshDay?.();
+  }
   O = data.org;
   order = data.show;
   list = narrate(data);
@@ -598,6 +676,8 @@ function refresh(payload) {
     year: data.year,
     entry: O ? "团队年度报告到了" : "你的年度报告到了",
     head: message,
+    edition: data.phase === "sealed" ? "全年定稿" : "实时更新",
+    expires: data.expiry || "",
     cutoff: data.cutoff.replace(/-/, " 年 ").replace(/-/, " 月 ") + " 日",
   };
   for (const [node, template] of fields)
@@ -605,6 +685,8 @@ function refresh(payload) {
       /\{\{(\w+)\}\}/g,
       (_, k) => vals[k] || "",
     );
+  el("switch").hidden = !data.canSwitch;
+  el("switch").textContent = O ? "看个人版" : "看团队版";
   view.setAttribute("aria-label", "时序 " + data.year + data.role + "年度报告");
   el("invite").setAttribute("aria-label", data.role + "年度报告已生成");
   document.title = "时序 · " + data.year + " " + data.role + "年度报告";
@@ -617,7 +699,7 @@ function refresh(payload) {
     document.body.classList.add("ready");
     invite();
     status();
-    el("start").focus({ preventScroll: true });
+    el("start").querySelector("input,button")?.focus({ preventScroll: true });
   } else if (!closed) {
     artStep(old === 0 ? 0 : order.includes(old) ? old : order[0], true);
   }

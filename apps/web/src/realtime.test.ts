@@ -52,6 +52,18 @@ describe("realtime recovery", () => {
     expect(client.invalidateQueries).toHaveBeenCalledExactlyOnceWith({ type: "all", refetchType: "active" });
   });
 
+  it("delivers real changes within 180 ms even when ready reconciliation is pending",()=>{
+    cleanup=startRealtimeSync(client,status);
+    first().open();first().message("realtime.ready");
+    first().message("organization.data.changed");
+    vi.advanceTimersByTime(179);
+    expect(client.invalidateQueries).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(client.invalidateQueries).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1400);
+    expect(client.invalidateQueries).toHaveBeenCalledOnce();
+  });
+
   it("bounds both a hanging handshake and an open connection without heartbeats", () => {
     cleanup = startRealtimeSync(client, status);
     vi.advanceTimersByTime(15_000);

@@ -80,6 +80,48 @@ export type YearInput = {
 
 const themes = [
   [
+    /剪辑|拍摄|脚本|分镜|配音|视频|后期制作/,
+    "影像制作",
+    "留住一刻",
+    "镜头前的几秒，背后是你花过的时间。谢谢你。",
+    "下次片尾，也给自己留个名字吧。",
+  ],
+  [
+    /核算|核对|对账|财务|报销|薪酬|发票/,
+    "财务核对",
+    "一笔一笔",
+    "谢谢你，愿意把这些数一笔一笔看过去。",
+    "愿你也有不必掐着时间算的好日子。",
+  ],
+  [
+    /采访|撰稿|文案|推文|审稿|编辑|校对|选题/,
+    "内容创作",
+    "字里行间",
+    "谢谢你在字句上花的心思。",
+    "愿有一天，你也能听到读者的回音。",
+  ],
+  [
+    /招聘|面试|入职|人才|简历/,
+    "人才与招聘",
+    "遇见伙伴",
+    "谢谢你把时间留给了一个个还不熟悉的人。",
+    "愿新的一年，也有人认真听你说。",
+  ],
+  [
+    /数据分析|建模|统计|清洗|标注|数据治理|报表/,
+    "数据分析",
+    "寻到线索",
+    "谢谢你耐心地从数字里找线索。",
+    "愿那些想弄明白的问题，慢慢有了答案。",
+  ],
+  [
+    /运营|社群|活动策划|推广|投放|直播/,
+    "运营",
+    "有人在场",
+    "大家看到的是热闹。谢谢你花时间做准备。",
+    "下一次，也留一点时间给自己去玩。",
+  ],
+  [
     /压力测试|压测|回归测试|复测|测试用例|性能测试|压力检测/,
     "测试",
     "再试一次",
@@ -230,7 +272,8 @@ export function makeYear(input: YearInput) {
       joined && Number.isFinite(Date.parse(joined))
         ? toZonedInputValue(new Date(joined), zone).slice(0, 10)
         : null;
-  const joinedOn = join && join <= cutoff ? join : null;
+  const joinedOn =
+    join && join.startsWith(year + "-") && join <= cutoff ? join : null;
   const usage = {
     joinedOn,
     activityDays: input.usage?.days || 0,
@@ -277,8 +320,10 @@ export function makeYear(input: YearInput) {
   >();
   const sessions = rawSessions
     .map((r) => ({ r, start: Date.parse(r.startAt), end: Date.parse(r.endAt) }))
-    .filter(({ r, start, end }) =>
-      end > start && (r.periodNetSeconds == null || r.periodNetSeconds === r.netSeconds),
+    .filter(
+      ({ r, start, end }) =>
+        end > start &&
+        (r.periodNetSeconds == null || r.periodNetSeconds === r.netSeconds),
     )
     .sort((a, b) => a.start - b.start)
     .map(({ r, start, end }) => {
@@ -287,8 +332,10 @@ export function makeYear(input: YearInput) {
       const date = a.slice(0, 10);
       // Partial sessions can contribute aggregate seconds, but never a whole
       // narrative or node progress from outside the report's date range.
-      const endsAtBoundary = b === (year + 1) + "-01-01T00:00:00" && end % 1000 === 0;
-      if (!dates.has(date) || (b.slice(0, 10) > cutoff && !endsAtBoundary)) return null;
+      const endsAtBoundary =
+        b === year + 1 + "-01-01T00:00:00" && end % 1000 === 0;
+      if (!dates.has(date) || (b.slice(0, 10) > cutoff && !endsAtBoundary))
+        return null;
       const label = occasion(date);
       for (const link of r.projectLinks ?? []) {
         const value = Number(link.reportedProgress),
@@ -333,6 +380,12 @@ export function makeYear(input: YearInput) {
     .filter((r) => r !== null)
     .filter((r) => r.detail)
     .sort((a, b) => b.score - a.score || b.date.localeCompare(a.date));
+  // The wheel shows only one sanitized entry per date, along with the
+  // duration of all work on that Beijing day. No other member's notes.
+  const highlights = new Map<string, string>();
+  for (const row of sessions) {
+    if (!highlights.has(row.date)) highlights.set(row.date, row.detail);
+  }
   const advance = [...reports.values()]
     .flatMap((list) => {
       const a = list[0]!,
@@ -450,7 +503,20 @@ export function makeYear(input: YearInput) {
                 : overlap && overlap >= 0.65 * countDays
                   ? "peers"
                   : "regular";
-  const voice = voiceFor(key, id, year);
+  const voice = voiceFor(
+    key,
+    {
+      quiet: usage.reviews ? 2 : hasBenefits ? 0 : undefined,
+      first: !special ? 0 : special.next ? 2 : undefined,
+      return: monthsList.length > 3 ? 2 : special?.result ? 1 : undefined,
+      progress: gain?.to === 100 ? 1 : reports.size > 2 ? 2 : undefined,
+      night: focus < 6 ? 2 : special?.next ? 0 : undefined,
+      learn: (theme?.n || 0) > 10 ? 0 : special?.result ? 1 : undefined,
+      peers: overlap === countDays ? 1 : overlap < 3 ? 2 : undefined,
+      team: usage.reviews > 0 ? 2 : s.byMember.length < 2 ? 0 : undefined,
+      regular: special?.label ? 1 : picks.length > 2 ? 2 : undefined,
+    }[key],
+  );
 
   const substantialProject =
     !!project && project.seconds >= s.totals.totalSeconds * 0.5;
@@ -508,7 +574,13 @@ export function makeYear(input: YearInput) {
     days: countDays,
     count: n,
     total: s.totals.totalSeconds,
-    calendar,
+    dailyAverage: countDays ? Math.round(s.totals.totalSeconds / countDays) : 0,
+    averageSession: n ? Math.round(s.totals.totalSeconds / n) : 0,
+    calendar: calendar.map((day) => ({
+      ...day,
+      label: occasion(day.date),
+      detail: org ? undefined : highlights.get(day.date),
+    })),
     week,
     hour,
     focus,
