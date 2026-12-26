@@ -7,7 +7,7 @@ import live from "./playwright.live.config.js";
 export default defineConfig({
   ...live,
   outputDir: "test-results/accounts",
-  use: engines.use,
+  use: { ...engines.use },
   projects: [
     {
       name: "chromium-annual",
