@@ -21,7 +21,11 @@ describe("generated PostgreSQL migration", () => {
       const tables = await database.query<{ count: number }>(
         "select count(*)::int as count from information_schema.tables where table_schema = 'public' and table_type = 'BASE TABLE'",
       );
-      expect(tables.rows[0]?.count).toBe(73);
+      expect(tables.rows[0]?.count).toBe(74);
+      const appearance = await database.query<{ column_name: string }>(
+        "select column_name from information_schema.columns where table_schema = 'public' and table_name = 'user_appearance' order by ordinal_position",
+      );
+      expect(appearance.rows.map((row) => row.column_name)).toEqual(["user_id", "accent", "theme", "revision"]);
       const email = await database.query<{ column_name: string }>(
         "select column_name from information_schema.columns where table_name = 'notification_preferences' and column_name like 'email_%' order by column_name",
       );
