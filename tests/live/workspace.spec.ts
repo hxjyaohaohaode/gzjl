@@ -1,6 +1,5 @@
 import { liveOrigin } from "./runtime.js";
-import { deferAnnualInvitation } from "./seasonal.js";
-import { expect, test, type Page, type APIRequestContext } from "@playwright/test";
+import { expect, test, type Page, type Request, type APIRequestContext } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { openApprovalCards, openWorkCards, wizardStep } from "../e2e/workspace-flows.js";
 import { workspaceRouteFamily } from "../../apps/web/src/workspace-route-family.js";
@@ -14,12 +13,46 @@ async function call(client: APIRequestContext, method: string, path: string, dat
   return response.status() === 204 ? undefined : response.json();
 }
 async function login(page: Page, email: string) {
-  await deferAnnualInvitation(page);
+  await page.bringToFront();
   await page.goto("/login", { waitUntil: "domcontentloaded" });
   await page.getByLabel("邮箱或手机号").fill(email);
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).toHaveURL(liveOrigin + "/");
+  // The isolated API uses a fixed December date. Finish each profile's actual
+  // invitation before switching windows or replacing the home document.
+  const invitation = page.locator("dialog.annual-screen[open]");
+  const later = invitation.frameLocator("iframe").getByRole("button", { name: "稍后再看" });
+  await expect(later).toBeVisible({ timeout: 20_000 });
+  await later.click();
+  await expect(invitation).toHaveCount(0);
+}
+
+// WebKit reports a page error if the test replaces a document during a
+// same-origin fetch. Let the actual API responses finish before deep links
+// and reloads. Keep collecting page errors, failed assertions and HTTP 5xx.
+function trackDocumentReads(page: Page) {
+  const pending = new Set<Request>();
+  let changed = 0;
+  page.on("request", request => {
+    if (request.url().startsWith(liveOrigin + "/api/")) {
+      pending.add(request);
+      changed = Date.now();
+    }
+  });
+  const finished = (request: Request) => {
+    if (pending.delete(request)) changed = Date.now();
+  };
+  page.on("requestfinished", finished);
+  page.on("requestfailed", finished);
+  return async (path?: string) => {
+    await expect.poll(() => pending.size === 0 && Date.now() - changed >= 300, {
+      message: "Finish current API reads before replacing the workspace document",
+      intervals: [100, 150, 200],
+    }).toBe(true);
+    if (path) await page.goto(path);
+    else await page.reload();
+  };
 }
 
 async function visitWorkspaceRoute(page: Page, path: string) {
@@ -43,13 +76,14 @@ test("real API, database and file bytes connect the employee and management work
   // This scenario includes persisted business flows and 46 route audits through
   // real navigation and its entrance/exit motion. Give WebKit a bounded total budget; individual
   // action and assertion timeouts remain unchanged.
-  test.setTimeout(240_000);
+  test.setTimeout(testInfo.project.use.browserName === "webkit" ? 360_000 : 240_000);
   const errors: string[] = [];
   const inspectErrors = (page: Page) => {
     page.on("pageerror", (error) => errors.push(error.message));
     page.on("response", (response) => { if (response.status() >= 500 && response.url().includes("/api/")) errors.push(`${response.status()} ${response.url()}`); });
   };
   inspectErrors(owner);
+  const loadOwner = trackDocumentReads(owner);
   await login(owner, "owner@acceptance.test");
   const suffix = testInfo.project.name.replaceAll("-", "");
   const employeeEmail = `${suffix}@acceptance.test`;
@@ -57,6 +91,7 @@ test("real API, database and file bytes connect the employee and management work
   const employeeContext = await browser.newContext({ baseURL: liveOrigin, viewport: owner.viewportSize(), timezoneId: "Asia/Shanghai", isMobile: testInfo.project.use.isMobile ?? false, hasTouch: testInfo.project.use.hasTouch ?? false });
   const employee = await employeeContext.newPage();
   inspectErrors(employee);
+  const loadEmployee = trackDocumentReads(employee);
   const relayedPaths = new Set<string>();
   const uploadSuffix = process.env.TEST_RESUMABLE === "1" ? "parts/0" : "upload";
   employee.on("response", (response) => {
@@ -74,8 +109,7 @@ test("real API, database and file bytes connect the employee and management work
     const created = await call(owner.request, "POST", "/api/projects", { key: `P${suffix}`, name: `全链路验收${suffix}` });
     const projectId = created.project.id;
     const { node } = await call(owner.request, "POST", `/api/projects/${projectId}/nodes`, { branchId: created.branch.id, parentId: created.root.id, title: "手机和桌面真实交付任务", type: "task", progressMode: "manual", sortOrder: 1 });
-    await owner.goto(`/projects/${projectId}`);
-    await employee.goto("/projects");
+    await Promise.all([loadOwner(`/projects/${projectId}`), loadEmployee("/projects")]);
     await employee.getByRole("button", { name: `加入项目 全链路验收${suffix}` }).click();
     await employee.getByRole("link").filter({ hasText: `全链路验收${suffix}` }).click();
     await employee.getByText("手机和桌面真实交付任务", { exact: true }).first().click();
@@ -85,7 +119,7 @@ test("real API, database and file bytes connect the employee and management work
     const secondProject = await call(owner.request, "POST", "/api/projects", { key: "Q" + suffix, name: "第二项目" + suffix });
     const secondNode = (await call(owner.request, "POST", "/api/projects/" + secondProject.project.id + "/nodes", { branchId: secondProject.branch.id, parentId: secondProject.root.id, title: "跨项目同步验收", type: "task", progressMode: "manual", sortOrder: 1 })).node;
     await call(employee.request, "POST", "/api/projects/" + secondProject.project.id + "/members/self", {});
-    await employee.goto("/work");
+    await loadEmployee("/work");
     await employee.getByRole("button", { name: "手工录入" }).click();
     await wizardStep(employee, 1);
     await employee.getByLabel("工作内容").fill(`真实验收交付${suffix}`);
@@ -151,7 +185,7 @@ test("real API, database and file bytes connect the employee and management work
     const adminTimeline = await call(owner.request, "GET", timelinePath);
     expect(adminTimeline.items).toEqual([expect.objectContaining({ id: record.id, netSeconds: record.netSeconds })]);
     expect(new Date(adminTimeline.items[0].startAt).toISOString()).toBe(new Date(record.startAt).toISOString());
-    await owner.goto("/approvals");
+    await loadOwner("/approvals");
     await openApprovalCards(owner);
     await owner.getByRole("button", { name: "查看工作与附件" }).click();
     await expect(owner.getByText(imageName, { exact: true }).first()).toBeVisible();
@@ -160,7 +194,7 @@ test("real API, database and file bytes connect the employee and management work
     expect((await downloaded.body()).toString("base64")).toBe("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6tOIAAAAASUVORK5CYII=");
     await owner.getByRole("button", { name: "批准", exact: true }).click();
     await expect.poll(async () => (await call(owner.request, "GET", "/api/approvals")).items.length).toBe(0);
-    await employee.reload();
+    await loadEmployee();
     await expect(employee.getByText("已批准", { exact: true }).first()).toBeVisible();
     const payroll = await call(employee.request, "GET", "/api/payroll/me");
     expect(payroll.livePreview).toBeTruthy();
@@ -172,8 +206,7 @@ test("real API, database and file bytes connect the employee and management work
     const management = await call(owner.request, "GET", "/api/payroll/management");
     const period = management.periods.find((item: { automatic: boolean; startsAt: string; endsAt: string }) => item.automatic && Date.parse(item.startsAt) <= Date.now() && Date.parse(item.endsAt) > Date.now());
     expect(period).toBeTruthy();
-    await employee.goto("/reimbursements");
-    await owner.goto("/payroll-management/periods");
+    await Promise.all([loadEmployee("/reimbursements"), loadOwner("/payroll-management/periods")]);
     await expect(owner.getByRole("heading", { name: "月度薪资", exact: true })).toBeVisible();
     await expect(owner.getByText("新建结算周期", { exact: true })).toHaveCount(0);
     await expect(owner.getByRole("button", { name: "计算并查看薪资总览" })).toHaveCount(0);
@@ -205,12 +238,12 @@ test("real API, database and file bytes connect the employee and management work
     await expect(employee.getByText(`交通发票${suffix}：128.35元`, { exact: true }).first()).toBeVisible();
     await employee.getByRole("button", { name: "提交报销审批" }).click();
     await expect(employee.locator(".reimbursement-summary")).toContainText("待审批");
-    await owner.goto("/approvals/reimbursements");
+    await loadOwner("/approvals/reimbursements");
     await owner.locator(".reimbursement-summary").filter({ hasText: `交通报销${suffix}` }).click();
     await owner.getByLabel("计入薪资周期").selectOption(period.id);
     await owner.getByRole("button", { name: "批准并计入薪资", exact: true }).click();
     await expect(owner.getByText("暂无待审批报销。")).toBeVisible();
-    await employee.reload();
+    await loadEmployee();
     await expect(employee.locator(".reimbursement-summary")).toContainText("已批准");
     expect((await call(employee.request, "GET", "/api/work-sessions?limit=100")).items).toHaveLength(records.length);
     const calculateCsrf = (await (await owner.request.get("/api/auth/csrf")).json()).csrfToken;
@@ -221,7 +254,7 @@ test("real API, database and file bytes connect the employee and management work
     expect(JSON.stringify(calculated)).toContain("128.35");
 
     // Exercise every timer transition through the UI against persisted state.
-    await employee.goto("/work");
+    await loadEmployee("/work");
     await employee.getByLabel("准备做什么").fill(`计时状态验收${suffix}`);
     await employee.getByRole("button", { name: "开始计时", exact: true }).click();
     await employee.getByRole("button", { name: "暂停", exact: true }).click();
