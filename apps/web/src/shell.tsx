@@ -61,7 +61,7 @@ import { readPreference, readRecentPaths, writePreference } from "./browser-pref
 import { useDialogFocus } from "./dialog-focus.js";
 import { WorkspaceErrorBoundary } from "./error-boundary.js";
 import { hasOrganizationGrant } from "./api.js";
-import { MotionSettings, WorkspaceOrientation } from "./interaction-system.js";
+import { MotionSettings, WorkspaceStatus } from "./interaction-system.js";
 import { reducedMotion } from "./motion-preference.js";
 import { CommandPalette } from "./command-palette.js";
 import { useAdaptiveTopbar } from "./use-adaptive-topbar.js";
@@ -1277,12 +1277,12 @@ export function AppShell({
               </FloatingPanel>
             ) : null}</AnimatePresence>
           </div>
+          <WorkspaceStatus />
         </header>
         <main
           className="app-main w-full px-3 py-4 md:px-6 md:py-5 xl:px-7"
           id="main-content"
         >
-          <WorkspaceOrientation me={me} />
           {logout.error ? <div className="mb-4 rounded-xl bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger)]" role="alert">
             <p>{logout.error.message}</p>
             <Button className="mt-2" disabled={logout.isPending} onClick={() => logout.mutate()} variant="secondary" size="compact">重试退出</Button>

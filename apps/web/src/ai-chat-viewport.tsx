@@ -27,7 +27,7 @@ export function AiChatViewport({ children }: { children: ReactNode }) {
     const observer = new ResizeObserver(schedule);
     // Observe the elements above/below the conversation, not a parent whose
     // height this effect itself changes (which would create an observer loop).
-    document.querySelectorAll(".app-page-header, .workspace-section-nav, .workspace-orientation, .app-topbar, .app-mobile-nav").forEach((header) => observer.observe(header));
+    document.querySelectorAll(".app-page-header, .workspace-section-nav, .app-topbar, .app-mobile-nav").forEach((header) => observer.observe(header));
     window.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
     return () => {

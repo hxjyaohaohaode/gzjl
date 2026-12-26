@@ -2,13 +2,11 @@ import { GlassRail } from "./glass-rail.js";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { animate } from "motion/mini";
-import { Link, useLocation } from "react-router-dom";
-import { Check, ChevronRight, CircleAlert, LoaderCircle } from "lucide-react";
+import { useLocation } from "react-router-dom";
 import { createInteractionController, type InteractionSnapshot } from "./interaction-controller.js";
 import { useMotionPreference } from "./motion-preference.js";
 import { workspacePage } from "./workspace-pages.js";
 import { workspaceRouteFamily } from "./workspace-route-family.js";
-import { hasOrganizationGrant, type Me } from "./api.js";
 
 const initial: InteractionSnapshot = { pending: 0, status: "idle", revision: 0 };
 const InteractionContext = createContext(initial);
@@ -29,12 +27,8 @@ export function InteractionProvider({ children }: { children: ReactNode }) {
   return <InteractionContext.Provider value={snapshot}>{children}</InteractionContext.Provider>;
 }
 
-export function WorkspaceOrientation({ me }: { me: Me }) {
-  const { pathname, search } = useLocation();
-  const page = workspacePage(pathname);
-  const parent = pathname.startsWith("/payroll-management/runs/")
-    ? hasOrganizationGrant(me, "payroll.configure") ? { to: `/payroll-management/periods${search}`, label: "周期结算" } : undefined
-    : page.parent;
+export function WorkspaceStatus() {
+  const { pathname } = useLocation();
   const operation = useContext(InteractionContext);
   // Cached data stays usable during background polling. Announce only initial
   // reads so ordinary refreshes never keep the entire workspace in a busy state.
@@ -54,17 +48,10 @@ export function WorkspaceOrientation({ me }: { me: Me }) {
     : operation.status === "error" ? "操作未完成，请查看页面提示"
     : operation.status === "success" ? "操作已完成"
     : fetching ? "正在更新页面数据" : "";
-  return <div className="workspace-orientation" data-ui="orientation">
-    <nav aria-label="当前位置" className="workspace-breadcrumbs">
-      <span>{page.area}</span><ChevronRight size={13} aria-hidden />
-      {parent ? <><Link to={parent.to}>{parent.label}</Link><ChevronRight size={13} aria-hidden /></> : null}
-      <span aria-current="page">{page.title}</span>
-    </nav>
-    <div className="workspace-operation" data-state={operation.pending ? "pending" : operation.status} role="status" aria-live="polite" aria-atomic="true">
-      {label ? <>{operation.pending || fetching && operation.status === "idle" ? <LoaderCircle size={14} className="animate-spin" /> : operation.status === "error" ? <CircleAlert size={14} /> : <Check size={14} />}<span>{label}</span></> : null}
-    </div>
+  return <>
+    <span className="workspace-operation sr-only" role="status" aria-live="polite" aria-atomic="true">{label}</span>
     {(operation.pending > 0 || fetching > 0) && <span className="workspace-progress" aria-hidden="true" />}
-  </div>;
+  </>;
 }
 
 export function MotionSettings() {

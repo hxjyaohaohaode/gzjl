@@ -10,15 +10,6 @@
 .app-page-header { gap: 1rem 1.5rem; margin-bottom: 1.5rem; }
 .app-page-header h1 { line-height: 1.2; letter-spacing: -.045em; }
 .app-page-description { margin-top: .7rem; max-width: 56rem; color: var(--text-muted); font-size: .875rem; line-height: 1.8; }
-.workspace-orientation { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem 1rem; min-height: 2rem; margin: -.35rem 0 1.2rem; padding-bottom: .55rem; border-bottom: 1px solid var(--border); }
-.workspace-breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; min-width: 0; color: var(--text-muted); font-size: .73rem; }
-.workspace-breadcrumbs [aria-current] { color: var(--text); font-weight: 650; }
-.workspace-breadcrumbs a { border-radius: .3rem; }
-.workspace-breadcrumbs a:hover { color: var(--accent-strong); }
-.workspace-operation { display: flex; align-items: center; gap: .4rem; min-height: 1.2rem; font-size: .72rem; color: var(--text-muted); }
-.workspace-operation svg { flex-shrink: 0; }
-.workspace-operation[data-state=success] { color: var(--positive); }
-.workspace-operation[data-state=error] { color: var(--danger); }
 .workspace-progress { position: absolute; inset: auto 0 -1px; height: 2px; overflow: hidden; pointer-events: none; border-radius: 2px; }
 .workspace-progress::after { content: ""; display: block; width: 30%; height: 100%; background: var(--accent); animation: workspace-travel 1.4s var(--motion-ease) infinite; }
 @keyframes workspace-travel { from { translate: -110% 0; } to { translate: 450% 0; } }
@@ -81,8 +72,6 @@
 .motion-settings button[aria-pressed=true] { color: var(--accent-strong); background: var(--accent-soft); }
 .motion-settings p { margin-top: .5rem; color: var(--text-muted); font-size: .7rem; line-height: 1.6; }
 @media (max-width:639px) {
-  .workspace-orientation { align-items: flex-start; margin-bottom: 1rem; }
-  .workspace-operation { max-width: 100%; }
   .app-page-description { font-size: .8rem; }
   .app-page-header h1 { font-size: 1.65rem; }
   .app-utility-popover { max-height: min(38rem,calc(100dvh - 9rem)); overflow-y: auto; overscroll-behavior: contain; }

@@ -34,6 +34,7 @@ async function visitWorkspaceRoute(page: Page, path: string) {
   }
   await expect(page).toHaveURL(liveOrigin + path);
   await expect(page.locator("#main-content .fx-page-content:not([inert])")).toHaveAttribute("data-workspace", workspaceRouteFamily(path));
+  await expect(page.locator('#main-content > [data-ui="orientation"], #main-content nav[aria-label="当前位置"]')).toHaveCount(0);
   await expect(page.locator("#main-content .fx-page-content[inert], #main-content .fx-region-host > [inert]")).toHaveCount(0);
   expect(await frame!.evaluate((element) => element.isConnected), `${path} preserves the application frame`).toBe(true);
 }

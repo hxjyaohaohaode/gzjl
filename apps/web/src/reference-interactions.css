@@ -8,9 +8,6 @@
 .app-topbar { height: 58px !important; transition: transform 420ms var(--motion-ease), opacity 340ms; will-change: transform; }
 .app-topbar.is-auto-hidden { transform: translateY(calc(-100% - 2px)); opacity: 0; pointer-events: none; }
 .app-topbar-reveal { position: fixed; top: 0; height: 9px; left: var(--sidebar-width,272px); right: 0; z-index: 21; }
-.workspace-orientation { border-bottom: 0; margin-bottom: .65rem; min-height: 1.5rem; }
-.workspace-operation { height: 1.5rem; line-height: 1.5; }
-.workspace-operation > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .app-page-actions > select { width: auto; min-width: 8rem; max-width: 12rem; }
 .home-page [data-ui="card"] { border-color: transparent !important; }
 .fx-chart-surface { min-width: 0; border: 1px solid color-mix(in srgb,var(--border) 72%,transparent); border-radius: 22px; padding: 1.3rem; background: color-mix(in srgb,var(--surface) 94%,var(--accent-soft)); box-shadow: var(--shadow-card),inset 0 1px var(--glass-edge); overflow: hidden; }
@@ -494,22 +491,6 @@
 .fx-swim-totals strong { color: var(--accent-strong); }
 .fx-device-settings [data-ui="button"] { font-size: .8rem; padding-inline: .55rem; white-space: normal; }
 @media (min-width: 768px) {
-  /* Top-level routes already have a breadcrumb in the desktop toolbar.
-     Keep parent links for nested routes and announce pending state to readers. */
-  .workspace-orientation:not(:has(.workspace-breadcrumbs a)) {
-    margin: 0;
-    padding: 0;
-    min-height: 0;
-  }
-  .workspace-orientation :is(.workspace-breadcrumbs:not(:has(a)), .workspace-breadcrumbs:not(:has(a)) + .workspace-operation:not([data-state="error"])) {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    min-height: 0;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-  .workspace-orientation:not(:has(.workspace-breadcrumbs a)) .workspace-progress { bottom: calc(100% + .55rem); }
   .fx-notification-settings .fx-device-settings {
     position: sticky;
     top: 72px;
