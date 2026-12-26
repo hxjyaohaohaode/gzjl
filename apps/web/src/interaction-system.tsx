@@ -1,3 +1,4 @@
+import { GlassRail } from "./glass-rail.js";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { animate } from "motion/mini";
@@ -68,8 +69,8 @@ export function WorkspaceOrientation({ me }: { me: Me }) {
 
 export function MotionSettings() {
   const { preference, reduced, setPreference } = useMotionPreference();
-  return <fieldset className="motion-settings"><legend>交互动态</legend><div>
+  return <fieldset className="motion-settings"><legend>交互动态</legend><GlassRail role="group" aria-label="交互动态" className="setting-rail">
     <button type="button" aria-pressed={preference === "full"} onClick={() => setPreference("full")}>完整响应</button>
     <button type="button" aria-pressed={preference === "reduced"} onClick={() => setPreference("reduced")}>减少动态</button>
-  </div><p>{reduced ? "保留状态反馈，减少移动和过渡；同时遵循系统设置。" : "导航、操作与数据变化使用连续反馈，长时间工作也能随时调低。"}</p></fieldset>;
+  </GlassRail><p>{reduced ? "保留状态反馈，减少移动和过渡；同时遵循系统设置。" : "导航、操作与数据变化使用连续反馈，长时间工作也能随时调低。"}</p></fieldset>;
 }

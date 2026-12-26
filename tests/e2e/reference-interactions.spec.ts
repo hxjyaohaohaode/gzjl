@@ -21,6 +21,7 @@ async function workspace(page: Page) {
       : path === "/api/work-lifecycle/me" ? { period: { id: null, name: "本月", startsAt: "2026-10-01T00:00:00+08:00", endsAt: "2026-11-01T00:00:00+08:00", cutoffAt: null, timezone: "Asia/Shanghai" }, counts: {}, plans: [], activePlan: null, attention: [] }
       : path === "/api/evidence/capabilities" ? { fileUploads: { available: false }, references: { text: true, url: true } }
       : path === "/api/organization/invitation-delivery-capabilities" ? { manual: { available: true }, email: { available: false }, phone: { available: false } }
+      : path === "/api/ai/chat-capabilities" ? { efforts: [] }
       : path === "/api/ai/reports" ? { items: [{ job: { id: reportId, taskType: "weekly_summary", status: "succeeded", scope: {}, queuedAt: report.generatedAt }, report }] }
       : path === `/api/ai/reports/${reportId}` ? { report, sources: [], stale: false, inputTruncated: false }
       : { items: [], nextCursor: null, unreadCount: 0 };
@@ -171,7 +172,7 @@ test("AI navigation retains its frame and draft while only the panel changes and
   await expect(page.getByRole("button", { name: "月度回顾", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
-test("notification filters use organization-day boundaries and long messages never widen the panel", async ({ page }) => {
+test("notification filters use organization-day boundaries and long messages never widen the panel", async ({ page }, info) => {
   await workspace(page);
   const notifications = [{ id: "new", title: "新的工作提醒", body: "今天需要核对工作", createdAt: "2026-10-12T01:00:00Z" }, { id: "older", title: "审批需要补充材料", body: `审批正文 ${"https://example.test/long".repeat(40)}`, createdAt: "2026-10-03T01:00:00Z" }].map((item) => ({ ...item, severity: "warning", actionUrl: null, readAt: null }));
   let search: URLSearchParams | undefined;
@@ -181,6 +182,10 @@ test("notification filters use organization-day boundaries and long messages nev
   });
   await page.goto("/ai"); await page.getByRole("button", { name: /通知，2 条未读/ }).click();
   const panel = page.locator(".fx-notification-center");
+  await expect(panel).toBeVisible();
+  const filters = await panel.locator(".fx-notification-filters").boundingBox();
+  expect(filters!.height).toBeLessThanOrEqual(info.project.name.startsWith("mobile") ? 98 : 76);
+  await page.screenshot({ path: info.outputPath("notification.png"), animations: "disabled", scale: "css" });
   await panel.getByLabel("搜索通知内容").fill("审批");
   await panel.getByLabel("通知开始日期").fill("2026-10-01");
   await panel.getByLabel("通知结束日期").fill("2026-10-05");
@@ -219,7 +224,11 @@ test("manager timing and the daily swimlane appear above the team content and fo
   const chart = page.getByRole("region", { name: "每日工作流水图" });
   const blocks = chart.locator(".fx-swim-block");
   await expect(blocks).toHaveCount(13);
-  await expect(chart.locator(".fx-swim-lane .fx-swim-totals")).toHaveText("13:00 / 126:45");
+  const totals = chart.locator(".fx-swim-lane .fx-swim-totals");
+  await expect(totals).toHaveText("13:00 / 126:45");
+  const width = await totals.evaluate(el => ({ displayed: el.clientWidth, content: el.scrollWidth }));
+  expect(width.displayed).toBeLessThan(116);
+  expect(width.content).toBeLessThanOrEqual(width.displayed + 1);
   expect(await page.locator(".fx-team-feed-list").evaluate((element) => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
   const [first, second] = await Promise.all([blocks.nth(0).boundingBox(), blocks.nth(1).boundingBox()]);
   expect(first!.y + first!.height).toBeLessThanOrEqual(second!.y);
@@ -397,4 +406,190 @@ test("compact headers, unobstructed shortcuts and sticky browser settings at the
   const transcript = page.locator(".ai-chat-transcript");
   expect(await transcript.evaluate((el) => Math.abs(el.clientWidth - el.closest(".fx-page-content")!.clientWidth))).toBeLessThan(6);
   await page.screenshot({ path: info.outputPath("chat.png"), scale: "css", animations: "disabled" });
+});
+
+test("compact review is open and still requires explicit confirmation after each draft edit", async ({ page }, info) => {
+  await workspace(page);
+  if (!info.project.name.startsWith("mobile")) await page.setViewportSize({ width: 1227, height: 889 });
+  await page.route("**/api/work-policy", route => route.fulfill({ json: { manualEntryLookbackDays: 7, timezone: "Asia/Shanghai", monthlyDeadlineEnabled: true, followingMonth: true, deadlineDay: 3, deadlineTime: "18:00" } }));
+  await page.route("**/api/work-reviews/me?**", route => route.fulfill({ json: { draft: "核对十一月工作记录" } }));
+  await page.goto("/work");
+  const review = page.getByRole("region", { name: "提交规则与周期复核" });
+  await expect(review.locator("details")).toHaveCount(0);
+  await expect(review).toContainText("次月 3 日");
+  const action = review.getByRole("button", { name: "生成本人可校对回顾" });
+  await expect(action).toBeVisible();
+  await review.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("review.png"), animations: "disabled", scale: "css" });
+  await action.click();
+  const save = review.getByRole("button", { name: "保存已校对回顾" });
+  await expect(save).toBeDisabled();
+  await review.getByRole("checkbox").check();
+  await expect(save).toBeEnabled();
+  await review.getByLabel("校对工作回顾").fill("再次调整草稿");
+  await expect(save).toBeDisabled();
+  await review.getByRole("checkbox").check();
+  const [download] = await Promise.all([page.waitForEvent("download"), save.click()]);
+  expect(download.suggestedFilename()).toContain("已校对工作回顾");
+});
+
+test("chat effort, measured usage, queue clock, folded submit and retry use actual request state", async ({ page }, info) => {
+  await workspace(page);
+  const mobile = info.project.name.startsWith("mobile");
+  await page.setViewportSize(mobile ? { width: 360, height: 800 } : { width: 1227, height: 889 });
+  await page.route("**/api/ai/chat-capabilities", route => route.fulfill({ json: { efforts: ["low", "medium", "high", "xhigh"] } }));
+  const scope = { question: "汇总本月的投入与项目进展", conversationId: "primary", scope: "self", effort: "high" };
+  const job = { id: reportId, taskType: "assistant_chat", status: "completed", queuedAt: "2026-10-12T11:58:00+08:00", startedAt: "2026-10-12T11:58:01+08:00", completedAt: "2026-10-12T11:58:04+08:00", scope, inputTokens: 1236, outputTokens: 364, sourceSummary: { conversationHistory: [{}, {}], sources: [{}] } };
+  const running = { ...job, id: "active", status: "running", scope: { ...scope, question: "哪些事项还需要跟进？" }, queuedAt: "2026-10-12T11:59:59+08:00", startedAt: "2026-10-12T12:00:00+08:00", completedAt: null, inputTokens: null, outputTokens: null };
+  const requests: Array<Record<string,unknown>> = [];
+  await page.route("**/api/ai/reports", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { items: [{ job: running, report: null }, { job, report: { ...report, summary: "本月已核对 3 个项目，目前有 2 项工作等待确认。" } }] } });
+    requests.push(route.request().postDataJSON());
+    return requests.length === 1 ? route.fulfill({ status: 400, json: { message: "发送失败，请重试" } }) : route.fulfill({ status: 202, json: { job: { id: "accepted" } } });
+  });
+  await page.goto("/ai");
+  await expect(page.locator(".lattice i")).toHaveCount(9);
+  await page.locator(".chat-meter button").click();
+  await expect(page.locator(".chat-breakdown")).toContainText("引用历史 2 轮");
+  await expect(page.locator(".chat-breakdown")).toContainText(/1,?236/);
+  const input = page.getByRole("textbox", { name: "向 AI 提问" });
+  const initial = (await input.boundingBox())!.height;
+  expect(initial).toBeLessThan(45);
+  await input.fill("工作内容\n".repeat(11));
+  expect((await input.boundingBox())!.height).toBeGreaterThan(initial);
+  await input.fill("请列出下一步的任务");
+  await page.getByRole("button", { name: "思考强度，默认" }).click();
+  const slider = page.getByRole("slider", { name: "思考强度" });
+  await slider.press("End");
+  await expect(slider).toHaveAttribute("aria-valuetext", "超高");
+  await expect(page.locator(".effort-panel")).toBeInViewport({ ratio: 1 });
+  await expect.poll(async () => {
+    const panel = (await page.locator(".effort-panel").boundingBox())!;
+    return panel.y + panel.height <= (await input.boundingBox())!.y;
+  }).toBe(true);
+  await page.screenshot({ path: info.outputPath("effort.png"), animations: "disabled", scale: "css" });
+  await page.getByRole("button", { name: "高", exact: true }).click();
+  await expect(page.getByRole("button", { name: "思考强度，高" })).toBeVisible();
+  if (mobile) expect((await page.locator(".ai-chat-input-surface").boundingBox())!.y + (await page.locator(".ai-chat-input-surface").boundingBox())!.height).toBeLessThan((await page.locator(".app-mobile-nav").boundingBox())!.y);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: info.outputPath("conversation.png"), animations: "disabled", scale: "css" });
+  await input.press("Control+Enter");
+  await expect(page.getByRole("button", { name: "重试发送" })).toBeVisible();
+  await expect(input).toHaveValue("请列出下一步的任务");
+  await page.getByRole("button", { name: "重试发送" }).click();
+  await expect(input).toHaveValue("");
+  await expect(page.locator(".fold-send")).toHaveAttribute("data-stage", "fly");
+  await expect(page.locator(".fold-send")).toHaveAttribute("data-stage", "done");
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({ effort: "high", question: "请列出下一步的任务" });
+  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await expect(page.getByRole("button", { name: "思考强度，默认" })).toBeVisible();
+});
+
+test("branch selection retains its route, separate fold control and keyboard tab switching", async ({ page }, info) => {
+  await workspace(page);
+  if (!info.project.name.startsWith("mobile")) await page.setViewportSize({ width: 1227, height: 889 });
+  const units = [["root", null, "研发中心"], ["design", "root", "产品设计组"], ["child", "design", "移动体验组"], ["other", "root", "交付组"]].map(([id, parentId, name]) => ({ id, parentId, name, version: 1, description: null, leaderMembershipId: null, sortOrder: 1 }));
+  await page.route("**/api/organization", route => route.fulfill({ json: { organization: { id: "org", name: "测试组织" }, units, roles: [], professionalIdentities: [], members: [] } }));
+  await page.goto("/organization");
+  const tabs = page.getByRole("tablist", { name: "组织视图" });
+  await expect(tabs.locator("[role=tab]")).toHaveCount(4);
+  expect(await tabs.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await tabs.getByRole("tab", { name: "组织树" }).click();
+  const branch = page.getByRole("button", { name: "收起产品设计组的子单元" });
+  await branch.click();
+  await expect(page.locator(".organization-branch-fold[inert]")).toHaveCount(1);
+  await page.getByRole("button", { name: "展开产品设计组的子单元" }).click();
+  await page.screenshot({ path: info.outputPath("organization.png"), animations: "disabled", scale: "css" });
+  await page.locator(".organization-tree-node").filter({ hasText: "移动体验组" }).click();
+  await expect(page.locator(".organization-tree-item[data-trail]")).toHaveCount(3);
+  const details = page.getByRole("dialog", { name: /移动体验组.*详情与编辑/ });
+  await expect(details).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
+  await tabs.getByRole("tab", { name: "组织树" }).press("ArrowRight");
+  await expect(tabs.getByRole("tab", { name: "成员" })).toHaveAttribute("aria-selected", "true");
+});
+
+test("glass rail commits one drag destination and leaves normal link clicks intact", async ({ page }, info) => {
+  await workspace(page);
+  const mobile = info.project.name.startsWith("mobile");
+  await page.setViewportSize(mobile ? { width: 813, height: 889 } : { width: 1227, height: 889 });
+  await page.goto("/ai");
+  const nav = page.getByRole("navigation", { name: mobile ? "移动端主导航" : "AI 工作区导航" });
+  const from = nav.getByRole("link").first(), to = nav.getByRole("link").nth(1);
+  await expect(to).toBeVisible();
+  await expect(page.locator(".ai-chat-viewport")).toBeVisible();
+  await from.press("ArrowRight");
+  await expect(to).toBeFocused();
+  await expect(page).toHaveURL(/\/ai$/);
+  const a = (await from.boundingBox())!, b = (await to.boundingBox())!;
+  await page.mouse.move(a.x + a.width / 2, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2, { steps: 10 });
+  await expect(to).toHaveAttribute("data-preview", "true");
+  await page.mouse.up();
+  await expect(to).toHaveAttribute("aria-current", "page");
+  await expect(nav).toHaveAttribute("data-lens", "");
+  await expect(page.locator(".fx-page-content:not([inert])")).toContainText(mobile ? "手工录入" : report.title);
+  await page.screenshot({ path: info.outputPath("glass.png"), animations: "disabled", scale: "css" });
+  await from.click();
+  await expect(from).toHaveAttribute("aria-current", "page");
+});
+
+test("a press raises and magnifies the lens then settles, including a short tap and reduced motion", async ({ page }, info) => {
+  await workspace(page);
+  await page.setViewportSize({ width: info.project.name.startsWith("mobile") ? 390 : 1227, height: 889 });
+  await page.goto("/ai");
+  const rail = page.getByRole("navigation", { name: "AI 工作区导航" });
+  const link = rail.getByRole("link").first();
+  await expect(link).toBeVisible();
+  const rect = (await link.boundingBox())!;
+  const lift = () => rail.evaluate(node => Number(node.style.getPropertyValue("--lift")));
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await expect.poll(lift).toBeGreaterThan(.82);
+  expect(await link.evaluate(node => parseFloat(getComputedStyle(node).scale))).toBeGreaterThan(1.08);
+  expect(await rail.evaluate(node => parseFloat(node.style.getPropertyValue("--lens-h")))).toBeGreaterThan(rect.height + 8);
+  await page.mouse.up();
+  await expect.poll(lift).toBe(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.mouse.down();
+  await expect(rail).toHaveAttribute("data-lifted", "true");
+  await page.mouse.up();
+  expect(await lift()).toBe(0);
+});
+
+test("manual entry opens with a visible spring and closes without an interactive ghost", async ({ page }) => {
+  await workspace(page);
+  await page.goto("/work");
+  const opener = page.getByRole("button", { name: "手工录入", exact: true });
+  await expect(opener).toBeVisible();
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    const watch = () => {
+      const dialog = document.querySelector<HTMLElement>('[data-workspace-dialog="true"]');
+      if (dialog) {
+        const matrix = new DOMMatrixReadOnly(getComputedStyle(dialog).transform);
+        const sheet = matchMedia("(max-width: 600px)").matches;
+        if (sheet ? matrix.f > 12 : matrix.a < .99) root.dataset.seenSpring = "yes";
+        if ((sheet ? Math.abs(matrix.f) < .5 : matrix.a >= 1) && root.dataset.seenSpring) { root.dataset.landed = "yes"; return; }
+      }
+      requestAnimationFrame(watch);
+    };
+    requestAnimationFrame(watch);
+  });
+  await opener.click();
+  await expect(page.locator("html")).toHaveAttribute("data-landed", "yes");
+  await page.keyboard.press("Escape");
+  await expect(opener).toBeFocused();
+  await expect(page.locator(".fx-dialog-backdrop")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "补录一段真实工作" });
+  await expect(dialog).toBeVisible();
+  expect(await dialog.evaluate(el => {
+    const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+    return [matrix.a, matrix.f];
+  })).toEqual([1, 0]);
 });

@@ -109,13 +109,32 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-function configuredAi(): AiConfigurationService {
+it("keeps chat effort in job scope, separate from evidence and organization defaults", async () => {
+  const db = await createTestDatabase();
+  const seeded = await seedPayroll(db);
+  const actor: AnalyticsActor = { organizationId: seeded.organization.id, membershipId: seeded.membership.id, grants: [] };
+  const service = new AiService(db, new AnalyticsService(db), configuredAi("gpt-5.2"), new PayrollService(db));
+  const input = {
+    taskType: "assistant_chat", scope: "self", question: "本月工作情况如何？", conversationId: "effort",
+    from: new Date("2026-09-01"), to: new Date("2026-09-23"),
+  } as const;
+  await expect(service.requestReport(actor, { ...input, effort: "max" })).rejects.toThrow("不支持");
+  const chosen = await service.requestReport(actor, { ...input, effort: "high" });
+  expect(chosen.scope).toMatchObject({ effort: "high" });
+  expect(chosen.sourceSummary).not.toHaveProperty("effort");
+  const original = await service.requestReport(actor, input);
+  expect(original.scope).not.toHaveProperty("effort");
+  expect(original.id).not.toBe(chosen.id);
+  expect(await db.select().from(aiJobs)).toHaveLength(2);
+});
+
+function configuredAi(model = "safe-model"): AiConfigurationService {
   return {
     resolveEffective: async () => ({
       source: "deployment_default",
       baseUrl: "https://provider.example/v1",
       apiKey: "not-persisted-by-ai-job",
-      model: "safe-model",
+      model,
       maxOutputTokens: 1_200,
       maxAttempts: 2,
       configurationVersion: 0,

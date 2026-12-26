@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@workbench/ui";
 import { api } from "./api.js";
+import { motion, useIsPresent } from "motion/react";
+import { useMotionPreference } from "./motion-preference.js";
+import { paneExit, paneSpring } from "./reference-motion.js";
 import { useDialogFocus } from "./dialog-focus.js";
 import { readRecentPaths } from "./browser-preferences.js";
 
@@ -22,7 +25,9 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
   const [settledQuery, setSettledQuery] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogFocus(dialogRef, true);
+  const present = useIsPresent();
+  const { reduced } = useMotionPreference();
+  useDialogFocus(dialogRef, present);
   const navigate = useNavigate();
   const normalizedQuery = query.trim();
   const term = normalizedQuery.toLowerCase();
@@ -65,8 +70,10 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
     dialogRef.current?.querySelector(`[data-command-id="${CSS.escape(selectedId)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [selectedId]);
   return (
-    <div aria-label="全局导航" aria-modal="true" className="app-command-backdrop" role="dialog" ref={dialogRef} tabIndex={-1} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="app-command-palette">
+    <motion.div inert={!present} aria-hidden={!present} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: reduced ? 0 : .16 }} aria-label="全局导航" aria-modal="true" className="app-command-backdrop" role="dialog" ref={dialogRef} tabIndex={-1} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <motion.div className="app-command-palette" data-floating="" initial={reduced ? false : { y: -32, scale: .93 }}
+        animate={{ y: 0, scale: 1 }} exit={{ y: -12, scale: .96, transition: reduced ? { duration: 0 } : paneExit }}
+        transition={reduced ? { duration: 0 } : paneSpring}>
         <div className="app-command-search">
           <Search size={20} aria-hidden="true" />
           <input aria-label="搜索工作台" aria-controls="workbench-command-results" aria-expanded="true" aria-autocomplete="list" aria-activedescendant={selected ? `command-${encodeURIComponent(selected.id)}` : undefined} role="combobox" className="app-command-input" placeholder="搜索页面、工作、项目、成员…" value={query}
@@ -99,7 +106,7 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
           {!entries.length && (normalizedQuery.length < 2 || businessReady && !search.isError) ? <p className="app-command-message">没有可见的匹配结果，请尝试其他关键词。</p> : null}
         </div>
         <div className="app-command-footer"><span><ArrowUp size={12} /><ArrowDown size={12} /> 选择</span><span><CornerDownLeft size={13} /> 打开</span><span><kbd>Esc</kbd> 关闭</span><span className="ml-auto">只搜索已授权内容</span></div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

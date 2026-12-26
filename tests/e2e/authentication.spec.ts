@@ -235,6 +235,9 @@ async function mockAuthenticatedWorkspace(
       json: { scope: "shared_projects", members: [], items: [] },
     }),
   );
+  await page.route("**/api/ai/chat-capabilities", (route) =>
+    route.fulfill({ json: { efforts: [] } }),
+  );
   await page.route("**/api/ai/reports", (route) =>
     route.request().method() === "GET"
       ? route.fulfill({ json: { items: [] } })
@@ -1700,6 +1703,34 @@ test("mobile navigation exposes the five primary destinations", async ({
   const navigation = page.getByRole("navigation", { name: "移动端主导航" });
   for (const label of ["今日", "记录", "项目", "分析", "薪资管理"]) {
     await expect(navigation.getByText(label, { exact: true })).toBeVisible();
+  }
+  // Rotating from tablet to phone must not mistake the sliding selection
+  // highlight for a wider, natively scrollable set of destinations.
+  await page.setViewportSize({ width: 813, height: 889 });
+  const links = navigation.getByRole("link");
+  await links.last().tap();
+  await expect(links.last()).toHaveAttribute("aria-current", "page");
+  await expect(navigation).toHaveAttribute("data-lens", "");
+  await page.setViewportSize({ width: 360, height: 800 });
+  await expect(navigation).not.toHaveAttribute("data-overflow", "");
+  const start = (await links.last().boundingBox())!;
+  const end = (await links.nth(1).boundingBox())!;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    for (let step = 0; step <= 10; step++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: step === 0 ? "touchStart" : "touchMove",
+        touchPoints: [{ x: start.x + start.width / 2 + (end.x - start.x) * step / 10, y: start.y + start.height / 2 }],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(links.nth(1)).toHaveAttribute("aria-current", "page");
+    await links.first().tap();
+    await expect(links.first()).toHaveAttribute("aria-current", "page");
+    await page.goBack();
+    await expect(links.nth(1)).toHaveAttribute("aria-current", "page");
+  } finally {
+    await cdp.detach();
   }
 });
 

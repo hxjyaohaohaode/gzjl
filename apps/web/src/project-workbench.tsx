@@ -1,3 +1,6 @@
+import { AnimatePresence } from "motion/react";
+import { ProjectComposer } from "./motion-surfaces.js";
+import { GlassRail } from "./glass-rail.js";
 import { WorkspaceDialog } from "./reference-primitives.js";
 import { ProjectMemberContributions } from "./project-member-contributions.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2256,10 +2259,13 @@ export function ProjectDetailPage({ me }: { me: Me }) {
   const [search, setSearch] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(() => searchParams.get("node"));
   const linkedNodeId = searchParams.get("node");
-  useEffect(() => {
-    const frame = window.requestAnimationFrame(() => setSelectedNodeId(linkedNodeId));
-    return () => window.cancelAnimationFrame(frame);
-  }, [projectId, linkedNodeId]);
+  // Apply deep links before the canvas becomes interactive. A deferred mount
+  // reset could overwrite a keyboard selection made during the first frame.
+  const [nodeRoute, setNodeRoute] = useState({ projectId, linkedNodeId });
+  if (nodeRoute.projectId !== projectId || nodeRoute.linkedNodeId !== linkedNodeId) {
+    setNodeRoute({ projectId, linkedNodeId });
+    setSelectedNodeId(linkedNodeId);
+  }
   const [showCreate, setShowCreate] = useState(false);
   const [showTeam, setShowTeam] = useState(false);
   const [teamMemberDetail, setTeamMemberDetail] = useState<ProjectMember | null>(null);
@@ -2734,6 +2740,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
           />
           <div className="project-workbench-toolbar">
             <div className="project-view-tabs">
+              <GlassRail role="group" aria-label="项目视图">
               {(
                 [
                   ["canvas", "结构画布", Layers3],
@@ -2752,6 +2759,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                   {label}
                 </Button>
               ))}
+              </GlassRail>
               <Button
                 aria-label={mobileFullscreen ? "退出项目全屏" : "进入项目全屏"}
                 className="project-fullscreen-toggle"
@@ -2821,15 +2829,8 @@ export function ProjectDetailPage({ me }: { me: Me }) {
             onSelect={setBranchId}
             selectedBranchId={branchId}
           />
-          {showCreate && canManage ? (
-            <>
-            <button
-              aria-label="关闭新增节点"
-              className="project-composer-backdrop"
-              onClick={() => setShowCreate(false)}
-              type="button"
-            />
-            <Card aria-modal="true" className="project-create-panel project-quick-composer" role="dialog">
+          <AnimatePresence>{showCreate && canManage ? (
+            <ProjectComposer key="node" name="新增节点" onClose={() => setShowCreate(false)}>
               <CardContent>
                 <div className="project-create-panel-head">
                   <div>
@@ -3054,18 +3055,10 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                 </form>
                 <ErrorMessage error={createNode.error} />
               </CardContent>
-            </Card>
-            </>
+            </ProjectComposer>
           ) : null}
           {relationSource && canManage ? (
-            <>
-              <button
-                aria-label="关闭新增关联"
-                className="project-composer-backdrop"
-                onClick={() => setRelationSourceNodeId(null)}
-                type="button"
-              />
-              <Card aria-modal="true" className="project-create-panel project-quick-composer" role="dialog">
+            <ProjectComposer key="relation" name="新增关联" onClose={() => setRelationSourceNodeId(null)}>
                 <CardContent>
                   <div className="project-create-panel-head">
                     <div>
@@ -3125,9 +3118,8 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                   </form>
                   <ErrorMessage error={createQuickRelation.error} />
                 </CardContent>
-              </Card>
-            </>
-          ) : null}
+            </ProjectComposer>
+          ) : null}</AnimatePresence>
           <WorkspaceDialog open={showTeam} wide title={teamMemberDetail ? `${teamMemberDetail.displayName} · 参与与贡献` : "项目协作成员"}
             description="项目协作角色与组织权限分开维护；贡献按授权事实展示。"
             onClose={() => { setShowTeam(false); setTeamMemberDetail(null); }} back={teamMemberDetail ? () => setTeamMemberDetail(null) : undefined} keepMounted>

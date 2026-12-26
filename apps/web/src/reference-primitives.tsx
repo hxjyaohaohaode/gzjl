@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { Button } from "@workbench/ui";
 import { useDialogFocus } from "./dialog-focus.js";
 import { useMotionPreference } from "./motion-preference.js";
-import { referenceMotion } from "./reference-motion.js";
+import { paneSpring, paneExit, referenceMotion } from "./reference-motion.js";
 
 let dialogLocks = 0;
 let previousOverflow = "";
@@ -14,7 +14,12 @@ let previousInert = false;
 function DialogLayer({ open, reduced, busy, onClose, children }: { open: boolean; reduced: boolean; busy: boolean; onClose: () => void; children: ReactNode }) {
   const present = useIsPresent();
   const interactive = open && present;
-  return <motion.div className="fx-dialog-backdrop" aria-hidden={!interactive} inert={!interactive} style={{ pointerEvents: interactive ? "auto" : "none" }} initial={{ opacity: 0 }} animate={{ opacity: open ? 1 : 0 }} exit={{ opacity: 0, transition: { duration: reduced ? 0 : referenceMotion.overlayOut } }} transition={{ duration: reduced ? 0 : open ? referenceMotion.overlayIn : referenceMotion.overlayOut }}
+  return <motion.div className="fx-dialog-backdrop" aria-hidden={!interactive} inert={!interactive}
+    style={{ pointerEvents: interactive ? "auto" : "none" }}
+    initial={{ opacity: 0, visibility: "hidden" }}
+    animate={{ opacity: open ? 1 : 0, visibility: "visible", transitionEnd: { visibility: open ? "visible" : "hidden" } }}
+    exit={{ opacity: 0, transition: { duration: reduced ? 0 : .16 } }}
+    transition={{ duration: reduced ? 0 : open ? .2 : .16 }}
     onPointerDown={(event) => { if (interactive && event.target === event.currentTarget && !busy) onClose(); }}>{children}</motion.div>;
 }
 
@@ -44,10 +49,15 @@ export function WorkspaceDialog({ open, title, description, onClose, children, w
     document.addEventListener("keydown", close);
     return () => document.removeEventListener("keydown", close);
   }, [open, busy, onClose]);
+  const sheet = !reduced && window.matchMedia("(max-width: 600px)").matches;
+  const closed = { opacity: 0, y: sheet ? 110 : 0, scale: sheet || reduced ? 1 : .97 };
+  const enter = sheet ? { type: "spring" as const, stiffness: 330, damping: 30 } : paneSpring;
   return createPortal(<AnimatePresence>{(open || keepMounted) && <DialogLayer open={open} reduced={reduced} busy={busy} onClose={onClose}>
     <motion.section ref={ref} className={`fx-dialog${wide ? " is-wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-busy={busy} tabIndex={-1} data-workspace-dialog={open ? "true" : "false"}
-      initial={{ opacity: 0, y: reduced ? 0 : 24, scale: reduced ? 1 : .97 }} animate={{ opacity: open ? 1 : 0, y: 0, scale: 1 }} exit={{ opacity: 0, y: reduced ? 0 : 12, scale: reduced ? 1 : .98, transition: { duration: reduced ? 0 : referenceMotion.overlayOut } }}
-      transition={{ duration: reduced ? 0 : open ? referenceMotion.overlayIn : referenceMotion.overlayOut, ease: [.16, 1, .3, 1] }}>
+      initial={reduced ? false : { ...closed, scale: sheet ? 1 : .92 }}
+      animate={open ? { opacity: 1, y: 0, scale: 1 } : closed}
+      exit={{ ...closed, transition: reduced ? { duration: 0 } : paneExit }}
+      transition={reduced ? { duration: 0 } : open ? { ...enter, opacity: { duration: .18 } } : paneExit}>
       <header className="fx-dialog-head"><div className="min-w-0">{back && <button className="fx-back-link" onClick={back} type="button"><ArrowLeft size={14} />返回上一层</button>}<h2 id={titleId}>{title}</h2>{description && <p>{description}</p>}</div>
         <Button aria-label={`关闭${title}`} variant="ghost" size="icon" disabled={busy} onClick={onClose}><X size={18} /></Button></header>
       <div className="fx-dialog-body">{children}</div>
@@ -73,7 +83,7 @@ export function CollectionPager({ total, page, onChange, size = 8, label = "列�
 
 function DisclosureBody({ id, interactive, children, onEntered }: { id: string; interactive: boolean; children: ReactNode; onEntered: () => void }) {
   const present = useIsPresent(); const { reduced } = useMotionPreference();
-  return <motion.div id={id} className="fx-disclosure-detail" inert={!present || (!reduced && !interactive)} aria-hidden={!present || (!reduced && !interactive)} onAnimationComplete={() => { if (present) onEntered(); }} initial={{ opacity: 0, height: reduced ? "auto" : 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: reduced ? "auto" : 0 }} transition={{ duration: reduced ? 0 : referenceMotion.pageIn, ease: [.16, 1, .3, 1] }}><div>{children}</div></motion.div>;
+  return <motion.div id={id} className="fx-disclosure-detail" inert={!present || (!reduced && !interactive)} aria-hidden={!present || (!reduced && !interactive)} onAnimationComplete={() => { if (present) onEntered(); }} initial={{ opacity: 0, height: reduced ? "auto" : 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: reduced ? "auto" : 0 }} transition={{ duration: reduced ? 0 : present ? .36 : .21, ease: [.22, .78, .24, 1] }}><div>{children}</div></motion.div>;
 }
 
 function RevealBody({ children, className, label }: { children: ReactNode; className?: string | undefined; label?: string | undefined }) {
@@ -111,6 +121,7 @@ export function StepForm({ steps, children, onSubmit, defaultStage = 0, validate
   validateStage?: ((stage: number) => string | null) | undefined;
 }) {
   const [stage, setStage] = useState(defaultStage);
+  const [backwards, setBackwards] = useState(false);
   const [reached, setReached] = useState(defaultStage);
   const [message, setMessage] = useState<string | null>(null);
   const ref = useRef<HTMLFormElement>(null);
@@ -128,6 +139,7 @@ export function StepForm({ steps, children, onSubmit, defaultStage = 0, validate
   const go = (index: number) => {
     if (locked) return;
     if (index > stage) for (let current = 0; current < index; current++) if (!validate(current)) return;
+    setBackwards(index < stage);
     setStage(index); setReached((current) => Math.max(current, index)); focusStage(index);
   };
   return <form {...props} className={`fx-step-form ${props.className ?? ""}`} ref={ref} noValidate onSubmit={(event) => {
@@ -137,13 +149,13 @@ export function StepForm({ steps, children, onSubmit, defaultStage = 0, validate
   }}>
     <nav className="fx-step-progress" aria-label="填写进度"><ol>{steps.map((label, index) => <li key={label}><button type="button" aria-current={stage === index ? "step" : undefined} disabled={locked || index > reached + 1} data-complete={index < stage} onClick={() => go(index)}><span>{index < stage ? <Check size={13} /> : index + 1}</span><strong>{label}</strong></button></li>)}</ol><div className="fx-step-track"><i style={{ width: `${(stage + 1) / steps.length * 100}%` }} /></div></nav>
     {message && <p className="fx-step-error" role="alert">{message}</p>}
-    <fieldset disabled={locked} className="fx-step-content" data-active-stage={stage}>
+    <fieldset disabled={locked} className="fx-step-content" data-active-stage={stage} data-backwards={backwards}>
       {flatten(children).map((child, index) => {
         const childProps = isValidElement<Record<string, unknown>>(child) ? child.props : {};
         const value = childProps["data-wizard-step"] ?? childProps.wizardStep;
         const childStage = typeof value === "number" ? value : steps.length - 1;
         const always = value === "all";
-        return <div key={isValidElement(child) ? child.key ?? index : index} data-stage={always ? "all" : childStage} className="fx-step-item" hidden={!always && childStage !== stage} style={reduced ? undefined : { animationDuration: "620ms" }}>{child}</div>;
+        return <div key={isValidElement(child) ? child.key ?? index : index} data-stage={always ? "all" : childStage} className="fx-step-item" hidden={!always && childStage !== stage} style={reduced ? undefined : { animationDelay: Math.min(4, index % 5) * 22 + "ms" }}>{child}</div>;
       })}
     </fieldset>
     <footer className="fx-step-footer"><Button type="button" size="compact" variant="secondary" disabled={locked || stage === 0} onClick={() => go(stage - 1)}><ChevronLeft size={15} />上一步</Button><span>第 {stage + 1} / {steps.length} 步 · {steps[stage]}</span>

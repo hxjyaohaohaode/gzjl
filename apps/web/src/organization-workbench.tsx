@@ -25,7 +25,7 @@ import {
   UserRound,
   UsersRound,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, cn } from "@workbench/ui";
@@ -317,13 +317,46 @@ function UnitTree({
     );
     return map;
   }, [units]);
-  const membersInUnit = (unitId: string) =>
-    members.filter((member) => member.membership.orgUnitId === unitId);
-  const renderUnit = (unit: OrganizationUnit, depth: number): ReactNode => {
+  const treeId = useId();
+  const trackBranch = (canvas: HTMLElement, target: EventTarget) => {
+    const row = target instanceof Element ? target.closest<HTMLElement>(".organization-branch-row") : null;
+    canvas.toggleAttribute("data-tracking", !!row);
+    if (!row) return;
+    const bounds = row.getBoundingClientRect();
+    const area = canvas.getBoundingClientRect();
+    canvas.style.setProperty("--marker-y", bounds.top + bounds.height / 2 - area.top + canvas.scrollTop + "px");
+    canvas.style.setProperty("--marker-x", bounds.left - area.left + canvas.scrollLeft + "px");
+  };
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const membersByUnit = useMemo(() => {
+    const map = new Map<string, OrganizationMember[]>();
+    for (const member of members) {
+      const id = member.membership.orgUnitId;
+      if (!id) continue;
+      if (!map.has(id)) map.set(id, []);
+      map.get(id)!.push(member);
+    }
+    return map;
+  }, [members]);
+  const trail = useMemo(() => {
+    const parents = new Map(units.map(unit => [unit.id, unit.parentId]));
+    const path = new Set<string>();
+    for (let id = selectedUnitId; id && !path.has(id); id = parents.get(id) ?? null) path.add(id);
+    return path;
+  }, [units, selectedUnitId]);
+  const renderUnit = (unit: OrganizationUnit, depth: number, order: number): ReactNode => {
     const children = childMap.get(unit.id) ?? [];
-    const unitMembers = membersInUnit(unit.id);
+    const unitMembers = membersByUnit.get(unit.id) ?? [];
+    const closed = folded.has(unit.id);
+    const branch = `${treeId}-${unit.id}`;
     return (
-      <li className="organization-tree-item" key={unit.id}>
+      <li className="organization-tree-item" key={unit.id} data-trail={trail.has(unit.id) || undefined}
+        style={{ "--branch-delay": Math.min(6, order + depth) * 36 + "ms" } as React.CSSProperties}>
+        <svg className="branch-elbow" viewBox="0 0 24 32" preserveAspectRatio="none" aria-hidden>
+          <path d="M1 0 V17 Q1 31 15 31 H24" pathLength={1} />
+          <path d="M1 0 V17 Q1 31 15 31 H24" pathLength={1} />
+        </svg>
+        <div className="organization-branch-row">
         <button
           aria-pressed={selectedUnitId === unit.id}
           className={cn(
@@ -337,7 +370,7 @@ function UnitTree({
             <BriefcaseBusiness size={17} />
           </span>
           <span className="min-w-0 flex-1 text-left">
-            <strong className="block truncate">{unit.name}</strong>
+            <strong className="block truncate" title={unit.name}>{unit.name}</strong>
             <small>
               {unitMembers.length} 位成员 · 第 {depth + 1} 层
             </small>
@@ -356,17 +389,35 @@ function UnitTree({
             ) : null}
           </span>
         </button>
+        {children.length > 0 && <button type="button" className="organization-branch-toggle"
+          aria-controls={branch} aria-expanded={!closed} aria-label={`${closed ? "展开" : "收起"}${unit.name}的子单元`}
+          onClick={() => setFolded(previous => {
+            const next = new Set(previous);
+            if (next.has(unit.id)) next.delete(unit.id);
+            else next.add(unit.id);
+            return next;
+          })}>
+          <ChevronRight size={15} />
+        </button>}
+        </div>
         {children.length ? (
+          <div id={branch} className="organization-branch-fold" inert={closed}>
           <ul className="organization-tree-children">
-            {children.map((child) => renderUnit(child, depth + 1))}
+            {children.map((child, index) => renderUnit(child, depth + 1, index))}
           </ul>
+          </div>
         ) : null}
       </li>
     );
   };
   const roots = childMap.get(null) ?? [];
   return (
-    <div className="organization-tree-canvas">
+    <div className="organization-tree-canvas"
+      onPointerOver={e => trackBranch(e.currentTarget, e.target)}
+      onPointerLeave={e => e.currentTarget.removeAttribute("data-tracking")}
+      onFocus={e => trackBranch(e.currentTarget, e.target)}
+      onBlur={e => e.currentTarget.removeAttribute("data-tracking")}>
+      <span className="branch-cursor" aria-hidden />
       <div className="organization-tree-root">
         <span className="organization-tree-root-mark">
           <Layers3 size={18} />
@@ -378,7 +429,7 @@ function UnitTree({
       </div>
       {roots.length ? (
         <ul className="organization-tree-roots">
-          {roots.map((unit) => renderUnit(unit, 0))}
+          {roots.map((unit, index) => renderUnit(unit, 0, index))}
         </ul>
       ) : (
         <div className="organization-tree-empty">
@@ -2242,10 +2293,7 @@ export function OrganizationPage({ me }: { me: Me }) {
             {tab === "tree" ? (
               <>
                 <div className="organization-panel-toolbar">
-                  <div>
-                    <p className="app-section-label">组织树</p>
-                    <h2>让汇报结构保持清晰，而不是把权限塞进组织图。</h2>
-                  </div>
+                  <h2>组织树</h2>
                   <span className="organization-live-count">
                     <span />
                     {overview.units.length} 个组织单元 ·{" "}
@@ -2306,10 +2354,7 @@ export function OrganizationPage({ me }: { me: Me }) {
             {tab === "members" ? (
               <>
                 <div className="organization-panel-toolbar">
-                  <div>
-                    <p className="app-section-label">成员总览</p>
-                    <h2>成员看板 · 点击卡片查看与编辑</h2>
-                  </div>
+                  <h2>成员看板</h2>
                   <span className="organization-live-count">
                     <span />
                     {overview.members.length} 位成员

@@ -1,3 +1,4 @@
+import { GlassRail } from "./glass-rail.js";
 import { CollectionPager } from "./reference-primitives.js";
 import { pageSlice } from "./work-visualization-model.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -505,6 +506,7 @@ export function CalendarPage() {
               <ChevronRight size={17} />
             </Button>
             <span className="calendar-view-divider" />
+            <GlassRail className="calendar-view-rail" role="group" aria-label="日历视图">
             {(
               [
                 ["day", "日", Rows3],
@@ -524,6 +526,7 @@ export function CalendarPage() {
                 {label}
               </Button>
             ))}
+            </GlassRail>
           </div>
         }
       />

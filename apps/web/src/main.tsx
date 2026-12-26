@@ -3,6 +3,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 
+import { LensFilter } from "./lens-filter.js";
 import { App } from "./app.js";
 import { WorkspaceErrorBoundary } from "./error-boundary.js";
 import { InteractionProvider } from "./interaction-system.js";
@@ -10,6 +11,9 @@ import "./styles.css";
 import "./interaction-system.css";
 import "./admin-theme.css";
 import "./reference-interactions.css";
+import "./workspace-finish.css";
+import "./chat-controls.css";
+import "./control-motion.css";
 
 const queryClient = new QueryClient({
   mutationCache: new MutationCache({
@@ -38,6 +42,7 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
+    <LensFilter />
     <BrowserRouter>
       <QueryClientProvider client={queryClient}>
         <InteractionProvider><WorkspaceErrorBoundary><App /></WorkspaceErrorBoundary></InteractionProvider>

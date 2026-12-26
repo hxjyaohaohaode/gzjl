@@ -16,8 +16,9 @@ export function AiChatViewport({ children }: { children: ReactNode }) {
         top += parent.offsetTop + (parent.offsetParent?.clientTop ?? 0);
       }
       const mobileNav = document.querySelector<HTMLElement>(".app-mobile-nav");
-      const bottomInset = mobileNav?.getBoundingClientRect().height ?? 0;
-      const height = Math.max(320, (window.visualViewport?.height ?? window.innerHeight) - top - bottomInset - 16);
+      const navRect = mobileNav?.getBoundingClientRect();
+      const bottomInset = navRect?.height ? window.innerHeight - navRect.top : 0;
+      const height = Math.max(176, (window.visualViewport?.height ?? window.innerHeight) - top - bottomInset - 12);
       const value = `${Math.round(height)}px`;
       if (element.style.getPropertyValue("--ai-chat-height") !== value) element.style.setProperty("--ai-chat-height", value);
     };

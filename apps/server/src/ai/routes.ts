@@ -1,6 +1,6 @@
 import type { FastifyInstance, preHandlerHookHandler } from "fastify";
 import { z } from "zod";
-import { aiGenerationOptionsSchema } from "@workbench/shared";
+import { aiEffortSchema, aiGenerationOptionsSchema, AiProviderResponseError, chatEfforts } from "@workbench/shared";
 
 import { isAuthorized } from "../auth/authorization.js";
 import {
@@ -30,6 +30,7 @@ const requestSchema = z
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
     question: z.string().trim().min(2).max(2_000).optional(),
+    effort: aiEffortSchema.optional(),
     conversationId: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional(),
     pageContext: z
       .object({
@@ -39,6 +40,9 @@ const requestSchema = z
       .optional(),
   })
   .superRefine((value, context) => {
+    if (value.effort && value.taskType !== "assistant_chat") {
+      context.addIssue({ code: "custom", path: ["effort"], message: "思考强度仅用于对话。" });
+    }
     const from = new Date(value.from);
     const to = new Date(value.to);
     if (to <= from) {
@@ -137,6 +141,11 @@ export async function registerAiRoutes(
   authService: AuthService,
   authenticate: preHandlerHookHandler,
 ): Promise<void> {
+  // A member may see the available choices without reading owner-only settings.
+  app.get("/api/ai/chat-capabilities", { preHandler: authenticate }, async (request) => {
+    const provider = await configuration.resolveEffective(request.auth!.organizationId);
+    return { efforts: provider ? chatEfforts(provider) : [] };
+  });
   app.get(
     "/api/ai/reports",
     { preHandler: authenticate },
@@ -193,10 +202,14 @@ export async function registerAiRoutes(
           to: new Date(input.to),
           question: input.question,
           conversationId: input.conversationId,
+          effort: input.effort,
           pageContext: input.pageContext,
         });
         return reply.code(202).send({ job });
       } catch (error) {
+        if (error instanceof AiProviderResponseError) {
+          return reply.code(400).send({ error: "ai_effort_unsupported", message: error.message });
+        }
         if (error instanceof AiUnavailableError) {
           return reply.code(503).send({
             error: "ai_unavailable",

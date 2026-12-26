@@ -31,6 +31,21 @@ function completion() {
   return new Response(JSON.stringify({ id: "current-request", choices: [{ message: { content: JSON.stringify({ title: "实际任务测试", summary: "已完成验证。", highlights: [], risks: [], suggestions: [] }) } }], usage: { prompt_tokens: 20, completion_tokens: 30 } }));
 }
 
+it("forwards a chat choice to the active provider without changing the organization default", async () => {
+  const { db, job, readJob } = await setup();
+  await db.update(organizationAiSettings).set({ model: "gpt-5.2", generationOptions: { protocol: "responses", extraBody: { reasoning: { effort: "low" } } } });
+  await db.update(aiJobs).set({ taskType: "assistant_chat", scope: { effort: "high" } });
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    expect(body.reasoning).toEqual({ effort: "high" });
+    expect(body.input[1].content).not.toContain("effort");
+    return new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: JSON.stringify({ title: "对话", summary: "测试回复" }) }] }], usage: { input_tokens: 62, output_tokens: 15 } }));
+  });
+  await createAiJobProcessor(db, config, async () => false, fetcher)(job.id);
+  expect(await readJob()).toMatchObject({ status: "completed", inputTokens: 62, outputTokens: 15 });
+  expect((await db.select().from(organizationAiSettings))[0]?.generationOptions).toMatchObject({ extraBody: { reasoning: { effort: "low" } } });
+});
+
 it("preserves a completed paid report if notification preferences fail", async () => {
   const { db, job, readJob } = await setup();
   const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);

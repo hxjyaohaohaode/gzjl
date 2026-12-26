@@ -1,3 +1,4 @@
+import { reducedMotion } from "./motion-preference.js";
 import type { QueryClient } from "@tanstack/react-query";
 
 // Only DOM identity and operation state are retained, never input values,
@@ -60,9 +61,40 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
     if (!element || element.matches(":disabled,[aria-disabled=true]") || element.closest("fieldset:disabled")) return;
     register(element); origin = { element, at: performance.now() };
   };
+  // Coalesce pointer samples and paint only the card and control underneath
+  // the pointer. No per-card event subscriptions or React state updates.
+  let frame = 0;
+  let pointer: PointerEvent | undefined;
+  const light = () => {
+    frame = 0;
+    if (!pointer || !(pointer.target instanceof Element) || !pointer.target.isConnected || reducedMotion()) return;
+    const nodes = [
+      pointer.target.closest<HTMLElement>("[data-ui=card],.fx-disclosure,.fx-member-card,.fx-chart-surface,.app-utility-popover"),
+      pointer.target.closest<HTMLElement>("[data-ui=button],.app-nav-link,.ai-chat-input-surface,.fx-ai-actions button,.fold-send,.organization-tree-node"),
+    ];
+    const positions = nodes.flatMap(node => node ? [{ node, rect: node.getBoundingClientRect() }] : []);
+    for (const { node, rect } of positions) {
+      node.style.setProperty("--glow-x", Math.round(pointer.clientX - rect.left) + "px");
+      node.style.setProperty("--glow-y", Math.round(pointer.clientY - rect.top) + "px");
+    }
+    pointer = undefined;
+  };
+  const follow = (event: PointerEvent) => {
+    if (event.pointerType === "touch" || !event.isPrimary || event.buttons) return;
+    pointer = event;
+    if (!frame) frame = requestAnimationFrame(light);
+  };
   const press = (event: PointerEvent) => {
     const element = locate(event.target);
     if (!element || element.matches(":disabled,[aria-disabled=true],input,textarea,select") || element.closest("fieldset:disabled")) return;
+    if (event.button !== 0 || !event.isPrimary) return;
+    if (element.matches("[data-ui=button], .fx-ai-actions button, .fx-pagination button, .app-nav-link, .cycle-state-grid a, .fx-disclosure-head, .effort-trigger, .organization-tree-node") && !element.closest(".glass-rail") && !reducedMotion()) {
+      const rect = element.getBoundingClientRect();
+      // Keep a short wave alive after pointerup, including sub-frame taps.
+      element.dataset.ink = element.dataset.ink === "a" ? "b" : "a";
+      element.style.setProperty("--press-x", (event.clientX - rect.left) + "px");
+      element.style.setProperty("--press-y", (event.clientY - rect.top) + "px");
+    }
     element.dataset.pressed = "true";
     const release = () => { delete element.dataset.pressed; presses.delete(element); };
     clearTimeout(presses.get(element));
@@ -82,6 +114,7 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
   root.addEventListener("click", capture, true);
   root.addEventListener("submit", capture, true);
   root.addEventListener("pointerdown", press, true);
+  root.addEventListener("pointermove", follow, { passive: true });
   root.addEventListener("invalid", invalid, true);
   root.addEventListener("input", input, true);
   window.addEventListener("pointerup", releasePresses);
@@ -122,6 +155,8 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
     }
   });
   return () => {
+    cancelAnimationFrame(frame);
+    root.removeEventListener("pointermove", follow);
     observer.disconnect(); unsubscribe(); clearTimeout(statusTimer);
     timers.forEach(clearTimeout); timers.clear(); operations.clear();
     updates.forEach(clearTimeout); updates.clear();
@@ -131,7 +166,7 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
     root.removeEventListener("pointerdown", press, true); root.removeEventListener("invalid", invalid, true); root.removeEventListener("input", input, true);
     root.querySelectorAll<HTMLElement>("[data-interaction-id]").forEach((element) => {
       delete element.dataset.interactionId; delete element.dataset.interactionKind; delete element.dataset.operationState;
-      delete element.dataset.pressed; delete element.dataset.fieldState;
+      delete element.dataset.ink; delete element.dataset.pressed; delete element.dataset.fieldState;
       delete element.dataset.valueUpdated;
     });
   };

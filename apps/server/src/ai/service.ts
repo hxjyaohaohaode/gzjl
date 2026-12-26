@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { roundMoney } from "@workbench/shared";
+import { roundMoney, withChatEffort, type AiEffort } from "@workbench/shared";
 
 import { and, desc, eq, gt, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { Database } from "@workbench/db";
@@ -98,6 +98,7 @@ export interface AiReportRequest {
   scope: "self" | "team";
   from: Date;
   to: Date;
+  effort?: AiEffort | undefined;
   question?: string | undefined;
   conversationId?: string | undefined;
   pageContext?:
@@ -169,8 +170,10 @@ export class AiService {
     if (taskType === "salary_explanation" && !canViewOwnPayroll) {
       throw new AiPayrollAccessError();
     }
-    const provider = await this.configuration.resolveEffective(actor.organizationId);
-    if (!provider) throw new AiUnavailableError();
+    const configured = await this.configuration.resolveEffective(actor.organizationId);
+    if (!configured) throw new AiUnavailableError();
+    const effort = taskType === "assistant_chat" ? input.effort : undefined;
+    const provider = withChatEffort(configured, effort);
     const analysisActor =
       scope === "self"
         ? { ...actor, grants: actor.grants.filter((grant) => grant.scopeKind === "self") }
@@ -512,6 +515,7 @@ export class AiService {
       .update(
         JSON.stringify({
           sourceSummary,
+          ...(effort ? { effort } : {}),
           // Reports are returned only to the requesting member.  Including
           // that member in the key prevents two employees with coincidentally
           // identical (for example, empty) self summaries from reusing an
@@ -550,7 +554,7 @@ export class AiService {
         .limit(1);
       if (existing) return existing;
       await this.configuration.assertQuota(actor.organizationId, tx);
-      const [job] = await tx.insert(aiJobs).values({ organizationId: actor.organizationId, requestedBy: actor.membershipId, scope: { scope, from, to, permissionSnapshot: aiPermissionSnapshot(actor, scope), ...(question ? { question, conversationId, ...(pageContext ? { pageContext } : {}) } : {}) }, taskType, provider: provider.generationOptions.protocol, model: provider.model, promptTemplateVersion: "structured-work-intelligence-v6-provenance", inputHash, sourceSummary, maxAttempts: provider.maxAttempts, maxOutputTokens: provider.maxOutputTokens }).returning();
+      const [job] = await tx.insert(aiJobs).values({ organizationId: actor.organizationId, requestedBy: actor.membershipId, scope: { scope, from, to, ...(effort ? { effort } : {}), permissionSnapshot: aiPermissionSnapshot(actor, scope), ...(question ? { question, conversationId, ...(pageContext ? { pageContext } : {}) } : {}) }, taskType, provider: provider.generationOptions.protocol, model: provider.model, promptTemplateVersion: "structured-work-intelligence-v6-provenance", inputHash, sourceSummary, maxAttempts: provider.maxAttempts, maxOutputTokens: provider.maxOutputTokens }).returning();
       if (!job) throw new Error("Failed to create AI job");
       await tx.insert(outboxEvents).values({ organizationId: actor.organizationId, eventType: "ai.job.queued", entityType: "ai_job", entityId: job.id, entityVersion: 1, payload: { jobId: job.id } });
       return job;

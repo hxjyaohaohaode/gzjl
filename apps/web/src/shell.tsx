@@ -1,3 +1,9 @@
+import { ChatActivity, PromptBar } from "./chat-controls.js";
+import { useChatEffort } from "./use-chat-effort.js";
+import type { AiEffort } from "@workbench/shared";
+import { AnimatePresence } from "motion/react";
+import { FloatingPanel, SidePanel } from "./motion-surfaces.js";
+import { GlassRail } from "./glass-rail.js";
 import { AiFactAnswer } from "./lifecycle-workbench.js";
 import { workspacePage } from "./workspace-pages.js";
 import { WorkspaceTransition } from "./workspace-transition.js";
@@ -116,7 +122,14 @@ interface CopilotReportRecord {
     taskType: string;
     status: string;
     errorSummary: string | null;
+    queuedAt?: string;
+    startedAt?: string | null;
+    completedAt?: string | null;
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    sourceSummary?: { conversationHistory?: unknown[]; inputTruncated?: boolean; sources?: unknown[] };
     scope: {
+      effort?: AiEffort;
       scope: "self" | "team";
       question?: string;
       conversationId?: string;
@@ -561,6 +574,7 @@ export function AppShell({
   const copilotUpdateKey = copilotItems
     .map((item) => `${item.job.id}:${item.job.status}:${Boolean(item.report)}`)
     .join("|");
+  const copilotChoice = useChatEffort(pageCopilot.conversationId, contextOpen);
   const sendCopilot = useMutation({
     mutationFn: (input: { question: string; conversationId: string }) => {
       const to = new Date();
@@ -570,6 +584,7 @@ export function AppShell({
         method: "POST",
         body: {
           taskType: "assistant_chat",
+          ...(copilotChoice.effort ? { effort: copilotChoice.effort } : {}),
           scope: canUseTeamCopilot ? contextScope : "self",
           question: input.question.trim(),
           conversationId: input.conversationId,
@@ -710,7 +725,7 @@ export function AppShell({
       <a className="skip-link" href="#main-content">
         跳到主要内容
       </a>
-      {commandOpen ? (
+      <AnimatePresence>{commandOpen ? (
         <CommandPalette
           items={visibleNavigation}
           membershipId={me.user.membershipId}
@@ -718,7 +733,7 @@ export function AppShell({
           onAppearance={() => setSettingsOpen(true)}
           onClose={() => setCommandOpen(false)}
         />
-      ) : null}
+      ) : null}</AnimatePresence>
       <aside
         aria-label="主导航"
         className={cn(
@@ -738,15 +753,15 @@ export function AppShell({
           sidebarTouchStartX.current = event.touches[0]?.clientX ?? null;
         }}
       >
-        <div className="app-sidebar-brand flex h-[76px] items-center gap-3 px-5">
-          <div className="app-brand-mark grid size-10 place-items-center rounded-[14px] bg-[var(--accent)] text-[var(--accent-foreground)]">
-            <Clock3 size={20} />
+        <div className="app-sidebar-brand flex h-[52px] items-center gap-2 px-4">
+          <div className="app-brand-mark grid size-[29px] shrink-0 place-items-center rounded-[10px] bg-[var(--accent)] text-[var(--accent-foreground)]">
+            <Clock3 size={16} />
           </div>
           <div className="app-sidebar-copy min-w-0">
-            <p className="truncate text-[15px] font-extrabold tracking-[-0.035em]">
+            <p className="truncate text-[14px] font-bold tracking-[-0.035em]">
               时序 · 工作智能
             </p>
-            <p className="app-brand-subtitle mt-0.5 truncate text-[11px] font-medium">
+            <p className="app-brand-subtitle truncate text-[10px] font-medium">
               以事实，推进工作
             </p>
           </div>
@@ -1013,6 +1028,16 @@ export function AppShell({
               <Plus size={15} />
               记录工作
             </Button>
+            <div className="utility-buttons" role="group" aria-label="快捷工具"
+              onKeyDown={event => {
+                if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+                const buttons = [...event.currentTarget.querySelectorAll("button")];
+                const at = buttons.findIndex(button => button === event.target);
+                const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+                  : (at + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+                event.preventDefault();
+                buttons[next]?.focus();
+              }}>
             <Button
               aria-expanded={contextOpen}
               aria-label="打开 AI 上下文"
@@ -1062,8 +1087,9 @@ export function AppShell({
             >
               <Settings size={18} />
             </Button>
-            {notificationsOpen ? (
-              <div className="app-utility-popover fx-notification-center absolute right-0 top-12 z-50 w-[min(92vw,400px)] rounded-[18px] border border-[var(--border)] bg-[var(--surface-raised)] p-3 shadow-[var(--shadow-float)]">
+            </div>
+            <AnimatePresence>{notificationsOpen ? (
+              <FloatingPanel key="notifications" className="app-utility-popover fx-notification-center absolute right-0 top-12 z-50 w-[min(92vw,400px)] rounded-[18px] border border-[var(--border)] bg-[var(--surface-raised)] p-3 shadow-[var(--shadow-float)]">
                 <div className="flex items-center justify-between gap-3 px-1 pb-2">
                   <p className="font-bold">通知中心</p>
                   <div className="flex items-center gap-2">
@@ -1173,10 +1199,10 @@ export function AppShell({
                 {notificationResults.error && notificationSearch && <p role="alert" className="fx-filter-error">{notificationResults.error.message}</p>}
                 <CollectionPager total={notificationItems.length} page={notificationPage} size={6} onChange={setNotificationPage} label="通知分页" />
                 <p className="fx-notification-hint">按组织时区筛选，最多展示最近 100 条匹配通知。</p>
-              </div>
+              </FloatingPanel>
             ) : null}
             {settingsOpen ? (
-              <div className="app-utility-popover absolute right-0 top-12 z-50 w-[min(92vw,20rem)] rounded-[18px] border border-[var(--border)] bg-[var(--surface-raised)] p-4 shadow-[var(--shadow-float)]">
+              <FloatingPanel key="appearance" className="app-utility-popover absolute right-0 top-12 z-50 w-[min(92vw,20rem)] rounded-[18px] border border-[var(--border)] bg-[var(--surface-raised)] p-4 shadow-[var(--shadow-float)]">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-sm font-bold">外观设置</p>
                   <span role="status" className="text-xs text-[var(--text-muted)]">
@@ -1187,7 +1213,7 @@ export function AppShell({
                 <label className="mt-4 block text-xs font-semibold text-[var(--text-muted)]">
                   主题
                 </label>
-                <div className="mt-2 grid grid-cols-3 gap-2">
+                <GlassRail role="group" className="setting-rail" aria-label="主题">
                   {(["system", "light", "dark"] as const).map((value) => (
                     <Button
                       key={value}
@@ -1203,15 +1229,15 @@ export function AppShell({
                           : "深色"}
                     </Button>
                   ))}
-                </div>
-                <p className="mt-4 text-xs font-semibold text-[var(--text-muted)]">信息密度</p>
-                <div className="mt-2 grid grid-cols-2 gap-2" aria-label="信息密度">
+                </GlassRail>
+                <p className="mt-3 text-xs font-semibold text-[var(--text-muted)]">信息密度</p>
+                <GlassRail role="group" className="setting-rail" aria-label="信息密度">
                   {(["comfortable", "compact"] as const).map((value) => (
                     <Button key={value} aria-pressed={density === value} onClick={() => setDensity(value)} size="compact" variant={density === value ? "primary" : "secondary"}>
                       {value === "comfortable" ? "舒适" : "紧凑"}
                     </Button>
                   ))}
-                </div>
+                </GlassRail>
                 <MotionSettings />
                 <div className="mt-4">
                   <p className="text-xs font-semibold text-[var(--text-muted)]">
@@ -1224,12 +1250,12 @@ export function AppShell({
                     />
                   </div>
                 </div>
-              </div>
-            ) : null}
+              </FloatingPanel>
+            ) : null}</AnimatePresence>
           </div>
         </header>
         <main
-          className="app-main w-full px-4 py-6 md:px-7 md:py-8 xl:px-9"
+          className="app-main w-full px-3 py-4 md:px-6 md:py-5 xl:px-7"
           id="main-content"
         >
           <WorkspaceOrientation me={me} />
@@ -1248,11 +1274,11 @@ export function AppShell({
           type="button"
         />
       ) : null}
-      {contextOpen ? (
-        <aside
+      <AnimatePresence>{contextOpen ? (
+        <SidePanel
           aria-label="AI 上下文面板"
           className="app-context-panel fixed inset-x-0 bottom-0 top-[4.75rem] z-50 overflow-y-auto p-5 lg:inset-y-0 lg:left-auto lg:top-[76px] lg:w-[340px]"
-          ref={contextPanelRef}
+          panelRef={contextPanelRef}
           role="dialog"
           aria-modal="true"
           tabIndex={-1}
@@ -1314,12 +1340,13 @@ export function AppShell({
                       {item.job.scope.question || "页面分析"}
                     </div>
                     <div className="max-w-[94%] rounded-2xl rounded-bl-md bg-[var(--surface-subtle)] px-3 py-2.5 text-sm leading-6">
+                      <ChatActivity key={item.job.status} job={item.job} answered={!!item.report} />
                       {(item.report ? <AiFactAnswer reportId={item.report.id} text={item.report.summary} conversationId={pageCopilot.conversationId} scope={contextScope} /> : null) ??
                         (item.job.status === "failed"
                           ? item.job.errorSummary || "本次回答生成失败。"
                           : item.job.status === "cancelled"
                             ? "本次对话已取消。"
-                            : "正在根据最新授权事实生成回答…")}
+                            : null)}
                       {!item.report &&
                       ["queued", "running"].includes(item.job.status) ? (
                         <Button className="mt-2" disabled={cancelCopilot.isPending} onClick={() => cancelCopilot.mutate(item.job.id)} size="compact" variant="secondary">取消生成</Button>
@@ -1370,25 +1397,9 @@ export function AppShell({
                 if (contextQuestion.trim().length >= 2 && !sendCopilot.isPending) sendCopilot.mutate({ question: contextQuestion, conversationId: pageCopilot.conversationId });
               }}
             >
-              <textarea
-                aria-label="向页面 AI 提问"
-                className="min-h-24 w-full resize-y rounded-xl bg-[var(--surface-subtle)] px-3 py-3 text-sm leading-6 outline-none transition focus:ring-2 focus:ring-[var(--accent)]"
-                maxLength={2_000}
-                onChange={(event) => setContextQuestion(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && contextQuestion.trim().length >= 2 && !sendCopilot.isPending) { event.preventDefault(); sendCopilot.mutate({ question: contextQuestion, conversationId: pageCopilot.conversationId }); } }}
-                placeholder="询问当前页面的进展、异常或下一步"
-                value={contextQuestion}
-              />
-              <Button
-                className="mt-2 w-full"
-                disabled={
-                  contextQuestion.trim().length < 2 || sendCopilot.isPending
-                }
-                type="submit"
-              >
-                <ArrowUpRight size={15} />
-                {sendCopilot.isPending ? "正在提交…" : "发送"}
-              </Button>
+              <PromptBar label="向页面 AI 提问" question={contextQuestion} onChange={setContextQuestion}
+                choice={copilotChoice} conversationId={pageCopilot.conversationId} delivery={sendCopilot}
+                placeholder="询问本页进展或下一步" />
             </form>
             {copilotError ? (
               <div className="mt-3 text-sm leading-6 text-[var(--danger)]" role="alert">
@@ -1418,11 +1429,11 @@ export function AppShell({
               <ArrowUpRight size={13} />
             </button>
           </div>
-        </aside>
-      ) : null}
-      <nav
+        </SidePanel>
+      ) : null}</AnimatePresence>
+      <GlassRail as="nav"
         aria-label="移动端主导航"
-        className="app-mobile-nav fixed inset-x-0 bottom-0 z-20 grid border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_94%,transparent)] px-2 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
+        className="app-mobile-nav fixed z-20 grid lg:hidden"
         style={{
           gridTemplateColumns: `repeat(${mobileNavigation.length}, minmax(0, 1fr))`,
         }}
@@ -1433,7 +1444,7 @@ export function AppShell({
             <NavLink
               className={({ isActive }) =>
                 cn(
-                  "relative flex min-h-[64px] flex-col items-center justify-center gap-1 text-[10px] font-semibold",
+                  "relative flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold",
                   isActive
                     ? "text-[var(--accent-strong)]"
                     : "text-[var(--text-muted)]",
@@ -1445,13 +1456,8 @@ export function AppShell({
             >
               {({ isActive }) => (
                 <>
-                  <span
-                    className={cn(
-                      "grid size-7 place-items-center rounded-lg",
-                      isActive && "bg-[var(--accent-soft)]",
-                    )}
-                  >
-                    <Icon size={18} strokeWidth={isActive ? 2.4 : 1.9} />
+                  <span className="grid place-items-center">
+                    <Icon size={20} strokeWidth={isActive ? 2.4 : 1.9} />
                   </span>
                   <span>{item.shortLabel}</span>
                 </>
@@ -1459,7 +1465,7 @@ export function AppShell({
             </NavLink>
           );
         })}
-      </nav>
+      </GlassRail>
     </div>
   );
 }

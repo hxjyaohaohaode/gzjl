@@ -2,7 +2,7 @@ import { and, eq, lt } from "drizzle-orm";
 import { z } from "zod";
 import { resolveOrganizationAiProvider, type Database, type AiDeploymentConfig } from "@workbench/db";
 import { aiJobs, aiReports, aiReportSources, notifications, outboxEvents } from "@workbench/db/schema";
-import { AiProviderResponseError, citedSourceIds, maximumAiRequestTimeoutMs, requestAiChatCompletion } from "@workbench/shared";
+import { AiProviderResponseError, aiEffortSchema, withChatEffort, citedSourceIds, maximumAiRequestTimeoutMs, requestAiChatCompletion } from "@workbench/shared";
 import { buildAiSystemPrompt } from "./ai-prompt.js";
 
 const aiOutputSchema = z.object({
@@ -53,8 +53,11 @@ export function createAiJobProcessor(db: Database, config: AiDeploymentConfig, n
     if (!claimed) return;
     let maxAttempts = job.maxAttempts;
     try {
-      const provider = await resolveOrganizationAiProvider(db, job.organizationId, config);
-      if (!provider) throw new AiProviderResponseError("组织 AI 已停用或密钥不可用，请检查组织配置与 Worker 的加密密钥。");
+      const configured = await resolveOrganizationAiProvider(db, job.organizationId, config);
+      if (!configured) throw new AiProviderResponseError("组织 AI 已停用或密钥不可用，请检查组织配置与 Worker 的加密密钥。");
+      // Recheck on execution and retry in case the owner changed models while queued.
+      const choice = job.taskType === "assistant_chat" ? (job.scope as { effort?: unknown }).effort : undefined;
+      const provider = withChatEffort(configured, aiEffortSchema.optional().parse(choice));
       maxAttempts = provider.maxAttempts;
       // Take URL, key, model and options from the same current configuration.
       const [active] = await db.update(aiJobs).set({ provider: provider.generationOptions.protocol, model: provider.model, maxOutputTokens: provider.maxOutputTokens, maxAttempts }).where(and(eq(aiJobs.id, job.id), eq(aiJobs.status, "running"), eq(aiJobs.attempt, attempt), eq(aiJobs.startedAt, startedAt))).returning({ id: aiJobs.id });

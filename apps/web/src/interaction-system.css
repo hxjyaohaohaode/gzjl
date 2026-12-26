@@ -53,11 +53,6 @@
 /* Navigation responds continuously without remounting editors or charts. */
 .app-sidebar, .app-sidebar + div { transition: width var(--motion-enter) var(--motion-ease), padding-left var(--motion-enter) var(--motion-ease); }
 .app-nav-link, .app-mobile-nav a, .workspace-section-link { position: relative; transition: background-color var(--motion-normal), color var(--motion-normal), box-shadow var(--motion-normal); }
-.workspace-section-nav { gap: .35rem; padding: .4rem; background: var(--surface-subtle); }
-.workspace-section-link { min-height: 44px; border-radius: .65rem; }
-.workspace-section-link[aria-current=page] { background: var(--surface); color: var(--accent-strong); box-shadow: 0 1px 4px color-mix(in srgb,var(--text) 8%,transparent), inset 0 0 0 1px var(--border); }
-.workspace-section-link[aria-current=page]:has(.workspace-selection-indicator) { background: transparent; box-shadow: none; }
-.workspace-selection-indicator { position: absolute; inset: 0; border-radius: inherit; background: var(--surface); box-shadow: 0 1px 4px color-mix(in srgb,var(--text) 8%,transparent), inset 0 0 0 1px var(--border); pointer-events: none; }
 .workspace-selection-label { position: relative; z-index: 1; }
 [data-ui=metric] { font-variant-numeric: tabular-nums; }
 [data-value-updated=true] { animation: workspace-value 850ms var(--motion-ease); }
@@ -78,10 +73,6 @@
   .app-main :where(.team-activity-summary,.reimbursement-summary,.calendar-month-day):hover { box-shadow: inset 0 0 0 1px color-mix(in srgb,var(--accent) 25%,transparent); }
 }
 [data-ui=loading] { position: relative; overflow: hidden; }
-.workspace-skeleton { display: grid; gap: .65rem; width: min(80%,24rem); margin-bottom: .65rem; }
-.workspace-skeleton i { height: .6rem; border-radius: 1rem; background: linear-gradient(100deg,var(--surface-subtle) 20%,var(--border) 50%,var(--surface-subtle) 80%); background-size: 220% 100%; animation: workspace-shimmer 1.7s ease-in-out infinite; }
-.workspace-skeleton i:nth-child(2) { width: 80%; }.workspace-skeleton i:nth-child(3) { width: 55%; }
-@keyframes workspace-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 [data-ui=error], [data-ui=empty] { animation: workspace-panel-in var(--motion-enter) var(--motion-ease); }
 .motion-settings { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--border); }
 .motion-settings legend { font-size: .75rem; font-weight: 650; color: var(--text-muted); }

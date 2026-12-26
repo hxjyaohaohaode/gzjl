@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CalendarClock } from "lucide-react";
 import { useState } from "react";
 import { Button, Card, CardHeader, CardContent } from "@workbench/ui";
 import type { WorkSubmissionPolicy } from "@workbench/shared";
@@ -11,7 +12,18 @@ export function WorkPolicyPanel({ editable = false }: { editable?: boolean }) {
   const [draft, setDraft] = useState<Policy | null>(null);
   const policy = draft ?? query.data;
   const save = useMutation({ mutationFn: () => api("/api/work-policy", { method: "PUT", body: { ...policy, expectedVersion: policy!.version } }), onSuccess: async () => { setDraft(null); await client.invalidateQueries({ queryKey: ["work-policy"] }); } });
-  if (!editable) return <details className="work-policy-notice"><summary>老板设置的提交与补录规则</summary>{query.data && typeof query.data.manualEntryLookbackDays === "number" ? <><p>手工补录：{query.data.manualEntryLookbackDays === 0 ? "仅组织时区的当天" : `最近 ${query.data.manualEntryLookbackDays} 天（从当前时刻回溯）`}。</p><p>{query.data.monthlyDeadlineEnabled ? `每条记录以开始时间所在月份归属，${query.data.followingMonth ? "次月" : "当月"}${query.data.deadlineDay === "last" ? "最后一天" : `${query.data.deadlineDay}日（不足该日取月末）`} ${query.data.deadlineTime} 截止；过时不能补录、恢复或提交该月历史内容。` : "尚未设置每月提交截止时间。"} 时区：{query.data.timezone}。未来内容保存为计划；异常通过有留痕的更正申请处理。</p></> : <p role="status">{query.isError ? "规则读取失败，请刷新后重试。" : "正在读取提交规则…"}</p>}</details>;
+  if (!editable) {
+    const rule = query.data;
+    return <div className="work-rule">
+      <h3><CalendarClock size={15} />提交与补录规则</h3>
+      {rule && typeof rule.manualEntryLookbackDays === "number" ? <>
+        <p><b>手工补录</b> {rule.manualEntryLookbackDays === 0 ? "仅组织时区当天" : `从现在起回溯 ${rule.manualEntryLookbackDays} 天`} · {rule.timezone}</p>
+        <p>{rule.monthlyDeadlineEnabled
+          ? `按开始月份归属，${rule.followingMonth ? "次月" : "当月"}${rule.deadlineDay === "last" ? "最后一天" : ` ${rule.deadlineDay} 日（不足取月末）`} ${rule.deadlineTime} 截止，逾期无法补录、恢复或提交。`
+          : "未设月度截止时间。"}未来记录存为计划，异常请提交更正申请。</p>
+      </> : <p role="status">{query.isError ? "规则读取失败，请刷新后重试。" : "正在读取提交规则…"}</p>}
+    </div>;
+  }
   return <Card className="work-policy-panel"><CardHeader><h2>老板设置 · 最晚提交与补录期限</h2></CardHeader><CardContent>
     {query.isError ? <p role="alert">{query.error.message}<Button variant="ghost" onClick={() => void query.refetch()}>重新读取</Button></p> : policy && typeof policy.manualEntryLookbackDays === "number" ? <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       <div className="work-policy-grid">

@@ -1,4 +1,5 @@
 import { AlertCircle, LoaderCircle } from "lucide-react";
+import { ParticleField } from "./particle-field.js";
 import { cloneElement, isValidElement, useId, type HTMLAttributes, type ReactNode } from "react";
 import { Button } from "@workbench/ui";
 
@@ -68,9 +69,7 @@ export function EmptyState({
 }) {
   return (
     <div data-ui="empty" className="app-empty-state flex min-h-64 flex-col items-center justify-center px-6 py-12 text-center">
-      <div className="grid size-12 place-items-center rounded-2xl bg-[var(--surface-subtle)] text-[var(--text-muted)]">
-        {icon}
-      </div>
+      <div className="empty-mark"><ParticleField /><span>{icon}</span></div>
       <h2 className="mt-4 font-bold">{title}</h2>
       <p className="mt-2 max-w-md text-sm leading-6 text-[var(--text-muted)]">
         {description}
@@ -100,10 +99,9 @@ export function ErrorMessage({ error, onRetry, retrying = false }: { error: unkn
 export function LoadingBlock() {
   return (
     <div data-ui="loading" role="status" aria-live="polite" className="flex min-h-48 flex-col items-center justify-center gap-3 text-sm text-[var(--text-muted)]">
-      <div className="workspace-skeleton" aria-hidden="true"><i /><i /><i /></div>
-      <span className="grid size-9 place-items-center rounded-xl bg-[var(--surface-subtle)] text-[var(--accent-strong)]">
+      <div className="empty-mark workspace-skeleton" aria-hidden="true"><ParticleField loading /><span>
         <LoaderCircle className="animate-spin" size={17} />
-      </span>
+      </span></div>
       正在加载真实数据…
     </div>
   );

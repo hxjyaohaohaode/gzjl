@@ -1,3 +1,5 @@
+import { reducedMotion } from "./motion-preference.js";
+import { GlassRail } from "./glass-rail.js";
 import { AnimatePresence, motion, useIsPresent, type HTMLMotionProps } from "motion/react";
 import { ArrowUpRight, ChevronLeft, Pause, Play, RotateCcw, Search } from "lucide-react";
 import { forwardRef, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
@@ -12,6 +14,23 @@ import { pageSlice, shiftVisualDay, swimDomain, swimRows, visualDate, visualDura
 const narrowQuery = "(max-width: 767px)";
 const subscribeNarrow = (notify: () => void) => { const query = window.matchMedia(narrowQuery); query.addEventListener("change", notify); return () => query.removeEventListener("change", notify); };
 const isNarrow = () => window.matchMedia(narrowQuery).matches;
+
+// A radial response follows the selected time across the grid without
+// altering data colours, cell geometry, or keyboard selection.
+function pulseHours(cell: HTMLElement, row: number, column: number) {
+  if (reducedMotion()) return;
+  const grid = cell.closest(".fx-heat");
+  if (!grid) return;
+  for (const dot of grid.querySelectorAll<HTMLElement>("[data-cell-index]")) {
+    const index = Number(dot.dataset.cellIndex);
+    const radius = Math.hypot(Math.floor(index / 24) - row, (index % 24) - column);
+    if (radius > 4.2) continue;
+    for (const animation of dot.getAnimations()) if (animation.id === "hour-pulse") animation.cancel();
+    const energy = 1 - radius / 5;
+    dot.animate([{ transform: "none" }, { transform: "translateY(-" + 4 * energy + "px) scale(" + (1 + .12 * energy) + ")", offset: .36 }, { transform: "none" }],
+      { id: "hour-pulse", duration: 370, delay: radius * 48, easing: "cubic-bezier(.25,.55,.32,1)" });
+  }
+}
 
 function FloatingReadout({ id, anchor, children }: { id: string; anchor: { x: number; y: number }; children: ReactNode }) {
   const { reduced } = useMotionPreference();
@@ -102,7 +121,7 @@ export function WorkHeatmap({ records, lastDay = visualDate(new Date(), getOrgan
     return { date, seconds: records.filter((record) => record.recordKind !== "plan" && record.startAt && visualDate(record.startAt, timezone) === date).reduce((sum, record) => sum + (record.netSeconds ?? 0), 0) };
   });
   return <section className="fx-chart-surface fx-heat-surface" aria-label={title}>
-    <header className="fx-surface-heading"><div><h2>{title}</h2><p>近 7 天 · 记录覆盖的小时，计划不计入热力</p></div><div className="fx-segmented" aria-label="热力图视图">{(["heat", "trend"] as const).map((value) => <button type="button" aria-pressed={mode === value} key={value} onClick={() => setMode(value)}>{value === "heat" ? "热力" : "趋势"}</button>)}</div></header>
+    <header className="fx-surface-heading"><div><h2>{title}</h2><p>近 7 天 · 记录覆盖的小时，计划不计入热力</p></div><GlassRail className="fx-segmented" role="group" aria-label="热力图视图">{(["heat", "trend"] as const).map((value) => <button type="button" aria-pressed={mode === value} key={value} onClick={() => setMode(value)}>{value === "heat" ? "热力" : "趋势"}</button>)}</GlassRail></header>
     {mode === "trend" ? <PulseTrend points={points} label="当日开始记录的净工时" onSelect={setDayDetail} /> : <div className="fx-heat-scroll"><div className="fx-heat" role="grid" aria-label="日期与小时工作热力" onPointerLeave={() => { if (!keyboardControl.current) setActive(null); setTooltip(null); }} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) keyboardControl.current = false; }}>
       <div className="fx-heat-hours" aria-hidden="true"><span />{Array.from({ length: 24 }, (_, hour) => <span className={selected?.hour === hour ? "is-cross" : ""} key={hour}>{hour % 3 === 0 ? String(hour).padStart(2, "0") : ""}</span>)}</div>
       {Array.from({ length: 7 }, (_, row) => <div className="fx-heat-row" role="row" key={row}><button className="fx-heat-day" type="button" onClick={() => setDayDetail(cells[row * 24]!.date)} aria-label={`查看 ${cells[row * 24]!.date} 全天记录`}>{cells[row * 24]!.date.slice(5)}<small>{new Intl.DateTimeFormat("zh-CN", { weekday: "short" }).format(new Date(`${cells[row * 24]!.date}T12:00:00`))}</small></button>
@@ -111,7 +130,7 @@ export function WorkHeatmap({ records, lastDay = visualDate(new Date(), getOrgan
           aria-label={`${cell.date} ${String(cell.hour).padStart(2, "0")}:00，${cell.count} 条工作记录覆盖`} aria-selected={fixed === row * 24 + column}
           onPointerEnter={(event) => { if (keyboardControl.current) return; setActive(row * 24 + column); if (event.pointerType === "mouse") { const box = event.currentTarget.getBoundingClientRect(); setTooltip({ index: row * 24 + column, x: Math.max(8, Math.min(window.innerWidth - 278, box.left - 100)), y: Math.max(8, Math.min(window.innerHeight - 180, box.bottom + 10)) }); } }}
           onPointerMove={(event) => { if (keyboardControl.current && (event.movementX || event.movementY)) { keyboardControl.current = false; setActive(row * 24 + column); } }}
-          onPointerDown={() => { keyboardControl.current = false; setActive(row * 24 + column); }} onFocus={() => setActive(row * 24 + column)} onClick={() => setFixed((value) => value === row * 24 + column ? null : row * 24 + column)}
+          onPointerDown={() => { keyboardControl.current = false; setActive(row * 24 + column); }} onFocus={() => setActive(row * 24 + column)} onClick={event => { pulseHours(event.currentTarget, row, column); setFixed((value) => value === row * 24 + column ? null : row * 24 + column); }}
           onKeyDown={(event) => { keyboardControl.current = true; setActive(row * 24 + column); setTooltip(null); const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -24, ArrowDown: 24 }; const delta = moves[event.key]; if (delta !== undefined) { event.preventDefault(); const next = Math.max(0, Math.min(167, row * 24 + column + delta)); event.currentTarget.closest(".fx-heat")?.querySelector<HTMLButtonElement>(`[data-cell-index="${next}"]`)?.focus(); } if (event.key === "Escape") setFixed(null); }} />)}
       </div>)}
     </div></div>}

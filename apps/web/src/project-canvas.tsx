@@ -1,3 +1,4 @@
+import { GlassRail } from "./glass-rail.js";
 import { reducedMotion, useMotionPreference } from "./motion-preference.js";
 import { motion } from "motion/react";
 import {
@@ -558,7 +559,7 @@ export default function ProjectCanvas({
     >
       <div className="project-canvas-heading">
         <div><Layers size={16} /><strong>项目结构</strong><span>{nodes.length}{nodes.length !== allNodes.length ? ` / ${allNodes.length}` : ""} 个节点</span></div>
-        <div className="project-canvas-orientation" role="group" aria-label="画布排布方向"><button type="button" aria-pressed={direction === "horizontal"} onClick={() => setDirection("horizontal")}>横向</button><button type="button" aria-pressed={direction === "vertical"} onClick={() => setDirection("vertical")}>纵向</button></div>
+        <GlassRail className="project-canvas-orientation fx-segmented" role="group" aria-label="画布排布方向"><button type="button" aria-pressed={direction === "horizontal"} onClick={() => setDirection("horizontal")}>横向</button><button type="button" aria-pressed={direction === "vertical"} onClick={() => setDirection("vertical")}>纵向</button></GlassRail>
       </div>
       <div className="project-canvas-stage" ref={canvasRootRef} onKeyDownCapture={(event) => {
         const target = event.target as HTMLElement;
