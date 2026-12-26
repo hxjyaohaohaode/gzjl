@@ -34,7 +34,8 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
+  // The annual iframe is an independent document. It must never replace the offline SPA shell.
+  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/yearbook/")) return;
 
   if (request.mode === "navigate") {
     event.respondWith(

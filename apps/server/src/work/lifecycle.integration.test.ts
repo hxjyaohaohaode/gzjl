@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@workbench/db";
-import { organizationOwners, organizations, orgMemberships, payrollAdjustments, payrollExportBatches, payrollExportProfiles, payrollRuns, users, workSessions, workSessionVersions } from "@workbench/db/schema";
+import { auditLogs, organizationOwners, organizations, orgMemberships, payrollAdjustments, payrollExportBatches, payrollExportProfiles, payrollRuns, users, workSessions, workSessionVersions } from "@workbench/db/schema";
 import { AnalyticsService, type AnalyticsActor } from "../analytics/service.js";
 import { PayrollService } from "../payroll/service.js";
 import { PayrollHandoffService } from "../payroll/handoff.js";
@@ -216,4 +216,24 @@ describe("full cycle facts, repair and immutable handoff", () => {
     await expect(f.handoff.report({ ...f.owner, organizationId: crypto.randomUUID() }, run.id)).rejects.toThrow();
   });
 
+});
+
+it("counts only this member's work actions in local days without exposing audit details", async () => {
+  const { db, actors, lifecycle } = await fixture();
+  const self = actors[1]!;
+  const event = (createdAt: string, action: string, actor = self) => ({
+    organizationId: actor.organizationId, actorMembershipId: actor.membershipId, action,
+    createdAt: new Date(createdAt), entityType: "test", reason: "private reason",
+  });
+  await db.insert(auditLogs).values([
+    event("2026-03-01T15:59:59Z", "work_session.created"),
+    event("2026-03-01T16:00:00Z", "work_session.submitted"),
+    event("2026-03-01T16:05:00Z", "approval.approved"),
+    event("2026-03-02T16:05:00Z", "auth.password_reset_requested"),
+    event("2026-03-03T10:00:00Z", "approval.approved", actors[2]!),
+    event("2026-04-01T00:00:00Z", "approval.returned"),
+  ]);
+  const result = await lifecycle.ownActivity({ ...self, timezone: "Asia/Shanghai" },
+    new Date("2026-03-01T00:00:00Z"), new Date("2026-04-01T00:00:00Z"));
+  expect(result).toEqual({ joinedAt: expect.any(Date), days: 2, reviews: 1 });
 });

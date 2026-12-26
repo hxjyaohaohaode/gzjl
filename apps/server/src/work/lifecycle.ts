@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { Database } from "@workbench/db";
-import { approvalActions, approvalRequests, attachmentLinks, attachments, compensationPlans, compensationPlanVersions, organizations, orgMemberships, payPeriods, projectNodes, projects, users, timerStates, workBreaks, workSessions, workSessionProjectLinks, workSessionVersions } from "@workbench/db/schema";
+import { approvalActions, approvalRequests, attachmentLinks, attachments, auditLogs, compensationPlans, compensationPlanVersions, organizations, orgMemberships, payPeriods, projectNodes, projects, users, timerStates, workBreaks, workSessions, workSessionProjectLinks, workSessionVersions } from "@workbench/db/schema";
 import type { FastifyInstance, preHandlerHookHandler } from "fastify";
 import { z } from "zod";
 import type { AnalyticsActor, AnalyticsService } from "../analytics/service.js";
@@ -36,6 +36,34 @@ export class WorkLifecycleService {
     const items = rows.slice(0, input.limit);
     const last = items.at(-1);
     return { items, nextCursor: rows.length > input.limit && last ? `${last.startAt.toISOString()}|${last.id}` : null };
+  }
+
+  /** Retrospective of the signed-in member, including a reviewer in the team edition.
+   * Never expose audit payloads, identity/security events or other members' activity.
+   */
+  async ownActivity(actor: AnalyticsActor & { timezone: string }, from: Date, to: Date) {
+    const actions = [
+      "work_session.created", "work_session.draft_updated", "work_session.submitted",
+      "project.node_progress_reported_from_work", "project.node_self_claimed",
+      "approval.approved", "approval.returned",
+    ];
+    const [row] = await this.db.select({
+      joinedAt: orgMemberships.joinedAt,
+      days: sql<number>`count(distinct (timezone(${actor.timezone}, ${auditLogs.createdAt}))::date)::int`,
+      reviews: sql<number>`count(*) filter (where ${auditLogs.action} in ('approval.approved', 'approval.returned'))::int`,
+    }).from(orgMemberships)
+      .leftJoin(auditLogs, and(
+        eq(auditLogs.organizationId, actor.organizationId),
+        eq(auditLogs.actorMembershipId, orgMemberships.id),
+        eq(auditLogs.actorType, "user"),
+        inArray(auditLogs.action, actions),
+        gte(auditLogs.createdAt, from), lt(auditLogs.createdAt, to),
+      )).where(and(
+        eq(orgMemberships.id, actor.membershipId),
+        eq(orgMemberships.organizationId, actor.organizationId),
+        eq(orgMemberships.status, "active"),
+      )).groupBy(orgMemberships.id, orgMemberships.joinedAt);
+    return row ?? null;
   }
 
   async review(actor: AnalyticsActor, from: Date, to: Date) {
@@ -97,6 +125,12 @@ export async function registerLifecycleRoutes(app: FastifyInstance, service: Wor
   app.get("/api/analytics/records", { preHandler: authenticate }, (request) => {
     const query = range.safeExtend({ projectId: z.uuid().optional(), nodeId: z.uuid().optional(), memberId: z.uuid().optional(), orgUnitId: z.uuid().optional(), workTypeId: z.uuid().optional(), approvalState: z.enum(["not_requested", "pending_review", "approved", "returned", "locked"]).optional(), sourceType: z.enum(["manual", "timer", "import"]).optional(), limit: z.coerce.number().int().min(1).max(100).default(50), before: z.string().regex(/^[^|]+\|[a-f0-9-]{36}$/i).refine((v) => z.iso.datetime({ offset: true }).safeParse(v.split("|")[0]).success && z.uuid().safeParse(v.split("|")[1]).success).optional() }).parse(request.query);
     return service.records(request.auth!, query);
+  });
+  app.get("/api/work-reviews/me/activity", { preHandler: authenticate }, async (request, reply) => {
+    const query = range.parse(request.query);
+    reply.header("Cache-Control", "private, no-store");
+    const activity = await service.ownActivity(request.auth!, new Date(query.from), new Date(query.to));
+    return activity ?? reply.code(404).send({ error: "membership_not_found" });
   });
   app.get("/api/work-reviews/me", { preHandler: authenticate }, (request) => {
     const q = range.parse(request.query);

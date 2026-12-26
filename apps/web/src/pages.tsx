@@ -1,3 +1,4 @@
+import { AnnualEntry } from "./yearbook/Annual.js";
 import { reducedMotion } from "./motion-preference.js";
 import { CompactDisclosure, CollectionPager, StepForm, WorkspaceDialog } from "./reference-primitives.js";
 import { pageSlice, visualDate } from "./work-visualization-model.js";
@@ -3250,6 +3251,7 @@ export function HomePage({ me }: { me: Me }) {
   return (
     <div className="home-page">
       <PageHeader title={`${me.user.displayName}，今天好`} />
+      <AnnualEntry me={me} busy={!!activeTimer || timer.isPending} />
       <CycleOverview onboarding />
       <div className="home-layout">
         <section className="home-primary">
