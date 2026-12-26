@@ -38,5 +38,13 @@ test("account palette follows a second independent browser session and survives 
     await update({ accountId, accent: "#1f765c" });
     await expect.poll(() => accent(page)).toBe("#1f765c");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await hex.fill("#125599");
+    await page.reload();
+    await expect.poll(() => accent(page)).toBe("#125599");
+    await expect.poll(() => accent(second)).toBe("#125599");
+    await second.evaluate((id) => sessionStorage.setItem(`workbench-palette-draft:${id}`,
+      JSON.stringify({ revision: 0, accent: "#000000" })), accountId);
+    await second.reload();
+    await expect.poll(() => accent(second)).toBe("#125599");
   } finally { await second.close(); }
 });

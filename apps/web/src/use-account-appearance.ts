@@ -8,6 +8,9 @@ type Edit = { accent?: string; theme?: NonNullable<Appearance["theme"]> };
 const legacyOwner = "workbench-legacy-palette-owner";
 
 export function legacyPalette(me: Me): Edit | null {
+  // The original Render address is now an alternate entrance. A stale palette
+  // there must never initialize the account before the primary site is opened.
+  if (window.location.hostname.endsWith(".onrender.com")) return null;
   const owner = readPreference(legacyOwner);
   if (owner && owner !== me.user.id) return null;
   const accent = sanitizeAccent(readPreference("workbench-accent"));
@@ -20,19 +23,40 @@ export function legacyPalette(me: Me): Edit | null {
   return Object.keys(edit).length ? edit : null;
 }
 
+// Keep a pending change in this tab across reloads, including a reload while
+// the CSRF request is in flight. Do not replay it over a newer remote choice.
+function pendingPalette(key: string, revision: number): Edit | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    if (value?.revision !== revision) return null;
+    const edit: Edit = {};
+    if (typeof value.accent === "string" && /^#[0-9a-f]{6}$/i.test(value.accent)) edit.accent = value.accent;
+    if (value.theme === "light" || value.theme === "dark" || value.theme === "system") edit.theme = value.theme;
+    return Object.keys(edit).length ? edit : null;
+  } catch { return null; }
+}
+
 // AppShell is keyed by membership. A new identity gets a separate draft,
 // and outstanding responses can only patch the original account's cache.
 export function useAccountAppearance(me: Me) {
   const accountId = me.user.id;
   const client = useQueryClient();
   const [seed, setSeed] = useState(() => legacyPalette(me));
-  const [edit, setEdit] = useState<Edit | null>(null);
+  const pendingKey = `workbench-palette-draft:${accountId}`;
+  const [edit, setEdit] = useState<Edit | null>(() => pendingPalette(pendingKey, me.appearance?.revision ?? 0));
   const [ack, setAck] = useState(me.appearance);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   const server = (ack?.revision ?? 0) > (me.appearance?.revision ?? 0) ? ack : me.appearance;
   const theme = edit?.theme ?? server?.theme ?? seed?.theme ?? "light";
   const accent = sanitizeAccent(edit?.accent ?? server?.accent ?? seed?.accent);
+
+  useLayoutEffect(() => {
+    try {
+      if (edit) sessionStorage.setItem(pendingKey, JSON.stringify({ ...edit, revision: ack?.revision ?? 0 }));
+      else sessionStorage.removeItem(pendingKey);
+    } catch { /* Storage can be disabled. Saving to the account still works. */ }
+  }, [pendingKey, edit, ack?.revision]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -98,6 +122,7 @@ export function useAccountAppearance(me: Me) {
     theme, accent, failed, saving: supported && !failed && (saving || !!edit),
     change: (next: Edit) => {
       setFailed(false);
+      if (!edit) setAck(server);
       setEdit((current) => ({ ...current, ...next }));
     },
     retry: () => setFailed(false),
