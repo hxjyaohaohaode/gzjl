@@ -1,3 +1,5 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+
 import { and, desc, eq, gt, ilike, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { Database } from "@workbench/db";
 import {
@@ -52,21 +54,24 @@ export interface AnalyticsFilters {
   sourceTypes?: Array<"manual" | "timer" | "import"> | undefined;
 }
 
-function dateKey(at: Date, timezone: string): string {
-  return new Intl.DateTimeFormat("en-CA", {
+// Construct ICU formatters once per report. A year can require thousands of
+// hour boundaries, each with several probes. Never allocate a formatter per probe.
+function localClock(timezone: string) {
+  const day = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
-  }).format(at);
-}
-
-function hourKey(at: Date, timezone: string): number {
-  return Number(new Intl.DateTimeFormat("en-GB", {
+  });
+  const hour = new Intl.DateTimeFormat("en-GB", {
     timeZone: timezone,
     hour: "2-digit",
     hourCycle: "h23",
-  }).format(at));
+  });
+  return {
+    dateKey: day.format,
+    hourKey: (at: number | Date) => Number(hour.format(at)),
+  };
 }
 
 function addDateKey(value: string, days: number): string {
@@ -83,8 +88,9 @@ export function fillDailySeries(
 ): Array<{ date: string; seconds: number }> {
   const result: Array<{ date: string; seconds: number }> = [];
   const lastInstant = new Date(Math.max(from.getTime(), to.getTime() - 1));
-  const last = dateKey(lastInstant, timezone);
-  let cursor = dateKey(from, timezone);
+  const { dateKey } = localClock(timezone);
+  const last = dateKey(lastInstant);
+  let cursor = dateKey(from);
   while (cursor <= last && result.length <= 367) {
     result.push({ date: cursor, seconds: Math.round(values.get(cursor) ?? 0) });
     cursor = addDateKey(cursor, 1);
@@ -163,18 +169,24 @@ export function splitByLocalHour(
   interval: TimeInterval,
   timezone: string,
 ): Array<TimeInterval & { date: string; hour: number }> {
+  return splitHours(interval, localClock(timezone));
+}
+
+function splitHours(interval: TimeInterval, clock: ReturnType<typeof localClock>) {
   const segments: Array<TimeInterval & { date: string; hour: number }> = [];
   const end = interval.endAt.getTime();
   let cursor = interval.startAt.getTime();
-  const token = (at: number) => {
-    const date = new Date(at);
-    return `${dateKey(date, timezone)}:${hourKey(date, timezone)}`;
-  };
+  const token = (at: number) => `${clock.dateKey(at)}:${clock.hourKey(at)}`;
   while (cursor < end) {
     const currentToken = token(cursor);
     const probeEnd = Math.min(end, cursor + 3 * 3_600_000);
+    // Most local hours end on a UTC hour. Verify both sides first, then fall
+    // back to the original search for fractional offsets or a repeated hour.
+    const candidate = Math.min(end, (Math.floor(cursor / 3_600_000) + 1) * 3_600_000);
     let segmentEnd = end;
-    if (probeEnd < end || token(Math.max(cursor, probeEnd - 1)) !== currentToken) {
+    if (token(candidate - 1) === currentToken && (candidate === end || token(candidate) !== currentToken)) {
+      segmentEnd = candidate;
+    } else if (probeEnd < end || token(Math.max(cursor, probeEnd - 1)) !== currentToken) {
       let low = cursor + 1;
       let high = probeEnd;
       while (low < high) {
@@ -188,8 +200,8 @@ export function splitByLocalHour(
     segments.push({
       startAt,
       endAt: new Date(segmentEnd),
-      date: dateKey(startAt, timezone),
-      hour: hourKey(startAt, timezone),
+      date: clock.dateKey(startAt),
+      hour: clock.hourKey(startAt),
     });
     cursor = segmentEnd;
   }
@@ -260,7 +272,19 @@ export class AnalyticsService {
     const access = await this.buildAccessCondition(actor);
     const baseRows = await this.db
       .select({
-        session: workSessions,
+        // Long-range aggregates do not need the content or result of each session.
+        session: {
+          id: workSessions.id,
+          membershipId: workSessions.membershipId,
+          startAt: workSessions.startAt,
+          endAt: workSessions.endAt,
+          primaryProjectNodeId: workSessions.primaryProjectNodeId,
+          approvalStatus: workSessions.approvalStatus,
+          submissionStatus: workSessions.submissionStatus,
+          billableSeconds: workSessions.billableSeconds,
+          source: workSessions.source,
+          anomalyFlags: workSessions.anomalyFlags,
+        },
         displayName: users.displayName,
         orgUnitId: orgMemberships.orgUnitId,
         orgUnitName: orgUnits.name,
@@ -372,7 +396,10 @@ export class AnalyticsService {
     let totalSeconds = 0;
     let approvedSeconds = 0;
     let pendingSeconds = 0;
+    const clock = localClock(timezone);
+    let processed = 0;
     for (const row of rows) {
+      if (++processed % 64 === 0) await yieldToEventLoop();
       const productiveIntervals = clipIntervalsToRange(
         subtractBreaks(
           row.session.startAt,
@@ -397,7 +424,7 @@ export class AnalyticsService {
         pendingSeconds += sessionSeconds;
       }
       for (const interval of productiveIntervals) {
-        for (const segment of splitByLocalHour(interval, timezone)) {
+        for (const segment of splitHours(interval, clock)) {
           const seconds =
             (segment.endAt.getTime() - segment.startAt.getTime()) / 1_000;
           byDay.set(segment.date, (byDay.get(segment.date) ?? 0) + seconds);
@@ -454,7 +481,7 @@ export class AnalyticsService {
       approval.seconds += sessionSeconds;
       approval.count += 1;
       byApproval.set(row.session.approvalStatus, approval);
-      byHour[hourKey(productiveIntervals[0]!.startAt, timezone)]!.count += 1;
+      byHour[clock.hourKey(productiveIntervals[0]!.startAt)]!.count += 1;
 
       const jointKey = `${projectKey}\u0000${typeKey}`;
       const joint = projectWorkTypes.get(jointKey) ?? {
