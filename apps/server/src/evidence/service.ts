@@ -31,6 +31,7 @@ import { hasPermission } from "@workbench/shared";
 import type { AuthContext } from "../auth/service.js";
 import type { ServerConfig } from "../config.js";
 import { createS3CompatibleClient } from "../storage/s3-compatible-client.js";
+import { partBytes, UploadStage } from "./upload-stage.js";
 
 export type EvidenceVisibility = "private" | "management_only" | "project_visible";
 type Attachment = typeof attachments.$inferSelect;
@@ -85,6 +86,7 @@ interface ObjectStoreConfig {
   forcePathStyle: boolean;
   uploadIntegrityMode: "provider_checksum" | "download_sha256";
   signedUrlTtlSeconds: number;
+  relayDirectory?: string | undefined;
 }
 
 class ObjectStore {
@@ -144,6 +146,7 @@ class ObjectStore {
       }),
       requiredHeaders,
       supportsRelay: true,
+      ...(this.config.relayDirectory ? { relayPartBytes: partBytes } : {}),
       expiresInSeconds: this.config.signedUrlTtlSeconds,
     };
   }
@@ -151,7 +154,7 @@ class ObjectStore {
   async receiveUpload(objectKey: string, mimeType: string, sizeBytes: number, sha256: string, body: Readable) {
     // Validate before replacing any bytes in storage. A late retry of the
     // same version can therefore only write identical content.
-    const directory = await mkdtemp(join(tmpdir(), "workbench-evidence-"));
+    const directory = await mkdtemp(join(this.config.relayDirectory ?? tmpdir(), "workbench-evidence-"));
     const path = join(directory, "body");
     try {
       const hash = createHash("sha256");
@@ -167,14 +170,19 @@ class ObjectStore {
       if (received !== sizeBytes || hash.digest("hex") !== sha256) {
         throw new EvidenceValidationError("上传文件与登记的大小或 SHA-256 不一致，请重新选择原文件。");
       }
-      const file = createReadStream(path);
-      try {
-        await this.client.send(this.putCommand(objectKey, mimeType, sizeBytes, sha256, file));
-      } finally {
-        file.destroy();
-      }
+      await this.putFile(objectKey, mimeType, sizeBytes, sha256, path);
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  async putFile(objectKey: string, mimeType: string, sizeBytes: number, sha256: string, path: string) {
+    const file = createReadStream(path);
+    try {
+      await this.client.send(this.putCommand(objectKey, mimeType, sizeBytes, sha256, file),
+        { abortSignal: AbortSignal.timeout(25 * 60_000) });
+    } finally {
+      file.destroy();
     }
   }
 
@@ -317,11 +325,13 @@ function safeName(name: string): string {
 export class EvidenceService {
   private readonly store: ObjectStore | null;
   private readonly storageUnavailableReason: string | null;
+  readonly stage: UploadStage | null;
 
   constructor(
     private readonly db: Database,
     private readonly config: ServerConfig,
   ) {
+    this.stage = config.ATTACHMENT_RELAY_DIRECTORY ? new UploadStage(config.ATTACHMENT_RELAY_DIRECTORY) : null;
     const missingCredentialVariables = [
       ["S3_BUCKET", config.S3_BUCKET],
       ["S3_ACCESS_KEY_ID", config.S3_ACCESS_KEY_ID],
@@ -351,6 +361,7 @@ export class EvidenceService {
           forcePathStyle: config.S3_FORCE_PATH_STYLE,
           uploadIntegrityMode: config.S3_UPLOAD_INTEGRITY_MODE,
           signedUrlTtlSeconds: config.SIGNED_URL_TTL_SECONDS,
+          relayDirectory: config.ATTACHMENT_RELAY_DIRECTORY,
         })
       : null;
   }
@@ -679,6 +690,22 @@ export class EvidenceService {
       sizeBytes: attachment.sizeBytes,
       sha256: attachment.sha256,
     };
+  }
+
+  async stagedUpload(actor: AuthContext, id: string, version: number,
+    action: { type: "progress" } | { type: "append"; offset: number; body: Readable } | { type: "publish" }) {
+    if (!this.stage || !this.store) throw new EvidenceValidationError("分段上传暂不可用。");
+    const { attachment, objectKey, sizeBytes, sha256, mimeType } = await this.pendingFileUpload(actor, id);
+    if (attachment.version !== version || attachment.status !== "pending_upload" || sizeBytes > this.config.ATTACHMENT_MAX_BYTES) {
+      throw new EvidenceValidationError("上传任务已变化，请刷新后重试。");
+    }
+    if (action.type === "progress") return { offset: await this.stage.offset(objectKey) };
+    if (action.type === "append") return { offset: await this.stage.append(objectKey, sizeBytes, action.offset, action.body) };
+    const store = this.store;
+    const uploaded = await this.stage.publish(objectKey, sizeBytes, sha256,
+      (path) => store.putFile(objectKey, mimeType, sizeBytes, sha256, path));
+    if (!uploaded) await store.verify(objectKey, sizeBytes, sha256);
+    return { offset: sizeBytes };
   }
 
   async relayFileUpload(actor: AuthContext, attachmentId: string, version: number, contentLength: string | undefined, body: Readable) {

@@ -65,12 +65,12 @@ export async function registerRealtimeRoutes(
             // single scoped-refetch signal, avoiding N chart refreshes for one
             // logical action without exposing event payloads.
             const latest = events.at(-1)!;
-            socket.send(
-              JSON.stringify({
-                type: "organization.data.changed",
-                occurredAt: new Date(latest.createdAt).toISOString(),
-              }),
-            );
+            const type = events.some((event) => event.eventType !== "user.appearance.changed")
+              ? "organization.data.changed"
+              : events.some((event) => event.entityId === auth.userId) ? "user.appearance.changed" : null;
+            if (type) socket.send(JSON.stringify({
+              type, occurredAt: new Date(latest.createdAt).toISOString(),
+            }));
             cursor = { createdAt: latest.createdAt, id: latest.id };
           }
         })()

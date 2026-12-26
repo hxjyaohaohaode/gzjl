@@ -198,7 +198,15 @@ export interface PermissionGrant {
   scopeId: string | null;
 }
 
+export interface Appearance {
+  userId: string;
+  accent: string | null;
+  theme: "system" | "light" | "dark" | null;
+  revision: number;
+}
+
 export interface Me {
+  appearance?: Appearance | null;
   user: {
     id: string;
     membershipId: string;

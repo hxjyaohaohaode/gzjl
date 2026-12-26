@@ -10,6 +10,7 @@ export interface EvidenceUploadIntent {
   uploadUrl: string;
   requiredHeaders: Record<string, string>;
   supportsRelay?: boolean;
+  relayPartBytes?: number;
 }
 
 interface UploadOptions {
@@ -18,11 +19,16 @@ interface UploadOptions {
   signal?: AbortSignal;
 }
 
+function transientUploadError(error: unknown) {
+  return error instanceof TypeError ||
+    (error instanceof ApiError && [408, 429, 500, 502, 503, 504].includes(error.status));
+}
+
 export async function completeEvidenceUpload(attachmentId: string): Promise<void> {
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const result = await api<{ attachment: { status: string } }>(`/api/attachments/${attachmentId}/complete`, {
-        method: "POST",
+        method: "POST", timeoutMs: 30 * 60_000,
       });
       if (result.attachment.status !== "available") {
         throw new Error("文件尚未通过核验，暂不能作为提交证据；请检查文件或重新选择上传。");
@@ -31,15 +37,16 @@ export async function completeEvidenceUpload(attachmentId: string): Promise<void
     } catch (error) {
       // Completion is idempotent. Retry transport/server failures, never failed
       // integrity checks or a new upload intent (which would duplicate evidence).
-      const retryable = error instanceof TypeError ||
-        (error instanceof ApiError && [429, 500, 502, 503, 504].includes(error.status));
-      if (!retryable || attempt === 2) throw error;
+      if (!transientUploadError(error) || attempt === 2) throw error;
       await new Promise((resolve) => window.setTimeout(resolve, 500 * (attempt + 1)));
     }
   }
 }
 
 export async function putEvidenceFile(intent: EvidenceUploadIntent, file: File, options?: UploadOptions): Promise<void> {
+  if (intent.supportsRelay && intent.relayPartBytes && intent.relayPartBytes > 0) {
+    return putParts(intent.attachment, intent.relayPartBytes, file, options);
+  }
   const timeout = Math.min(15 * 60_000, Math.max(120_000, Math.ceil(file.size / 1_048_576) * 10_000));
   try {
     await putDirect(intent, file, timeout, options);
@@ -54,6 +61,41 @@ export async function putEvidenceFile(intent: EvidenceUploadIntent, file: File, 
     });
     options?.onProgress?.(100);
   }
+}
+
+async function putParts({ id, version }: EvidenceUploadIntent["attachment"], partBytes: number, file: File, options?: UploadOptions) {
+  const path = `/api/attachments/${id}/versions/${version}/parts`;
+  const opts = options?.signal ? { signal: options.signal } : {};
+  options?.onRelay?.();
+  // Re-read the remote offset on every retry. A lost response can mean that
+  // the last part is already durable. Never allocate a second attachment.
+  const retry = async (step: () => Promise<void>) => {
+    for (let attempt = 0; ; attempt++) {
+      options?.signal?.throwIfAborted();
+      try { return await step(); }
+      catch (error) {
+        if (options?.signal?.aborted || !transientUploadError(error) || attempt >= 3) throw error;
+        await new Promise((resolve) => window.setTimeout(resolve, 1500 * 2 ** attempt));
+      }
+    }
+  };
+  await retry(async () => {
+    let { offset } = await api<{ offset: number }>(path, { ...opts, cache: "no-store" });
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size) throw new Error("无法确认上传进度，请稍后重试。");
+    while (offset < file.size) {
+      const end = Math.min(offset + partBytes, file.size);
+      const next = await api<{ offset: number }>(path + "/" + offset, {
+        ...opts, method: "PUT", body: file.slice(offset, end), timeoutMs: 5 * 60_000,
+      });
+      if (next.offset !== end) throw new Error("上传进度不一致，请重试此文件。");
+      offset = end;
+      options?.onProgress?.(Math.floor(offset / file.size * 99));
+    }
+  });
+  await retry(async () => {
+    await api(path + "/publish", { ...opts, method: "POST", timeoutMs: 30 * 60_000 });
+  });
+  options?.onProgress?.(100);
 }
 
 async function putDirect(intent: EvidenceUploadIntent, file: File, timeout: number, options?: UploadOptions): Promise<void> {

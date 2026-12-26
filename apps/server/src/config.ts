@@ -61,6 +61,8 @@ const serverConfigSchema = z.object({
   S3_ACCESS_KEY_ID: z.string().min(1).optional(),
   S3_SECRET_ACCESS_KEY: z.string().min(1).optional(),
   S3_FORCE_PATH_STYLE: booleanString.default(false),
+  // A dedicated private, disk-backed directory enables same-origin resumable uploads.
+  ATTACHMENT_RELAY_DIRECTORY: z.string().min(1).optional(),
   S3_UPLOAD_INTEGRITY_MODE: z
     .enum(["provider_checksum", "download_sha256"])
     .default("download_sha256"),

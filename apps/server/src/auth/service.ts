@@ -10,6 +10,7 @@ import {
   outboxEvents,
   rolePermissions,
   sessions,
+  userAppearance,
   userCredentials,
   userTotpFactors,
   users,
@@ -1011,6 +1012,46 @@ export class AuthService {
       .where(eq(sessions.id, session.sessionId));
 
     return this.createContext(session);
+  }
+
+  async getAppearance(userId: string) {
+    const [row] = await this.db.select().from(userAppearance).where(eq(userAppearance.userId, userId));
+    return row ?? null;
+  }
+
+  async saveAppearance(context: AuthContext, patch: {
+    accent?: string | undefined;
+    theme?: "system" | "light" | "dark" | undefined;
+    initialize?: boolean | undefined;
+  }) {
+    const { userId, organizationId } = context;
+    const { accent, theme, initialize } = patch;
+    return this.db.transaction(async (tx) => {
+      // Only replace edited fields. Older devices may seed missing fields,
+      // even if another device signed in or changed the theme at the same time.
+      const [saved] = await tx.insert(userAppearance).values({ userId, accent, theme })
+        .onConflictDoUpdate({
+          target: userAppearance.userId,
+          set: {
+            accent: initialize ? sql`coalesce(${userAppearance.accent}, ${accent ?? null})` : accent,
+            theme: initialize ? sql`coalesce(${userAppearance.theme}, ${theme ?? null})` : theme,
+            revision: sql`${userAppearance.revision} + 1`,
+          },
+          setWhere: or(
+            accent ? (initialize ? isNull(userAppearance.accent) : sql`${userAppearance.accent} is distinct from ${accent}`) : undefined,
+            theme ? (initialize ? isNull(userAppearance.theme) : sql`${userAppearance.theme} is distinct from ${theme}`) : undefined,
+          ) ?? sql`false`,
+        }).returning();
+      if (!saved) {
+        const [existing] = await tx.select().from(userAppearance).where(eq(userAppearance.userId, userId));
+        return existing!;
+      }
+      await tx.insert(outboxEvents).values({
+        organizationId, eventType: "user.appearance.changed", entityType: "user",
+        entityId: userId, entityVersion: saved.revision, payload: {},
+      });
+      return saved;
+    });
   }
 
   async logout(token: string | undefined): Promise<void> {

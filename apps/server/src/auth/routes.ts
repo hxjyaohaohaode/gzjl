@@ -473,8 +473,32 @@ export async function registerAuthRoutes(
           }
         : null,
       permissions: request.auth?.grants ?? [],
+      appearance: await service.getAppearance(request.auth!.userId),
     }),
   );
+
+  // Keep this out of organization-wide invalidations. Only this account's
+  // other sessions need to refresh their palette.
+  const appearancePatch = z.strictObject({
+    accountId: z.uuid(),
+    accent: z.string().regex(/^#[0-9a-f]{6}$/i).toLowerCase().optional(),
+    theme: z.enum(["system", "light", "dark"]).optional(),
+    initialize: z.boolean().optional(),
+  }).refine((value) => value.accent !== undefined || value.theme !== undefined);
+  app.patch("/api/auth/appearance", {
+    preHandler: [app.csrfProtection, authenticate],
+  }, async (request, reply) => {
+    const parsed = appearancePatch.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: "invalid_appearance", message: "请选择有效的主题或六位十六进制颜色。" });
+    }
+    const input = parsed.data;
+    // A pending edit can outlive a logout/login in another tab.
+    if (input.accountId !== request.auth!.userId) {
+      return reply.code(409).send({ error: "account_changed", message: "账号已切换，请刷新后重试。" });
+    }
+    return service.saveAppearance(request.auth!, input);
+  });
 
   app.post(
     "/api/auth/sessions/revoke-others",

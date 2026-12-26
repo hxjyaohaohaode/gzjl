@@ -60,6 +60,22 @@ export const users = pgTable(
   (table) => [index("users_status_idx").on(table.status)],
 );
 
+// A missing field lets an older browser import its local choice once. Merely
+// signing in on a new device must never persist the default palette.
+export const userAppearance = pgTable(
+  "user_appearance",
+  {
+    userId: uuid("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+    accent: text("accent"),
+    theme: text("theme").$type<"system" | "light" | "dark">(),
+    revision: integer("revision").notNull().default(1),
+  },
+  (table) => [
+    check("user_appearance_accent", sql`${table.accent} ~ '^#[0-9a-f]{6}$'`),
+    check("user_appearance_theme", sql`${table.theme} IN ('system', 'light', 'dark')`),
+  ],
+);
+
 export const userCredentials = pgTable(
   "user_credentials",
   {

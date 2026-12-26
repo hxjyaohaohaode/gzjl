@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, preHandlerHookHandler } from "fastify";
+import { InvalidPart, UploadBusy } from "./upload-stage.js";
 import { Readable } from "node:stream";
 import { z } from "zod";
 
@@ -68,6 +69,12 @@ const referenceInput = z.discriminatedUnion("kind", [
 ]);
 
 function mapEvidenceError(error: unknown, reply: FastifyReply) {
+  if (error instanceof UploadBusy) {
+    return reply.header("retry-after", "3").code(503).send({ error: "upload_busy", message: "上传通道繁忙，已保留进度，请稍后继续。" });
+  }
+  if (error instanceof InvalidPart) {
+    return reply.code(409).send({ error: "invalid_part", message: error.message });
+  }
   if (error instanceof EvidenceNotFoundError) {
     return reply.code(404).send({ error: "evidence_not_found", message: error.message });
   }
@@ -87,6 +94,38 @@ export async function registerEvidenceRoutes(
 ) {
   await app.register(async (uploads) => {
     uploads.addContentTypeParser("application/octet-stream", (_request, stream, done) => done(null, stream));
+    if (service.stage) {
+      const stage = service.stage;
+      await stage.clean();
+      const cleanup = setInterval(() => {
+        void stage.clean().catch(() => app.log.warn("Could not clear expired upload parts"));
+      }, 30 * 60_000);
+      cleanup.unref();
+      uploads.addHook("onClose", async () => { clearInterval(cleanup); });
+      const parts = "/api/attachments/:attachmentId/versions/:version/parts";
+      uploads.get(parts, { preHandler: authenticate }, async (request, reply) => {
+        try {
+          const { attachmentId, version } = uploadVersionParams.parse(request.params);
+          reply.header("cache-control", "no-store");
+          return await service.stagedUpload(request.auth!, attachmentId, version, { type: "progress" });
+        } catch (error) { return mapEvidenceError(error, reply); }
+      });
+      uploads.put(parts + "/:offset", { onRequest: [app.csrfProtection, authenticate] }, async (request, reply) => {
+        if (!(request.body instanceof Readable)) return reply.code(415).send({ error: "invalid_upload_type" });
+        try {
+          const { attachmentId, version, offset } = uploadVersionParams.extend({
+            offset: z.coerce.number().int().nonnegative(),
+          }).parse(request.params);
+          return await service.stagedUpload(request.auth!, attachmentId, version, { type: "append", offset, body: request.body });
+        } catch (error) { return mapEvidenceError(error, reply); }
+      });
+      uploads.post(parts + "/publish", { preHandler: [app.csrfProtection, authenticate] }, async (request, reply) => {
+        try {
+          const { attachmentId, version } = uploadVersionParams.parse(request.params);
+          return await service.stagedUpload(request.auth!, attachmentId, version, { type: "publish" });
+        } catch (error) { return mapEvidenceError(error, reply); }
+      });
+    }
     uploads.put("/api/attachments/:attachmentId/versions/:version/upload", {
       onRequest: [app.csrfProtection, authenticate],
     }, async (request, reply) => {

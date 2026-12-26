@@ -15,6 +15,26 @@ describe("upload transport", () => {
   };
   const file = new File(["receipt"], "凭证.txt", { type: "text/plain" });
 
+  it("resumes from committed bytes after a lost ack and retries publication without resending data", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ offset: 0 }))
+      .mockResolvedValueOnce(json({ csrfToken: "test" }))
+      .mockRejectedValueOnce(new TypeError("connection lost"))
+      .mockResolvedValueOnce(json({ offset: 4 }))
+      .mockResolvedValueOnce(json({ offset: 7 }))
+      .mockResolvedValueOnce(json({}, 503))
+      .mockResolvedValueOnce(json({ offset: 7 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = putEvidenceFile({ ...target, relayPartBytes: 4 }, file);
+    await vi.runAllTimersAsync();
+    await result;
+    const path = "/api/attachments/proof-1/versions/2/parts";
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      path, "/api/auth/csrf", path + "/0", path, path + "/4", path + "/publish", path + "/publish",
+    ]);
+  });
+
   it("sends the original bytes and CSRF token to the same attachment version when direct fetch disconnects", async () => {
     const send = vi.fn<typeof fetch>()
       .mockRejectedValueOnce(new TypeError("Failed to fetch"))

@@ -54,8 +54,9 @@ test("real API, database and file bytes connect the employee and management work
   const employee = await employeeContext.newPage();
   inspectErrors(employee);
   const relayedPaths = new Set<string>();
+  const uploadSuffix = process.env.TEST_RESUMABLE === "1" ? "parts/0" : "upload";
   employee.on("response", (response) => {
-    if (response.request().method() === "PUT" && response.status() === 204) relayedPaths.add(new URL(response.url()).pathname);
+    if (response.request().method() === "PUT" && response.status() === (process.env.TEST_RESUMABLE === "1" ? 200 : 204)) relayedPaths.add(new URL(response.url()).pathname);
   });
   try {
     const token = new URLSearchParams(new URL(invitation.manualLink).hash.slice(1)).get("token");
@@ -125,7 +126,7 @@ test("real API, database and file bytes connect the employee and management work
     const png = proof.items.find((item: { originalName: string }) => item.originalName === imageName);
     const note = proof.items.find((item: { originalName: string }) => item.originalName === "交付说明.txt");
     expect(png).toMatchObject({ status: "available", kind: "file" });
-    expect(relayedPaths.has(`/api/attachments/${png.id}/versions/${png.version}/upload`)).toBe(true);
+    expect(relayedPaths.has(`/api/attachments/${png.id}/versions/${png.version}/${uploadSuffix}`)).toBe(true);
     expect(note).toMatchObject({ status: "available", kind: "file" });
     expect(await (await employee.request.get(`/api/attachments/${note.id}/open?mode=download`)).text()).toBe("手机工时附件验收");
     const tree = await call(owner.request, "GET", `/api/projects/${projectId}/tree`);
@@ -193,7 +194,7 @@ test("real API, database and file bytes connect the employee and management work
     const evidenceList = new URL((await intent).url()).pathname.replace("/upload-intent", "");
     await expect.poll(async () => (await call(employee.request, "GET", evidenceList)).items.map((item: { status: string }) => item.status)).toEqual(["available", "available"]);
     for (const item of (await call(employee.request, "GET", evidenceList)).items) {
-      expect(relayedPaths.has(`/api/attachments/${item.id}/versions/${item.version}/upload`)).toBe(true);
+      expect(relayedPaths.has(`/api/attachments/${item.id}/versions/${item.version}/${uploadSuffix}`)).toBe(true);
     }
     await employee.getByPlaceholder("粘贴简短文字证据、会议纪要、命令输出或说明…").fill(`交通发票${suffix}：128.35元`);
     await employee.getByRole("button", { name: "保存文字", exact: true }).click();

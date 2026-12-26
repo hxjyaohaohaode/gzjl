@@ -106,6 +106,10 @@ export function startRealtimeSync(
       lastMessageAt = Date.now();
       armWatchdog(connection, HEARTBEAT_TIMEOUT);
       if (message.type === "heartbeat") return;
+      if (message.type === "user.appearance.changed") {
+        void queryClient.invalidateQueries({ queryKey: ["me"], exact: true });
+        return;
+      }
       // Ready reconciles even the first connection: facts can change between
       // the initial HTTP query and the server establishing its event cursor.
       invalidate(message.type !== "realtime.ready");

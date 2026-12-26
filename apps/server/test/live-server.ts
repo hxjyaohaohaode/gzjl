@@ -1,5 +1,6 @@
 // Isolated acceptance runtime. Never connects to DATABASE_URL or real storage.
-import { readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -10,6 +11,7 @@ import { buildApp } from "../src/app.js";
 import { loadServerConfig } from "../src/config.js";
 import { SetupService } from "../src/setup/service.js";
 
+const stage = process.env.TEST_RESUMABLE === "1" ? await mkdtemp(resolve(tmpdir(), "workbench-live-parts-")) : undefined;
 const database = new PGlite();
 const migrations = resolve(import.meta.dirname, "../../../packages/db/drizzle");
 for (const file of (await readdir(migrations)).filter((name) => /^\d+_.+\.sql$/.test(name)).sort()) {
@@ -62,6 +64,7 @@ const config = loadServerConfig({
   S3_ENDPOINT: "http://127.0.0.1:3101", S3_BROWSER_ORIGIN: "http://127.0.0.1:3101",
   S3_REGION: "us-east-1", S3_BUCKET: "acceptance", S3_ACCESS_KEY_ID: "test-only",
   S3_SECRET_ACCESS_KEY: "test-only", S3_FORCE_PATH_STYLE: "true",
+  ...(stage ? { ATTACHMENT_RELAY_DIRECTORY: stage, ATTACHMENT_MAX_BYTES: "536870912" } : {}),
 });
 // Exercise the real authenticated settings routes without relaxing the public
 // endpoint validator or sending paid requests to an external AI provider.
@@ -78,6 +81,9 @@ await app.register(staticFiles, { root: resolve(import.meta.dirname, "../../web/
 app.setNotFoundHandler((request, reply) => request.url.startsWith("/api/")
   ? reply.code(404).send({ error: "not_found" }) : reply.sendFile("index.html"));
 await app.listen({ host: "127.0.0.1", port: 3100 });
-async function shutdown() { await app.close(); storage.close(); await database.close(); }
+async function shutdown() {
+  await app.close(); storage.close(); await database.close();
+  if (stage) await rm(stage, { recursive: true, force: true });
+}
 process.once("SIGTERM", () => void shutdown());
 process.once("SIGINT", () => void shutdown());

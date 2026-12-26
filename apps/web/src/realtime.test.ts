@@ -32,6 +32,14 @@ afterEach(() => {
 const first = () => TestSocket.instances[0]!;
 
 describe("realtime recovery", () => {
+  it("refreshes only the authenticated account for palette changes", () => {
+    cleanup = startRealtimeSync(client, status);
+    first().open();
+    first().message("user.appearance.changed");
+    vi.advanceTimersByTime(2_000);
+    expect(client.invalidateQueries).toHaveBeenCalledExactlyOnceWith({ queryKey: ["me"], exact: true });
+  });
+
   it("survives restricted cross-tab APIs and coalesces events", () => {
     vi.stubGlobal("BroadcastChannel", class { constructor() { throw new DOMException("Blocked", "SecurityError"); } });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("Blocked"); });

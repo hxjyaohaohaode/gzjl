@@ -244,6 +244,8 @@ export async function buildApp({
         reply.statusCode < 200 ||
         reply.statusCode >= 300 ||
         !path.startsWith("/api/") ||
+        // Partial bytes have not changed the evidence. Notify on completion only.
+        request.routeOptions.url?.startsWith("/api/attachments/:attachmentId/versions/") ||
         (path.startsWith("/api/auth/") && !isCredentialLifecycleWrite) ||
         path === "/api/realtime"
       ) {

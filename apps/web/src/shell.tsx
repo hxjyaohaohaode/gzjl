@@ -47,7 +47,7 @@ import {
 } from "./api.js";
 import type { RealtimeSyncStatus } from "./realtime.js";
 import { AccentPicker } from "./accent-picker.js";
-import { readableForeground, sanitizeAccent } from "./color.js";
+import { useAccountAppearance } from "./use-account-appearance.js";
 import { endCurrentSession } from "./session.js";
 import { readPreference, readRecentPaths, writePreference } from "./browser-preferences.js";
 import { useDialogFocus } from "./dialog-focus.js";
@@ -463,26 +463,10 @@ export function AppShell({
   const [contextDrafts, setContextDrafts] = useState<Record<string, string>>({});
   const [contextScope, setContextScope] = useState<"self" | "team">("self");
   const [online, setOnline] = useState(() => navigator.onLine);
-  const [theme, setTheme] = useState<"system" | "light" | "dark">(() => {
-    const storedTheme = readPreference("workbench-theme");
-    return storedTheme === "light" ||
-      storedTheme === "dark" ||
-      storedTheme === "system"
-      ? storedTheme
-      : "light";
-  });
+  const { theme, accent: selectedAccent, change, failed, retry, saving } = useAccountAppearance(me);
   const [density, setDensity] = useState<"comfortable" | "compact">(() =>
     readPreference("workbench-density") === "compact" ? "compact" : "comfortable",
   );
-  const [accent, setAccent] = useState(() => {
-    const storedAccent = readPreference("workbench-accent");
-    // The first workbench release persisted its built-in green as if it were a
-    // custom user choice. Migrate only that legacy default; real custom colors stay intact.
-    return storedAccent?.toLowerCase() === "#1f765c"
-      ? sanitizeAccent(null)
-      : sanitizeAccent(storedAccent);
-  });
-  const selectedAccent = sanitizeAccent(accent);
   const queryClient = useQueryClient();
   const location = useLocation();
   const topbar = useAdaptiveTopbar(location.pathname, location.pathname === "/notification-preferences" || settingsOpen || notificationsOpen || commandOpen || contextOpen || sidebarOpen);
@@ -628,11 +612,6 @@ export function AppShell({
   const displayedSyncStatus = online ? syncStatus : "offline";
   const syncPresentation = syncStatusPresentation[displayedSyncStatus];
   useEffect(() => {
-    const root = document.documentElement;
-    root.dataset.theme = theme;
-    writePreference("workbench-theme", theme);
-  }, [theme]);
-  useEffect(() => {
     document.documentElement.dataset.density = density;
     writePreference("workbench-density", density);
     return () => { delete document.documentElement.dataset.density; };
@@ -660,26 +639,6 @@ export function AppShell({
       document.body.style.overflow = previousOverflow;
     };
   }, [sidebarOpen]);
-  useEffect(() => {
-    const root = document.documentElement;
-    // The exact stored value is the exact visible accent. Contrast-sensitive
-    // foreground and derivative tokens are calculated separately, so a picker
-    // handle cannot drift away from the color used by the product.
-    root.style.setProperty("--accent", selectedAccent);
-    root.style.setProperty(
-      "--accent-strong",
-      "color-mix(in srgb, " + selectedAccent + " 72%, var(--text))",
-    );
-    root.style.setProperty(
-      "--accent-foreground",
-      readableForeground(selectedAccent),
-    );
-    root.style.setProperty(
-      "--accent-soft",
-      "color-mix(in srgb, " + selectedAccent + " 13%, transparent)",
-    );
-    writePreference("workbench-accent", selectedAccent);
-  }, [selectedAccent]);
   useEffect(() => {
     const setStatus = () => setOnline(navigator.onLine);
     window.addEventListener("online", setStatus);
@@ -1218,10 +1177,13 @@ export function AppShell({
             ) : null}
             {settingsOpen ? (
               <div className="app-utility-popover absolute right-0 top-12 z-50 w-[min(92vw,20rem)] rounded-[18px] border border-[var(--border)] bg-[var(--surface-raised)] p-4 shadow-[var(--shadow-float)]">
-                <p className="text-sm font-bold">外观设置</p>
-                <p className="mt-1 text-xs leading-5 text-[var(--text-muted)]">
-                  强调色仅作用于导航与操作层，业务状态色保持清晰。
-                </p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-bold">外观设置</p>
+                  <span role="status" className="text-xs text-[var(--text-muted)]">
+                    {failed ? <button type="button" className="text-[var(--danger)]" onClick={retry}>颜色未同步，重试</button>
+                      : saving ? "正在同步…" : null}
+                  </span>
+                </div>
                 <label className="mt-4 block text-xs font-semibold text-[var(--text-muted)]">
                   主题
                 </label>
@@ -1229,7 +1191,8 @@ export function AppShell({
                   {(["system", "light", "dark"] as const).map((value) => (
                     <Button
                       key={value}
-                      onClick={() => setTheme(value)}
+                      aria-pressed={theme === value}
+                      onClick={() => change({ theme: value })}
                       size="compact"
                       variant={theme === value ? "primary" : "secondary"}
                     >
@@ -1254,12 +1217,9 @@ export function AppShell({
                   <p className="text-xs font-semibold text-[var(--text-muted)]">
                     强调色
                   </p>
-                  <p className="mt-1 text-[11px] leading-4 text-[var(--text-subtle)]">
-                    取色器、HEX 值和实际主色始终完全一致。
-                  </p>
                   <div className="mt-3">
                     <AccentPicker
-                      onChange={setAccent}
+                      onChange={(accent) => change({ accent })}
                       value={selectedAccent}
                     />
                   </div>
