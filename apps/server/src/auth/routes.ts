@@ -371,6 +371,45 @@ export async function registerAuthRoutes(
     },
   );
 
+  const resetEmail = z.email().max(320);
+  app.post("/api/auth/password-reset/email-code", {
+    preHandler: app.csrfProtection,
+    config: { rateLimit: { keyGenerator: (request) => request.ip, max: 8, timeWindow: "15 minutes" } },
+  }, async (request, reply) => {
+    const { email } = z.object({ email: resetEmail }).parse(request.body);
+    if (!mailer.isDeliveryConfigured("email")) {
+      return reply.code(503).send({ error: "email_unavailable", message: "邮件服务暂不可用，请联系组织管理员。" });
+    }
+    // Keep mail delivery timing and identity existence out of the public response.
+    const deliver = async () => {
+      const token = await service.issueEmailResetCode(email);
+      if (!token) return;
+      try {
+        await mailer.sendPasswordResetCode(token);
+      } catch {
+        await service.invalidateUndeliveredCode(token.id);
+        app.log.warn("Password recovery email delivery unavailable");
+      }
+    };
+    void deliver().catch(() => app.log.error("Password recovery request unavailable"));
+    return reply.code(202).send({ accepted: true });
+  });
+
+  app.post("/api/auth/password-reset/confirm-code", {
+    preHandler: app.csrfProtection,
+    config: { rateLimit: { keyGenerator: (request) => request.ip, max: 15, timeWindow: "15 minutes" } },
+  }, async (request, reply) => {
+    const input = z.object({ email: resetEmail, code: z.string().regex(/^\d{6}$/), password: strongPassword }).parse(request.body);
+    try {
+      return await service.resetPassword({ email: input.email, code: input.code }, input.password);
+    } catch (error) {
+      if (error instanceof PasswordResetTokenError) {
+        return reply.code(409).send({ error: "invalid_reset_code", message: "验证码无效或已过期，请检查后重试或重新获取。" });
+      }
+      throw error;
+    }
+  });
+
   app.post(
     "/api/auth/password-reset/request",
     {

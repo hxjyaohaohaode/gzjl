@@ -1,3 +1,4 @@
+import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { Database } from "@workbench/db";
 import {
@@ -172,7 +173,7 @@ export class AuthService {
     const token = createOpaqueToken();
     const expiresAt = new Date(Date.now() + this.passwordResetTtlSeconds * 1_000);
     await this.db.transaction(async (tx) => {
-      await tx.update(verificationTokens).set({ consumedAt: new Date() }).where(and(eq(verificationTokens.credentialId, account.credentialId), eq(verificationTokens.purpose, "password_reset"), isNull(verificationTokens.consumedAt)));
+      await tx.update(verificationTokens).set({ consumedAt: new Date() }).where(and(eq(verificationTokens.credentialId, account.credentialId), inArray(verificationTokens.purpose, ["password_reset", "password_reset_code"]), isNull(verificationTokens.consumedAt)));
       await tx.insert(verificationTokens).values({ credentialId: account.credentialId, purpose: "password_reset", tokenHash: hashOpaqueToken(token), expiresAt });
       await tx.insert(auditLogs).values({ organizationId: account.organizationId, actorMembershipId: account.membershipId, action: "auth.password_reset_requested", entityType: "user", entityId: account.userId });
     });
@@ -257,7 +258,7 @@ export class AuthService {
         .set({ consumedAt: now })
         .where(
           and(
-            eq(verificationTokens.purpose, "password_reset"),
+            inArray(verificationTokens.purpose, ["password_reset", "password_reset_code"]),
             isNull(verificationTokens.consumedAt),
             inArray(
               verificationTokens.credentialId,
@@ -283,23 +284,92 @@ export class AuthService {
     });
   }
 
-  async resetPassword(token: string, password: string) {
-    const passwordHash = await hashPassword(password);
+  private resetCodeHash(id: string, credential: string, code: string) {
+    return createHmac("sha256", this.sessionSecret)
+      .update(`email-reset:v1:${id}:${credential}:${code}`).digest("hex");
+  }
+
+  async issueEmailResetCode(email: string) {
+    const identifier = normalizeLoginIdentifier(email);
     return this.db.transaction(async (tx) => {
-      const [record] = await tx.select({ token: verificationTokens, credential: userCredentials, membership: orgMemberships }).from(verificationTokens).innerJoin(userCredentials, eq(userCredentials.id, verificationTokens.credentialId)).innerJoin(orgMemberships, eq(orgMemberships.userId, userCredentials.userId)).where(and(eq(verificationTokens.tokenHash, hashOpaqueToken(token)), eq(verificationTokens.purpose, "password_reset"), isNull(verificationTokens.consumedAt), gt(verificationTokens.expiresAt, new Date()), isNotNull(userCredentials.verifiedAt), eq(orgMemberships.status, "active"))).for("update").limit(1);
-      if (!record) throw new PasswordResetTokenError();
+      // Serialize issuance for one verified address, also across server processes.
+      const [account] = await tx.select({
+        credentialId: userCredentials.id, identifier: userCredentials.normalizedIdentifier,
+        userId: users.id, membershipId: orgMemberships.id, organizationId: orgMemberships.organizationId,
+      }).from(userCredentials).innerJoin(users, eq(users.id, userCredentials.userId))
+        .innerJoin(orgMemberships, eq(orgMemberships.userId, users.id))
+        .where(and(eq(userCredentials.kind, "email"), isNotNull(userCredentials.verifiedAt),
+          eq(userCredentials.normalizedIdentifier, identifier), eq(users.status, "active"), eq(orgMemberships.status, "active")))
+        .for("update").limit(1);
+      if (!account) return null;
       const now = new Date();
+      const recent = await tx.select({ created: verificationTokens.createdAt }).from(verificationTokens)
+        .where(and(eq(verificationTokens.credentialId, account.credentialId),
+          eq(verificationTokens.purpose, "password_reset_code"),
+          gt(verificationTokens.createdAt, new Date(now.getTime() - 900_000)))).limit(5);
+      if (recent.length >= 5 || recent.some((v) => now.getTime() - v.created.getTime() < 60_000)) return null;
+      await tx.update(verificationTokens).set({ consumedAt: now }).where(and(
+        eq(verificationTokens.credentialId, account.credentialId), isNull(verificationTokens.consumedAt),
+        inArray(verificationTokens.purpose, ["password_reset", "password_reset_code"])));
+      const id = randomUUID();
+      const code = randomInt(0, 1_000_000).toString().padStart(6, "0");
+      const expiresAt = new Date(now.getTime() + Math.min(600, this.passwordResetTtlSeconds) * 1000);
+      await tx.insert(verificationTokens).values({
+        id, credentialId: account.credentialId, purpose: "password_reset_code", expiresAt,
+        tokenHash: this.resetCodeHash(id, account.credentialId, code),
+      });
+      await tx.insert(auditLogs).values({ organizationId: account.organizationId, actorMembershipId: account.membershipId,
+        action: "auth.password_reset_code_requested", entityType: "user", entityId: account.userId });
+      return { id, code, expiresAt, identifier: account.identifier };
+    });
+  }
+
+  async invalidateUndeliveredCode(id: string) {
+    await this.db.update(verificationTokens).set({ consumedAt: new Date() }).where(and(
+      eq(verificationTokens.id, id), eq(verificationTokens.purpose, "password_reset_code"), isNull(verificationTokens.consumedAt)));
+  }
+
+  async resetPassword(proof: string | { email: string; code: string }, password: string) {
+    const byCode = typeof proof !== "string";
+    const result = await this.db.transaction(async (tx) => {
+      const [record] = await tx.select({ token: verificationTokens, credential: userCredentials, membership: orgMemberships })
+        .from(verificationTokens).innerJoin(userCredentials, eq(userCredentials.id, verificationTokens.credentialId))
+        .innerJoin(users, eq(users.id, userCredentials.userId))
+        .innerJoin(orgMemberships, eq(orgMemberships.userId, userCredentials.userId))
+        .where(and(
+          byCode ? and(eq(userCredentials.kind, "email"), eq(userCredentials.normalizedIdentifier, normalizeLoginIdentifier(proof.email)))
+            : eq(verificationTokens.tokenHash, hashOpaqueToken(proof)),
+          eq(verificationTokens.purpose, byCode ? "password_reset_code" : "password_reset"),
+          isNull(verificationTokens.consumedAt), gt(verificationTokens.expiresAt, new Date()),
+          isNotNull(userCredentials.verifiedAt), eq(users.status, "active"), eq(orgMemberships.status, "active"),
+        )).for("update").limit(1);
+      const now = new Date();
+      if (!record || record.token.expiresAt <= now || record.token.failedAttempts >= 5) return false;
+      if (byCode) {
+        const actual = Buffer.from(record.token.tokenHash, "hex");
+        const supplied = Buffer.from(this.resetCodeHash(record.token.id, record.credential.id, proof.code), "hex");
+        if (actual.length !== supplied.length || !timingSafeEqual(actual, supplied)) {
+          const failures = record.token.failedAttempts + 1;
+          await tx.update(verificationTokens).set({ failedAttempts: failures, consumedAt: failures >= 5 ? now : null })
+            .where(eq(verificationTokens.id, record.token.id));
+          // Report the error after commit so the attempt limit cannot be rolled back.
+          return false;
+        }
+      }
+      const passwordHash = await hashPassword(password);
       const accountCredentials = await tx
         .select({ id: userCredentials.id })
         .from(userCredentials)
         .where(eq(userCredentials.userId, record.credential.userId))
         .for("update");
       await tx.update(userCredentials).set({ passwordHash, passwordChangedAt: now, failedLoginAttempts: 0, lockedUntil: null, updatedAt: now }).where(eq(userCredentials.userId, record.credential.userId));
-      await tx.update(verificationTokens).set({ consumedAt: now }).where(and(eq(verificationTokens.purpose, "password_reset"), isNull(verificationTokens.consumedAt), inArray(verificationTokens.credentialId, accountCredentials.map((credential) => credential.id))));
+      await tx.update(verificationTokens).set({ consumedAt: now }).where(and(inArray(verificationTokens.purpose, ["password_reset", "password_reset_code", "mfa_login", "credential_binding"]), isNull(verificationTokens.consumedAt), inArray(verificationTokens.credentialId, accountCredentials.map((credential) => credential.id))));
       await tx.update(sessions).set({ revokedAt: now, revokeReason: "password_reset" }).where(and(eq(sessions.userId, record.credential.userId), isNull(sessions.revokedAt)));
       await tx.insert(auditLogs).values({ organizationId: record.membership.organizationId, actorMembershipId: record.membership.id, action: "auth.password_reset_completed", entityType: "user", entityId: record.credential.userId });
-      return { reset: true };
+      return true;
     });
+    if (!result) throw new PasswordResetTokenError();
+    return { reset: true };
   }
 
   async login(identifier: string, password: string): Promise<PasswordLoginResult> {
@@ -347,25 +417,28 @@ export class AuthService {
           lockedUntil: attempts >= 5 ? new Date(now.getTime() + 15 * 60_000) : null,
           updatedAt: now,
         })
-        .where(eq(userCredentials.id, account.credentialId));
+        .where(and(eq(userCredentials.id, account.credentialId), eq(userCredentials.passwordHash, account.passwordHash)));
       if (attempts >= 5) throw new AccountLockedError();
       throw new InvalidCredentialsError();
     }
 
-    await this.db
-      .update(userCredentials)
-      .set({ failedLoginAttempts: 0, lockedUntil: null, updatedAt: now })
-      .where(eq(userCredentials.id, account.credentialId));
-
-    const [factor] = await this.db
-      .select({ enabledAt: userTotpFactors.enabledAt })
-      .from(userTotpFactors)
-      .where(eq(userTotpFactors.userId, account.userId))
-      .limit(1);
-    if (factor?.enabledAt) {
-      const challengeToken = createOpaqueToken();
-      const expiresAt = new Date(now.getTime() + 5 * 60_000);
-      await this.db.transaction(async (tx) => {
+    // A concurrent password reset must either revoke this session or prevent
+    // its creation. Keep Argon2 outside the transaction, then lock and recheck.
+    const outcome = await this.db.transaction(async (tx) => {
+      const [current] = await tx.update(userCredentials)
+        .set({ failedLoginAttempts: 0, lockedUntil: null, updatedAt: now })
+        .where(and(eq(userCredentials.id, account.credentialId),
+          eq(userCredentials.passwordHash, account.passwordHash), isNotNull(userCredentials.verifiedAt)))
+        .returning({ id: userCredentials.id });
+      if (!current) throw new InvalidCredentialsError();
+      const [factor] = await tx
+        .select({ enabledAt: userTotpFactors.enabledAt })
+        .from(userTotpFactors)
+        .where(eq(userTotpFactors.userId, account.userId))
+        .limit(1);
+      if (factor?.enabledAt) {
+        const challengeToken = createOpaqueToken();
+        const expiresAt = new Date(now.getTime() + 5 * 60_000);
         await tx
           .update(verificationTokens)
           .set({ consumedAt: now })
@@ -376,22 +449,23 @@ export class AuthService {
           tokenHash: hashOpaqueToken(challengeToken),
           expiresAt,
         });
+        return { mfaRequired: true as const, challengeToken, expiresAt };
+      }
+
+      const token = createOpaqueToken();
+      const expiresAt = new Date(now.getTime() + this.sessionTtlSeconds * 1_000);
+      await tx.insert(sessions).values({
+        userId: account.userId,
+        tokenHash: hashOpaqueToken(token),
+        csrfSecretHash: hashOpaqueToken(createOpaqueToken()),
+        expiresAt,
       });
-      return { mfaRequired: true, challengeToken, expiresAt };
-    }
-
-    const token = createOpaqueToken();
-    const expiresAt = new Date(now.getTime() + this.sessionTtlSeconds * 1_000);
-    await this.db.insert(sessions).values({
-      userId: account.userId,
-      tokenHash: hashOpaqueToken(token),
-      csrfSecretHash: hashOpaqueToken(createOpaqueToken()),
-      expiresAt,
+      return { token, expiresAt };
     });
-
+    if (outcome.mfaRequired) return outcome;
     return {
-      token,
-      expiresAt,
+      token: outcome.token,
+      expiresAt: outcome.expiresAt,
       context: await this.createContext({
         userId: account.userId,
         membershipId: account.membershipId,

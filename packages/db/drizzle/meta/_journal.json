@@ -120,6 +120,13 @@
       "when": 1798261842828,
       "tag": "0016_opt_in_notification_email",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1798267428500,
+      "tag": "0017_email_recovery_attempts",
+      "breakpoints": true
     }
   ]
 }

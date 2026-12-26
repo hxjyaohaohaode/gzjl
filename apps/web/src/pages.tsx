@@ -2086,6 +2086,97 @@ export function ImportPage({ me }: { me: Me }) {
 }
 
 export function PasswordResetRequestPage() {
+  const [linkMode, setLinkMode] = useState(false);
+  const [email, setEmail] = useState("");
+  const [sent, setSent] = useState(false);
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (seconds <= 0) return;
+    const timer = window.setTimeout(() => setSeconds((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [seconds]);
+
+  const send = useMutation({
+    mutationFn: () => api("/api/auth/password-reset/email-code", {
+      method: "POST", body: { email: email.trim() },
+    }),
+    onSuccess: () => { setSent(true); setSeconds(60); setCode(""); },
+  });
+  const finish = useMutation({
+    mutationFn: () => {
+      if (password !== confirmation) throw new Error("两次输入的密码不一致。");
+      return api("/api/auth/password-reset/confirm-code", {
+        method: "POST", body: { email: email.trim(), code, password },
+      });
+    },
+    onSuccess: () => { setPassword(""); setConfirmation(""); setCode(""); },
+  });
+  const busy = send.isPending || finish.isPending;
+  function changeEmail() {
+    setSent(false);
+    setSeconds(0);
+    setCode("");
+    setPassword("");
+    setConfirmation("");
+    send.reset();
+    finish.reset();
+  }
+  if (linkMode) return <PasswordResetLinkRequest onBack={() => setLinkMode(false)} />;
+  if (finish.isSuccess) return (
+    <AuthFrame title="密码已重置" description="已退出所有设备，请使用新密码登录。">
+      <Link to="/login" replace className="font-semibold text-[var(--accent-strong)]">返回登录</Link>
+    </AuthFrame>
+  );
+  return (
+    <AuthFrame title="重置密码" description={sent ? "如果该邮箱已验证且账号可用，你将收到一封含验证码的邮件。" : "通过已绑定的邮箱验证身份。"}>
+      <form className="space-y-4" onSubmit={(event) => {
+        event.preventDefault();
+        if (!busy) { if (sent) finish.mutate(); else send.mutate(); }
+      }}>
+        <Field label="邮箱">
+          <input autoComplete="username" className={fieldClass} name="email" type="email"
+            value={email} readOnly={sent || busy} onChange={(event) => setEmail(event.target.value)}
+            maxLength={320} required placeholder="已验证的邮箱地址" />
+        </Field>
+        {sent ? <>
+          <div className="flex justify-between gap-2 text-sm">
+            <button type="button" className="text-[var(--accent-strong)]" disabled={busy} onClick={changeEmail}>更换邮箱</button>
+            <button type="button" className="text-[var(--accent-strong)] disabled:text-[var(--text-muted)]"
+              onClick={() => { finish.reset(); send.mutate(); }} disabled={busy || seconds > 0}>
+              {seconds > 0 ? `${seconds} 秒后可重发` : "重新发送验证码"}
+            </button>
+          </div>
+          <Field label="邮箱验证码">
+            <input className={fieldClass} name="code" type="text" autoComplete="one-time-code" placeholder="6 位数字"
+              inputMode="numeric" pattern="[0-9]{6}" required maxLength={6} value={code}
+              onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
+          </Field>
+          <Field label="新密码" hint="至少 12 位，包含大小写字母、数字和特殊字符。">
+            <PasswordInput inputLabel="新密码" name="new-password" required minLength={12} value={password}
+              autoComplete="new-password" onChange={(event) => setPassword(event.target.value)} />
+          </Field>
+          <Field label="确认新密码">
+            <PasswordInput inputLabel="确认新密码" name="confirm" required minLength={12} value={confirmation}
+              autoComplete="new-password" onChange={(event) => setConfirmation(event.target.value)} />
+          </Field>
+        </> : null}
+        <ErrorMessage error={send.error ?? finish.error} />
+        <Button type="submit" className="w-full" disabled={busy}>
+          {busy ? "处理中…" : sent ? "确认重置密码" : "发送邮箱验证码"}
+        </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[var(--accent-strong)]">
+          <Link to="/login">返回登录</Link>
+          <button type="button" disabled={busy} onClick={() => { changeEmail(); setLinkMode(true); }}>使用其他找回方式</button>
+        </div>
+      </form>
+    </AuthFrame>
+  );
+}
+
+function PasswordResetLinkRequest({ onBack }: { onBack: () => void }) {
   const requestReset = useMutation({
     mutationFn: (identifier: string) =>
       api<{ accepted: boolean; message: string }>(
@@ -2096,7 +2187,7 @@ export function PasswordResetRequestPage() {
   return (
     <AuthFrame
       title="重置密码"
-      description="输入组织中登记的邮箱或手机号。无论该账号是否存在，系统都不会在此页面泄露账号状态；若组织已启用对应的真实投递渠道，链接会安全发送到已验证联系方式。"
+      description="通过已验证的邮箱或手机号接收重置链接。"
     >
       <form
         className="space-y-4"
@@ -2128,7 +2219,7 @@ export function PasswordResetRequestPage() {
           </p>
         ) : null}
         <p className="rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-xs leading-5 text-[var(--text-muted)]">
-          若公司未启用自动邮件或短信，请联系唯一 Owner。出于账号安全，公开找回页面不会直接显示重置链接；Owner 可在组织成员详情完成二次验证后生成一次性手工链接并私下交付。
+          无法接收链接时，请联系组织所有者核实身份。
         </p>
         <Button
           className="w-full"
@@ -2137,6 +2228,7 @@ export function PasswordResetRequestPage() {
         >
           {requestReset.isPending ? "正在提交…" : "提交重置申请"}
         </Button>
+        <button type="button" className="w-full text-sm text-[var(--accent-strong)]" onClick={onBack}>使用邮箱验证码</button>
         <p className="text-center text-sm">
           <Link
             className="font-semibold text-[var(--accent-strong)]"

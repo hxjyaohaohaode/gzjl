@@ -632,6 +632,7 @@ test("password reset requests a generic verified-channel delivery without exposi
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       ),
   );
+  await page.getByRole("button", { name: "使用其他找回方式" }).click();
   await page.getByLabel("邮箱或手机号").fill("member@example.test");
   const deliveryResponse = page.waitForResponse(
     (response) =>
@@ -6767,4 +6768,33 @@ test("resilience: pending work saves lock the submitted editor and failures pres
   await expect(page.getByRole("dialog", { name: "补录一段真实工作" }).getByRole("alert")).toContainText("计划保存暂时不可用");
   await expect(content).toBeEnabled();
   await expect(content).toHaveValue("保存失败也必须保留的计划草稿");
+});
+
+test("password recovery sends a six-digit email code and confirms a new password", async ({ page }) => {
+  const email = "member@example.test", password = "Local!Reset-Verified35";
+  await page.route("**/api/auth/csrf", (route) => route.fulfill({ json: { csrfToken: "test-csrf-token" } }));
+  await page.route("**/api/me", (route) => route.fulfill({ status: 401, json: { error: "unauthorized" } }));
+  await page.route("**/api/auth/password-reset/email-code", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ email });
+    await route.fulfill({ status: 202, json: { accepted: true } });
+  });
+  await page.route("**/api/auth/password-reset/confirm-code", async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ email, password, code: "012345" });
+    await route.fulfill({ json: { reset: true } });
+  });
+  await page.goto("/login");
+  await page.getByRole("link", { name: "忘记密码？" }).click();
+  await page.getByPlaceholder("已验证的邮箱地址").fill(email);
+  await page.getByRole("button", { name: "发送邮箱验证码" }).click();
+  await expect(page.getByRole("button", { name: /秒后可重发/ })).toBeDisabled();
+  await page.getByPlaceholder("6 位数字").fill("012345");
+  await page.locator('input[name="new-password"]').fill(password);
+  await page.locator('input[name="confirm"]').fill(password + "1");
+  await page.getByRole("button", { name: "确认重置密码" }).click();
+  await expect(page.getByText("两次输入的密码不一致。")).toBeVisible();
+  await page.locator('input[name="confirm"]').fill(password);
+  await page.getByRole("button", { name: "确认重置密码" }).click();
+  await expect(page.getByRole("heading", { name: "密码已重置" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "返回登录" })).toHaveAttribute("href", "/login");
+  expect(page.url()).not.toContain("012345");
 });

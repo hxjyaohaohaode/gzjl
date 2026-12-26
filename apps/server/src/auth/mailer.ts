@@ -112,9 +112,16 @@ export class AuthMailer {
       !this.config.TWILIO_FROM
     ) {
       throw new AuthDeliveryUnavailableError(
-        "短信服务尚未配置。请在 Render 配置 Twilio 凭据，或改用已配置的邮箱白名单。",
+        "短信服务尚未配置。请配置 Twilio 凭据，或改用已配置的邮箱白名单。",
       );
     }
+  }
+
+  async sendPasswordResetCode({ identifier, code, expiresAt }: {
+    identifier: string; code: string; expiresAt: Date;
+  }) {
+    await this.sendEmail(identifier, "时序工作台 · 重置密码验证码",
+      `你的重置密码验证码是 ${code}。\n请在北京时间 ${expiryLabel(expiresAt)} 前使用，仅限一次。\n请勿将验证码告诉他人。若非本人操作，请忽略此邮件。`);
   }
 
   async sendPasswordReset({
@@ -186,6 +193,8 @@ export class AuthMailer {
     const { SMTP_HOST: host, SMTP_FROM: from } = this.config;
     const transport = createTransport({
       host: host!,
+      disableFileAccess: true,
+      disableUrlAccess: true,
       port: this.config.SMTP_PORT,
       secure: this.config.SMTP_SECURE,
       requireTLS: !this.config.SMTP_SECURE && this.config.NODE_ENV === "production",
