@@ -237,22 +237,8 @@ export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
   const seasonal = phase !== "closed";
   const client = useQueryClient();
   const key = sessionKey(me);
-  useEffect(() => {
-    // A restored shell without an authenticated server clock should not
-    // speculatively request a private report.
-    if (!seasonal || me.serverNow === undefined) return;
-    const scope = audience(me);
-    const t = window.setTimeout(() => {
-      void client.prefetchQuery({
-        queryKey: ["annual", key, year, scope],
-        gcTime: 45000,
-        staleTime: 3000,
-        queryFn: ({ signal }) => loadYear(me, year, signal, scope),
-        retry: false,
-      });
-    }, 180);
-    return () => window.clearTimeout(t);
-  }, [seasonal, client, key, year, me]);
+  // Only the overlay should fetch private data. Keep ordinary workspace visits
+  // and background account refreshes free of annual requests.
   useEffect(
     () => () => {
       client.removeQueries({ queryKey: ["annual", key], type: "inactive" });

@@ -46,15 +46,21 @@ test("year-end invitation respects the active workspace and scopes the report to
   await owner.reload();
   await expect(owner.getByRole("navigation", { name: "快速操作" })).toBeVisible();
   const sibling = await owner.context().newPage();
+  const reports: string[] = [];
+  sibling.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/api/annual/2026") reports.push(request.url());
+  });
   await sibling.goto(liveOrigin + "/");
   await expect(sibling.locator(".annual-entry")).toBeVisible();
   // The invitation is scheduled 1400 ms after the workspace is idle. Use
   // its own running clock, shared with the first page in this context.
   await sibling.evaluate(() => new Promise<void>((resolve) => window.setTimeout(resolve, 2200)));
   await expect(sibling.locator(".annual-screen")).toHaveCount(0);
+  expect(reports).toEqual([]);
   await sibling.locator(".annual-entry").click();
   await expect(sibling).toHaveURL(liveOrigin + "/annual/2026");
   await expect(sibling.frameLocator(".annual-screen iframe").locator("#switch")).toBeVisible();
+  expect(reports.length).toBeGreaterThan(0);
   await sibling.close();
   await owner.bringToFront();
   await expect(owner.locator(".annual-screen")).toHaveCount(0);
