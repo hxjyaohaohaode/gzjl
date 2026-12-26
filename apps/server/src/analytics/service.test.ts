@@ -13,6 +13,37 @@ function seconds(startAt: Date, endAt: Date): number {
 }
 
 describe("analytics local-time allocation", () => {
+  it("allocates a 360-day span with a fixed number of time-zone formatters", () => {
+    const nativeFormatter = Intl.DateTimeFormat;
+    let created = 0;
+    Intl.DateTimeFormat = new Proxy(nativeFormatter, {
+      construct(target, args) {
+        if (++created > 2) throw new Error("Unexpected formatter allocation in the hour loop");
+        return Reflect.construct(target, args);
+      },
+    });
+    try {
+      const startAt = new Date("2025-12-31T16:00:00.000Z");
+      const endAt = new Date(startAt.getTime() + 360 * 86_400_000);
+      const buckets = splitByLocalHour({ startAt, endAt }, "Asia/Shanghai");
+      expect(created).toBeLessThanOrEqual(2);
+      expect(buckets).toHaveLength(360 * 24);
+      expect(buckets[0]).toMatchObject({ date: "2026-01-01", hour: 0 });
+      expect(buckets.at(-1)?.endAt).toEqual(endAt);
+      expect(buckets.reduce((n, b) => n + seconds(b.startAt, b.endAt), 0)).toBe(360 * 86_400);
+    } finally {
+      Intl.DateTimeFormat = nativeFormatter;
+    }
+  });
+
+  it("keeps the repeated hour together and skips the missing hour at DST transitions", () => {
+    const buckets = (start: string, end: string) =>
+      splitByLocalHour({ startAt: new Date(start), endAt: new Date(end) }, "America/New_York")
+        .map((b) => [b.hour, seconds(b.startAt, b.endAt)]);
+    expect(buckets("2026-11-01T04:30:00Z", "2026-11-01T07:30:00Z")).toEqual([[0, 1800], [1, 7200], [2, 1800]]);
+    expect(buckets("2026-03-08T06:30:00Z", "2026-03-08T07:30:00Z")).toEqual([[1, 1800], [3, 1800]]);
+  });
+
   it("splits a cross-midnight session by local day and removes the real break interval", () => {
     const productive = subtractBreaks(
       new Date("2026-09-01T15:30:00.000Z"),
