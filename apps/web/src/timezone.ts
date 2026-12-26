@@ -2,6 +2,9 @@ const browserTimezone =
   Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
 
 let activeTimezone = browserTimezone;
+// Converting a year's sessions involves many thousands of calls. Keep a small
+// bounded cache across renders and key by zone, including after account changes.
+const formatters = new Map<string, Intl.DateTimeFormat>();
 
 export function setOrganizationTimezone(timezone: string | null | undefined): void {
   if (!timezone) {
@@ -20,8 +23,10 @@ export function getOrganizationTimezone(): string {
   return activeTimezone;
 }
 
-function partsAt(date: Date, timezone: string) {
-  const values = new Intl.DateTimeFormat("en-CA", {
+function formatterFor(timezone: string) {
+  const cached = formatters.get(timezone);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat("en-CA", {
     timeZone: timezone,
     year: "numeric",
     month: "2-digit",
@@ -30,7 +35,14 @@ function partsAt(date: Date, timezone: string) {
     minute: "2-digit",
     second: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(date);
+  });
+  if (formatters.size >= 8) formatters.delete(formatters.keys().next().value!);
+  formatters.set(timezone, formatter);
+  return formatter;
+}
+
+function partsAt(date: Date, timezone: string) {
+  const values = formatterFor(timezone).formatToParts(date);
   const read = (type: Intl.DateTimeFormatPartTypes) =>
     Number(values.find((part) => part.type === type)?.value ?? 0);
   return {
@@ -90,6 +102,7 @@ export function zonedInputToDate(
       represented.minute,
       represented.second,
     );
+    if (representedAsUtc === desiredAsUtc) break;
     candidate = new Date(candidate.getTime() + desiredAsUtc - representedAsUtc);
   }
   const final = partsAt(candidate, timezone);

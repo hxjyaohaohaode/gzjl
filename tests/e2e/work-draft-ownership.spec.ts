@@ -32,7 +32,7 @@ async function delayedWorkspace(page: Page, failEvidence = false, beforeSubmit?:
       ? { user: { id: "member", membershipId: "member", organizationId: "organization", displayName: "草稿归属验收", timezone: "Asia/Shanghai", isOwner: false }, permissions: [{ permission: "work.view_own", scopeKind: "self", scopeId: "member" }] }
       : path === "/api/auth/csrf" ? { csrfToken: "draft-ownership-token" }
         : path === "/api/timer" ? { timer: null }
-          : path === "/api/evidence/capabilities" ? { fileUploads: { available: true, maxFileBytes: 1000000 } }
+          : path === "/api/evidence/capabilities" ? { fileUploads: { available: true, maxBytes: 1000000 } }
             : path === "/api/work-sessions" ? { items: savedSession ? [savedSession] : [], nextCursor: null }
               : { items: [], nextCursor: null, unreadCount: 0 };
     await route.fulfill({ json });
@@ -50,6 +50,8 @@ async function delayedWorkspace(page: Page, failEvidence = false, beforeSubmit?:
   await page.getByLabel(/^工作内容/).fill("缓慢提交的 A");
   await wizardStep(page, 2, "work");
   await page.getByLabel("本段文字证据", { exact: true }).fill("A 的文字证据");
+  await expect(page.getByLabel("本段文字证据", { exact: true })).toHaveValue("A 的文字证据");
+  await expect(page.getByLabel("本段链接证据", { exact: true })).toHaveValue("");
   await openBackupTools(page);
   await page.getByRole("button", { name: "本机保存预填写", exact: true }).click();
   await expect.poll(() => page.evaluate((key) => sessionStorage.getItem(key), recoveryKey)).toContain("缓慢提交的 A");
@@ -135,8 +137,9 @@ test("saving before the recovery debounce flushes cannot resurrect an older draf
     // than the current input. Delay only the recovery debounce, not UI motion
     // or requests, so the race does not depend on the runner's CPU speed.
     await page.evaluate(() => {
-      const schedule = window.setTimeout.bind(window);
-      window.setTimeout = (handler, timeout, ...args) => schedule(handler, timeout === 400 ? 60_000 : timeout, ...args);
+      const browserWindow: Window = window;
+      const schedule = browserWindow.setTimeout.bind(browserWindow);
+      browserWindow.setTimeout = (handler, timeout, ...args) => schedule(handler, timeout === 400 ? 60_000 : timeout, ...args);
     });
     await page.getByLabel("本段文字证据", { exact: true }).fill("提交前刚刚修改的证据");
   });

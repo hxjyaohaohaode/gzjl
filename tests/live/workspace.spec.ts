@@ -1,3 +1,5 @@
+import { liveOrigin } from "./runtime.js";
+import { deferAnnualInvitation } from "./seasonal.js";
 import { expect, test, type Page, type APIRequestContext } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { openApprovalCards, openWorkCards, wizardStep } from "../e2e/workspace-flows.js";
@@ -12,11 +14,12 @@ async function call(client: APIRequestContext, method: string, path: string, dat
   return response.status() === 204 ? undefined : response.json();
 }
 async function login(page: Page, email: string) {
+  await deferAnnualInvitation(page);
   await page.goto("/login", { waitUntil: "domcontentloaded" });
   await page.getByLabel("邮箱或手机号").fill(email);
   await page.getByLabel("密码", { exact: true }).fill(password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await expect(page).toHaveURL(liveOrigin + "/");
 }
 
 async function visitWorkspaceRoute(page: Page, path: string) {
@@ -29,7 +32,7 @@ async function visitWorkspaceRoute(page: Page, path: string) {
     if (page.viewportSize()!.width < 1024) await page.getByRole("button", { name: "打开导航", exact: true }).click();
     await page.locator(`.app-sidebar a[href="${path}"]`).click();
   }
-  await expect(page).toHaveURL(`http://127.0.0.1:3100${path}`);
+  await expect(page).toHaveURL(liveOrigin + path);
   await expect(page.locator("#main-content .fx-page-content:not([inert])")).toHaveAttribute("data-workspace", workspaceRouteFamily(path));
   await expect(page.locator("#main-content .fx-page-content[inert], #main-content .fx-region-host > [inert]")).toHaveCount(0);
   expect(await frame!.evaluate((element) => element.isConnected), `${path} preserves the application frame`).toBe(true);
@@ -50,7 +53,7 @@ test("real API, database and file bytes connect the employee and management work
   const suffix = testInfo.project.name.replaceAll("-", "");
   const employeeEmail = `${suffix}@acceptance.test`;
   const invitation = await call(owner.request, "POST", "/api/organization/invitations", { displayName: `验收员工${suffix}`, email: employeeEmail, deliveryMode: "manual", orgUnitId: null });
-  const employeeContext = await browser.newContext({ baseURL: "http://127.0.0.1:3100", viewport: owner.viewportSize(), timezoneId: "Asia/Shanghai", isMobile: testInfo.project.use.isMobile ?? false, hasTouch: testInfo.project.use.hasTouch ?? false });
+  const employeeContext = await browser.newContext({ baseURL: liveOrigin, viewport: owner.viewportSize(), timezoneId: "Asia/Shanghai", isMobile: testInfo.project.use.isMobile ?? false, hasTouch: testInfo.project.use.hasTouch ?? false });
   const employee = await employeeContext.newPage();
   inspectErrors(employee);
   const relayedPaths = new Set<string>();

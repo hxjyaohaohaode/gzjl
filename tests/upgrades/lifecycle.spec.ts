@@ -1,3 +1,5 @@
+import { liveOrigin } from "../live/runtime.js";
+import { deferAnnualInvitation } from "../live/seasonal.js";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -15,13 +17,14 @@ async function call(client: APIRequestContext, method: string, path: string, dat
   return response.status() === 204 ? undefined : response.json();
 }
 async function login(page: Page, email: string) {
+  await deferAnnualInvitation(page);
   await page.goto("/login"); await page.getByLabel("邮箱或手机号").fill(email); await page.getByLabel("密码", { exact: true }).fill("Acceptance-Only-Password-2026!");
-  await page.getByRole("button", { name: "登录", exact: true }).click(); await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await page.getByRole("button", { name: "登录", exact: true }).click(); await expect(page).toHaveURL(liveOrigin + "/");
 }
 test("long content, evidence queue, restoration, contextual approval and exact handoff remain operable at all screen sizes", async ({ page: owner, browser }, testInfo) => {
   const errors: string[] = []; owner.on("pageerror", (e) => errors.push(e.message));
   await login(owner, "owner@acceptance.test");
-  const context = await browser.newContext({ baseURL: "http://127.0.0.1:3100", viewport: { width: 390, height: 844 }, timezoneId: "Asia/Shanghai", hasTouch: true });
+  const context = await browser.newContext({ baseURL: liveOrigin, viewport: { width: 390, height: 844 }, timezoneId: "Asia/Shanghai", hasTouch: true });
   const member = await context.newPage(); member.on("pageerror", (e) => errors.push(e.message));
   try {
     const invite = await call(owner.request, "POST", "/api/organization/invitations", { displayName: "同名成员与多附件长文本验收", email: "deep@acceptance.test", deliveryMode: "manual", orgUnitId: null });

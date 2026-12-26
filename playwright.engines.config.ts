@@ -1,3 +1,4 @@
+import { liveOrigin } from "./tests/live/runtime.js";
 import { defineConfig, devices } from "@playwright/test";
 import live from "./playwright.live.config.js";
 
@@ -9,9 +10,11 @@ export default defineConfig({
   // live suite already uses its ten permitted logins across five viewports.
   testMatch: ["**/*.spec.ts", "**/*.engines.ts"],
   outputDir: "test-results/engines",
-  use: { baseURL: "http://127.0.0.1:3100", timezoneId: "Asia/Shanghai", actionTimeout: 15_000, navigationTimeout: 30_000, trace: "retain-on-failure", screenshot: "only-on-failure" },
+  use: { baseURL: liveOrigin, timezoneId: "Asia/Shanghai", actionTimeout: 15_000, navigationTimeout: 30_000, trace: "retain-on-failure", screenshot: "only-on-failure" },
   projects: [
-    { name: "firefox-desktop", use: { ...devices["Desktop Firefox"], browserName: "firefox", viewport: { width: 1440, height: 900 } } },
+    // The palette test needs a pristine account. WebKit runs its copy in
+    // playwright.accounts.config.ts with a separate database and login quota.
+    { name: "firefox-desktop", testMatch: ["**/*.spec.ts", "**/*.engines.ts", "**/appearance.account.ts"], use: { ...devices["Desktop Firefox"], browserName: "firefox", viewport: { width: 1440, height: 900 } } },
     { name: "webkit-mobile", use: { ...devices["iPhone 13"], browserName: "webkit" } },
   ],
 });

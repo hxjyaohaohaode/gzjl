@@ -10,7 +10,7 @@
   :is(.app-shell,.fx-dialog) [data-ui=button][data-size=default]:not(.glass-rail > button) {
     min-height: var(--control-h); height: auto; padding: .43rem .86rem; border-radius: .72rem; font-size: .82rem;
   }
-  :is(.app-shell,.fx-dialog) [data-ui=button][data-size=compact]:not(.glass-rail > button) {
+  :is(.app-shell,.fx-dialog) [data-ui=button][data-size=compact]:not(.glass-rail > button, .project-join-button) {
     min-height: var(--control-sm); height: auto; padding: .33rem .66rem; gap: .36rem; font-size: .765rem;
   }
   :is(.app-shell,.fx-dialog) [data-ui=button][data-size=icon] {
@@ -47,7 +47,7 @@
 @media (pointer: coarse), (max-width: 767px) {
   :root { --control-h: 44px; --control-sm: 40px; --rail-hit: 42px; }
   :is(.app-main,.fx-dialog) .app-field :is(input,textarea,select) { font-size: 16px; }
-  :is(.app-main,.fx-dialog) [data-ui=button]:not(.glass-rail > *) { min-height: 40px; }
+  :is(.app-main,.fx-dialog) [data-ui=button]:not(.glass-rail > *, .project-join-button) { min-height: 40px; }
   .app-shell .fx-disclosure-head { padding: .75rem; min-height: 68px; }
   .app-shell .app-nav-link { min-height: 44px; }
   .app-shell .utility-buttons [data-ui=button] { width: 40px; min-height: 40px; height: 40px; }
@@ -152,15 +152,17 @@
 :is(.app-utility-popover,.app-command-results,.fx-notification-list) > :nth-child(n+4) { animation-delay: .136s; }
 @keyframes pop-row { from { opacity: 0; translate: 0 -8px; } }
 
-/* Keep the whole week visible on laptop screens. Preserve the native
-   horizontal scrolling fallback below the width of seven readable columns. */
+/* Narrow screens already pair each day with its events in a two-column list.
+   Only compact the seven-column desktop grid where that layout is active. */
 .calendar-week-scroll { container-type: inline-size; }
-.calendar-week-scroll .calendar-week-grid { min-width: 36.75rem; grid-template-columns: repeat(7,minmax(0,1fr)); }
-@container (max-width: 53rem) {
-  .calendar-week-grid .calendar-week-heading { padding: .65rem .55rem; font-size: .74rem; }
-  .calendar-week-grid .calendar-week-heading strong { font-size: 1rem; margin-block: .14rem; }
-  .calendar-week-grid .calendar-week-column { min-width: 0; min-height: 14rem; padding: .35rem; }
-  .calendar-week-grid .calendar-event { padding: .35rem; width: 100%; overflow-wrap: anywhere; white-space: normal; }
+@media (width > 640px) {
+  .calendar-week-scroll .calendar-week-grid { min-width: 36.75rem; grid-template-columns: repeat(7,minmax(0,1fr)); }
+  @container (max-width: 53rem) {
+    .calendar-week-grid .calendar-week-heading { padding: .65rem .55rem; font-size: .74rem; }
+    .calendar-week-grid .calendar-week-heading strong { font-size: 1rem; margin-block: .14rem; }
+    .calendar-week-grid .calendar-week-column { min-width: 0; min-height: 14rem; padding: .35rem; }
+    .calendar-week-grid .calendar-event { padding: .35rem; width: 100%; overflow-wrap: anywhere; white-space: normal; }
+  }
 }
 .calendar-week-heading.is-today strong { animation: mark-check .42s var(--spring-out); }
 .calendar-week-column .calendar-event { animation: pop-row .32s .08s backwards; }

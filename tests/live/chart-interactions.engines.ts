@@ -1,3 +1,4 @@
+import { liveOrigin } from "./runtime.js";
 import { expect, test } from "@playwright/test";
 
 test("chart data opens on the first pointer activation and remains keyboard accessible", async ({ page }, testInfo) => {
@@ -5,7 +6,7 @@ test("chart data opens on the first pointer activation and remains keyboard acce
   await page.getByLabel("邮箱或手机号").fill("owner@acceptance.test");
   await page.getByLabel("密码", { exact: true }).fill("Acceptance-Only-Password-2026!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await expect(page).toHaveURL(liveOrigin + "/");
   const records = await (await page.request.get("/api/work-sessions?limit=1")).json();
   if (!records.items.length) {
     const { csrfToken } = await (await page.request.get("/api/auth/csrf")).json();

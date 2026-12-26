@@ -3,12 +3,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../api.js";
 import {
   makeYear,
-  period,
   type Summary,
   type Session,
   type YearInput,
 } from "./model.js";
-import { audience, loadYear, personalPay } from "./load.js";
+import { audience, period } from "./scope.js";
+import { loadYear, personalPay } from "./load.js";
 
 const zone = "Asia/Shanghai",
   now = new Date("2026-12-26T07:12:00Z");
@@ -127,6 +127,21 @@ describe("annual report selection", () => {
     const r = makeYear({ ...input(["05-14"]), work: [fact("05-14")] });
     expect(r.show).toEqual([1, 4, 10]);
     expect(r.voice.key).toBe("first");
+  });
+  it("does not infer progress or copy notes from a clipped or reversed session", () => {
+    const x = input(["03-01", "04-14"]);
+    const first = fact("03-01", "搭建环境", 12);
+    const last = fact("04-14", "不应引用的内容", 57);
+    for (const partial of [
+      { ...last, periodNetSeconds: 90 },
+      { ...last, endAt: first.endAt },
+      { ...last, endAt: "2026-12-31T16:01:00Z" },
+    ]) {
+      const report = makeYear({ ...x, work: [first, partial] });
+      expect(report.gain).toBeUndefined();
+      expect(JSON.stringify(report)).not.toContain("不应引用的内容");
+      expect(report.total).toBe(7200);
+    }
   });
   it("uses positive progress of the same node on distinct dates, and ignores plans and foreign notes", () => {
     const x = input(["03-01", "04-14"]);

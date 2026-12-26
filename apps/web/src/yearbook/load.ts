@@ -1,13 +1,12 @@
+import { audience, period, sessionKey } from "./scope.js";
 import {
   api,
   ApiError,
   hasGrant,
-  hasOrganizationGrant,
   type Me,
 } from "../api.js";
 import {
   makeYear,
-  period,
   type Session,
   type ProjectTree,
   type Summary,
@@ -22,13 +21,6 @@ interface Own {
     components: { label: string; amount: string; type: string }[];
   }[];
   summary: { currency: string; settledAmount: string }[];
-}
-
-export function audience(me: Me) {
-  const org =
-    me.user.isOwner && hasOrganizationGrant(me, "analytics.view_team");
-  // AnalyticsService always grants access to self aggregates. Detail endpoints have independent grants.
-  return org ? "organization" : "self";
 }
 
 export function personalPay(payload: Own, from: string, to: string): PayView {
@@ -175,16 +167,4 @@ export async function loadYear(
     ...(tree ? { tree } : {}),
     ...(payView ? { pay: payView } : {}),
   });
-}
-export function sessionKey(me: Me) {
-  return [
-    me.user.organizationId,
-    me.user.membershipId,
-    me.user.isOwner,
-    me.user.timezone,
-    me.user.displayName,
-    ...me.permissions
-      .map((p) => [p.permission, p.scopeKind, p.scopeId].join("/"))
-      .sort(),
-  ].join("|");
 }

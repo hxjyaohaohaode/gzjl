@@ -3,8 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import type { Me } from "../api.js";
-import { audience, loadYear, sessionKey } from "./load.js";
-import { period } from "./model.js";
+import { annualSelection, audience, period, sessionKey } from "./scope.js";
 import "./annual.css";
 
 function marker(me: Me, y: number) {
@@ -26,10 +25,12 @@ function Overlay({
   me,
   year,
   onExit,
+  automatic = false,
 }: {
   me: Me;
   year: number;
   onExit: () => void;
+  automatic?: boolean;
 }) {
   const frame = useRef<HTMLIFrameElement>(null),
     box = useRef<HTMLDialogElement>(null);
@@ -42,13 +43,28 @@ function Overlay({
     retry: false,
     staleTime: 0,
     refetchOnMount: "always",
-    queryFn: ({ signal }) => loadYear(me, year, signal),
+    queryFn: async ({ signal }) => {
+      const { loadYear } = await import("./load.js");
+      signal.throwIfAborted();
+      return loadYear(me, year, signal);
+    },
     refetchOnWindowFocus: "always",
     refetchInterval: 120_000,
     refetchIntervalInBackground: false,
   });
+  // A background invitation must never take over the workspace with a
+  // spinner or an error. A deliberate visit always has a visible retry path.
+  const waiting = automatic && !query.data;
   useEffect(() => {
+    if (waiting && query.isError) onExit();
+  }, [waiting, query.isError, onExit]);
+  useEffect(() => {
+    if (waiting) return;
     const modal = box.current!;
+    if (automatic && !canInvite()) {
+      onExit();
+      return;
+    }
     modal.showModal();
     const origin = window.location.origin;
     const receive = (e: MessageEvent) => {
@@ -66,12 +82,12 @@ function Overlay({
       window.removeEventListener("message", receive);
       modal.close();
     };
-  }, [onExit]);
+  }, [onExit, automatic, waiting]);
   useEffect(() => {
-    if (ready || query.isError) return;
+    if (waiting || ready || query.isError) return;
     const t = window.setTimeout(() => setFrameFailed(true), 20_000);
     return () => window.clearTimeout(t);
-  }, [ready, query.isError, attempt]);
+  }, [waiting, ready, query.isError, attempt]);
   useEffect(() => {
     if (ready && query.data && !query.isError) {
       frame.current?.contentWindow?.postMessage(
@@ -81,6 +97,7 @@ function Overlay({
       mark(me, year);
     }
   }, [query.data, query.isError, ready, year, me]);
+  if (waiting) return null;
   return createPortal(
     <dialog
       className="annual-screen"
@@ -129,30 +146,46 @@ function Overlay({
     document.body,
   );
 }
+function canInvite() {
+  return !document.hidden && document.hasFocus() &&
+    !document.querySelector('dialog[open], [aria-modal="true"], .app-utility-popover') &&
+    (!document.activeElement || document.activeElement === document.body);
+}
+
 export function AnnualEntry({ me, busy = false }: { me: Me; busy?: boolean }) {
-  const { seasonal, year } = period(me.user.timezone, new Date());
+  const { seasonal, year } = annualSelection(me.user.timezone, new Date());
   const [shown, setShown] = useState(false);
+  const interacted = useRef(false);
+  const [close] = useState(() => () => setShown(false));
   useEffect(() => {
-    if (!seasonal || busy) return;
+    if (!seasonal) return;
+    const controller = new AbortController();
+    const interrupt = () => {
+      if (document.querySelector(".annual-screen[open]")) return;
+      interacted.current = true;
+      close();
+      controller.abort();
+    };
+    // Listen even while the timer status or the annual records are in flight.
+    for (const name of ["pointerdown", "keydown", "wheel", "touchstart", "visibilitychange"]) {
+      document.addEventListener(name, interrupt, { capture: true, passive: true, signal: controller.signal });
+    }
+    return () => controller.abort();
+  }, [seasonal, close]);
+  useEffect(() => {
+    if (!seasonal || busy || interacted.current) return;
     const t = window.setTimeout(() => {
+      if (interacted.current || !canInvite()) return;
       try {
         if (sessionStorage.getItem(marker(me, year))) return;
       } catch {
         return;
       }
-      if (
-        document.hidden ||
-        document.querySelector('dialog[open], [aria-modal="true"]') ||
-        document.activeElement?.matches(
-          "input,textarea,[contenteditable=true],select",
-        )
-      )
-        return;
+      mark(me, year);
       setShown(true);
-    }, 850);
+    }, 3_000);
     return () => window.clearTimeout(t);
   }, [me, busy, seasonal, year]);
-  const [close] = useState(() => () => setShown(false));
   return (
     <>
       <Link
@@ -166,8 +199,8 @@ export function AnnualEntry({ me, busy = false }: { me: Me; busy?: boolean }) {
         </span>
         <span aria-hidden>↗</span>
       </Link>
-      {shown && (
-        <Overlay key={sessionKey(me)} me={me} year={year} onExit={close} />
+      {shown && !busy && (
+        <Overlay automatic key={sessionKey(me)} me={me} year={year} onExit={close} />
       )}
     </>
   );

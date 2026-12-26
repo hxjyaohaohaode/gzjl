@@ -3363,7 +3363,7 @@ export function HomePage({ me }: { me: Me }) {
   return (
     <div className="home-page">
       <PageHeader title={`${me.user.displayName}，今天好`} />
-      <AnnualEntry me={me} busy={!!activeTimer || timer.isPending} />
+      <AnnualEntry me={me} busy={!!activeTimer || !timer.isSuccess} />
       <nav className="home-shortcuts" aria-label="快速操作">
         <Link to="/work?entry=manual"><Plus size={17} />补录一段工作</Link>
         <Link to="/projects"><ListTodo size={17} />查看项目推进</Link>
@@ -3866,7 +3866,11 @@ export function EvidencePanel({
     await completeEvidenceUpload(intent.attachment.id);
     updateQueuedFile(queued.id, { state: "complete" });
   };
+  // Keep submission scoped to this claim while its evidence is changing,
+  // including the final refresh and any work still running after a collapse.
+  const mutationKey = ["evidence-write", resource, sessionId];
   const upload = useMutation({
+    mutationKey,
     mutationFn: async (selectedFiles?: QueuedEvidenceFile[]) => {
       const candidates = (
         selectedFiles ?? queuedFiles
@@ -3910,38 +3914,41 @@ export function EvidencePanel({
     onSettled: refresh,
   });
   const addUrl = useMutation({
-    mutationFn: () =>
+    mutationKey,
+    mutationFn: (externalUrl: string) =>
       api(`/api/${resource}/${sessionId}/attachments/reference`, {
         method: "POST",
         body: {
           kind: "url",
-          externalUrl: reference,
+          externalUrl,
           visibility,
           note: note.trim() || undefined,
         },
       }),
-    onSuccess: async () => {
-      setReference("");
+    onSuccess: async (_, submitted) => {
+      setReference((current) => current === submitted ? "" : current);
       await refresh();
     },
   });
   const addText = useMutation({
-    mutationFn: () =>
+    mutationKey,
+    mutationFn: (textContent: string) =>
       api(`/api/${resource}/${sessionId}/attachments/reference`, {
         method: "POST",
         body: {
           kind: "text",
-          textContent: textReference,
+          textContent,
           visibility,
           note: note.trim() || undefined,
         },
       }),
-    onSuccess: async () => {
-      setTextReference("");
+    onSuccess: async (_, submitted) => {
+      setTextReference((current) => current === submitted ? "" : current);
       await refresh();
     },
   });
   const remove = useMutation({
+    mutationKey,
     mutationFn: (id: string) =>
       api(`/api/attachments/${id}`, {
         method: "DELETE",
@@ -3950,6 +3957,7 @@ export function EvidencePanel({
     onSuccess: refresh,
   });
   const updateEvidence = useMutation({
+    mutationKey,
     mutationFn: () => {
       if (!editingEvidence) throw new Error("请选择要编辑的证据。");
       return api(`/api/attachments/${editingEvidence.id}`, {
@@ -4253,7 +4261,7 @@ export function EvidencePanel({
             />
             <Button
               disabled={!reference.trim() || addUrl.isPending}
-              onClick={() => addUrl.mutate()}
+              onClick={() => addUrl.mutate(reference)}
               size="compact"
               variant="secondary"
             >
@@ -4270,7 +4278,7 @@ export function EvidencePanel({
             />
             <Button
               disabled={!textReference.trim() || addText.isPending}
-              onClick={() => addText.mutate()}
+              onClick={() => addText.mutate(textReference)}
               size="compact"
               variant="secondary"
             >
@@ -13047,6 +13055,20 @@ export function NotFoundPage() {
   );
 }
 
-export { OrganizationPage } from "./organization-workbench.js";
-export { CalendarPage } from "./calendar-workbench.js";
-export { ProjectDetailPage } from "./project-workbench.js";
+// Keep the active shell mounted while loading specialized workspaces. The
+// calendar's almanac is also shared with the on-demand annual report.
+const OrganizationView = lazy(async () => ({ default: (await import("./organization-workbench.js")).OrganizationPage }));
+const CalendarView = lazy(async () => ({ default: (await import("./calendar-workbench.js")).CalendarPage }));
+const ProjectDetailView = lazy(async () => ({ default: (await import("./project-workbench.js")).ProjectDetailPage }));
+
+export function OrganizationPage({ me }: { me: Me }) {
+  return <Suspense fallback={<LoadingBlock />}><OrganizationView me={me} /></Suspense>;
+}
+
+export function CalendarPage() {
+  return <Suspense fallback={<LoadingBlock />}><CalendarView /></Suspense>;
+}
+
+export function ProjectDetailPage({ me }: { me: Me }) {
+  return <Suspense fallback={<LoadingBlock />}><ProjectDetailView me={me} /></Suspense>;
+}

@@ -9,7 +9,7 @@ async function workspace(page: Page, membershipId = "member", canReview = false)
       ? { user: { id: membershipId, membershipId, organizationId: "organization", displayName: "录入验收", timezone: "Asia/Shanghai", isOwner: false }, permissions: [{ permission: "work.view_own", scopeKind: "self", scopeId: membershipId }, ...(canReview ? [{ permission: "work.review", scopeKind: "organization", scopeId: null }] : [])] }
       : path === "/api/auth/csrf" ? { csrfToken: "work-recovery-test-token" }
       : path === "/api/timer" ? { timer: null }
-        : path === "/api/evidence/capabilities" ? { fileUploads: { available: true, maxFileBytes: 1000000 } }
+        : path === "/api/evidence/capabilities" ? { fileUploads: { available: true, maxBytes: 1000000 } }
           : { items: [], nextCursor: null, unreadCount: 0 };
     return route.fulfill({ json });
   });

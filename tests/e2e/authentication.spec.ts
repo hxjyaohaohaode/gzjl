@@ -1,6 +1,25 @@
 import { openApprovalCards, openBackupTools, openWorkCards, wizardStep } from "./workspace-flows.js";
 import { expect, test, type Page } from "@playwright/test";
 
+function requestedDuration(request: Record<string, unknown> | null) {
+  if (!request) throw new Error("Expected a captured AI report request");
+  return Date.parse(String(request.to)) - Date.parse(String(request.from));
+}
+
+function contrastRatio(a: string, b: string) {
+  const luminance = (hex: string) => {
+    if (hex.length === 4) hex = "#" + [...hex.slice(1)].map((c) => c + c).join("");
+    if (!/^#[\da-f]{6}$/i.test(hex)) throw new Error(`Unexpected color token: ${hex}`);
+    const linear = (offset: number) => {
+      const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * linear(1) + 0.7152 * linear(3) + 0.0722 * linear(5);
+  };
+  const first = luminance(a), second = luminance(b);
+  return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+}
+
 test("reimbursements save evidence and submit without creating fictitious work", async ({ page }, testInfo) => {
   await mockAuthenticatedWorkspace(page, { isOwner: false, canConfigurePayroll: false });
   await page.route("**/api/payroll/me", (route) => route.fulfill({ json: { items: [], currentPlan: null, livePreview: null } }));
@@ -8,6 +27,8 @@ test("reimbursements save evidence and submit without creating fictitious work",
   const claimId = "00000000-0000-4000-8000-000000000321";
   let claim: Record<string, unknown> | null = null;
   const proofs: Record<string, unknown>[] = [];
+  let releaseProof!: () => void;
+  const savingProof = new Promise<void>((resolve) => { releaseProof = resolve; });
   await page.route(/\/api\/reimbursements(?:\?.*)?$/, async (route) => {
     if (route.request().method() === "POST") {
       claim = { ...route.request().postDataJSON(), id: claimId, membershipId: memberId, memberName: "林知夏", status: "draft", version: 1 };
@@ -18,6 +39,7 @@ test("reimbursements save evidence and submit without creating fictitious work",
   await page.route("**/api/evidence/capabilities", (route) => route.fulfill({ json: { fileUploads: { available: false, maxBytes: 1024 }, references: { text: true, url: true } } }));
   await page.route(`**/api/reimbursements/${claimId}/attachments`, (route) => route.fulfill({ json: { items: proofs } }));
   await page.route(`**/api/reimbursements/${claimId}/attachments/reference`, async (route) => {
+    await savingProof;
     const proof = { ...route.request().postDataJSON(), id: "proof-1", version: 1, status: "available", uploadedAt: new Date().toISOString(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     proofs.push(proof);
     return route.fulfill({ json: { attachment: proof } });
@@ -42,7 +64,15 @@ test("reimbursements save evidence and submit without creating fictitious work",
   await page.getByRole("button", { name: "保存草稿并添加凭证" }).click();
   await page.getByPlaceholder("粘贴简短文字证据、会议纪要、命令输出或说明…").fill("发票 TEST-001，金额 128.35 元。");
   await page.getByRole("button", { name: "保存文字", exact: true }).click();
+  const text = page.getByPlaceholder("粘贴简短文字证据、会议纪要、命令输出或说明…");
+  await expect(page.getByRole("button", { name: "提交报销审批" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "撤回申请" })).toBeDisabled();
+  await text.fill("下一条凭证尚未保存");
+  releaseProof();
   await expect.poll(() => proofs.length).toBe(1);
+  await expect(page.getByRole("button", { name: "提交报销审批" })).toBeEnabled();
+  await expect(text).toHaveValue("下一条凭证尚未保存");
+  await text.clear();
   await page.getByRole("button", { name: "提交报销审批" }).click();
   await expect(page.locator(".reimbursement-summary")).toContainText("待审批");
   await expect(page.getByText("发票 TEST-001，金额 128.35 元。", { exact: true }).first()).toBeVisible();
@@ -193,6 +223,12 @@ async function mockAuthenticatedWorkspace(
   await page.route("**/api/work-session-corrections/mine?**", (route) =>
     route.fulfill({ json: { items: [] } }),
   );
+  await page.route("**/api/work-session-corrections/pending?**", (route) =>
+    route.fulfill({ json: { items: [] } }),
+  );
+  await page.route("**/api/payroll/management", (route) =>
+    route.fulfill({ json: { members: [], periods: [], runs: [], latestItems: [], liveItems: [] } }),
+  );
   await page.route("**/api/projects", (route) =>
     route.fulfill({ json: { items: [] } }),
   );
@@ -202,6 +238,16 @@ async function mockAuthenticatedWorkspace(
   await page.route("**/api/timer", (route) =>
     route.fulfill({ json: { timer: null } }),
   );
+  await page.route("**/api/work-policy", (route) => route.fulfill({ json: {
+    manualEntryLookbackDays: 7, monthlyDeadlineEnabled: false, followingMonth: true,
+    deadlineDay: "last", deadlineTime: "23:30", version: 1, timezone: "Asia/Shanghai", currentMonthDeadline: null,
+  } }));
+  await page.route("**/api/work-sessions/project-node-recommendations?**", (route) =>
+    route.fulfill({ json: { items: [] } }),
+  );
+  await page.route("**/api/evidence/capabilities", (route) => route.fulfill({ json: {
+    fileUploads: { available: false, maxBytes: 0 }, references: { text: true, url: true },
+  } }));
   await page.route("**/api/auth/mfa/totp", (route) =>
     route.fulfill({ json: { enabled: false, pending: false } }),
   );
@@ -543,6 +589,7 @@ test("logs in and renders a factual empty workspace", async ({ page }, testInfo)
 test("TOTP login withholds the workspace until the second factor succeeds", async ({
   page,
 }) => {
+  await mockAuthenticatedWorkspace(page);
   let authenticated = false;
   await page.route("**/api/auth/csrf", (route) =>
     route.fulfill({ json: { csrfToken: "test-csrf-token" } }),
@@ -862,7 +909,7 @@ test("Owner can configure a versioned plan while calendar periods stay automatic
       { name: "通信补贴", amount: "300", distribution: "period_end" },
     ],
   });
-  expect(planPayload?.rules).toEqual([
+  await expect.poll(() => planPayload?.rules).toEqual([
     { type: "weekend", priority: 100, multiplier: "2" },
     {
       type: "weekly_bonus",
@@ -2697,14 +2744,12 @@ test("analytics uses accessible, server-backed responsive chart containers", asy
   await expect(
     page.getByRole("button", { name: "下载每日净工时趋势图图片" }),
   ).toBeVisible();
-  const chartToolSize = await page
-    .getByRole("button", { name: "下载每日净工时趋势图图片" })
-    .evaluate((element) => {
-      const box = element.getBoundingClientRect();
-      return { width: box.width, height: box.height };
-    });
-  expect(chartToolSize.width).toBeGreaterThanOrEqual(testInfo.project.name.startsWith("mobile") ? 44 : 36);
-  expect(chartToolSize.height).toBeGreaterThanOrEqual(testInfo.project.name.startsWith("mobile") ? 44 : 36);
+  const chartTool = page.getByRole("button", { name: "下载每日净工时趋势图图片" });
+  // Measure both axes after motion, removing sub-pixel subtraction noise.
+  await expect.poll(() => chartTool.evaluate((element) => {
+    const { width, height } = element.getBoundingClientRect();
+    return Math.round(Math.min(width, height) * 100) / 100;
+  })).toBeGreaterThanOrEqual(testInfo.project.name.startsWith("mobile") ? 44 : 36);
   if (testInfo.project.name.startsWith("mobile")) {
     const chartSpacing = await page
       .getByRole("img", { name: "每日净工时趋势图" })
@@ -3139,9 +3184,7 @@ test("AI salary explanation is explicitly self-scoped and uses a bounded payroll
     taskType: "salary_explanation",
     scope: "self",
   });
-  expect(
-    new Date(String(request?.to)).getTime() - new Date(String(request?.from)).getTime(),
-  ).toBe(93 * 86_400_000);
+  expect(requestedDuration(request)).toBe(93 * 86_400_000);
 });
 
 test("AI salary explanation is hidden when the account cannot view its own payroll", async ({
@@ -3302,9 +3345,7 @@ test("AI workspace sends a persistent fact-scoped conversation turn", async ({ p
     question: "当前有哪些项目受阻？",
     conversationId: "primary",
   });
-  expect(
-    new Date(String(request?.to)).getTime() - new Date(String(request?.from)).getTime(),
-  ).toBe(31 * 86_400_000);
+  expect(requestedDuration(request)).toBe(31 * 86_400_000);
 });
 
 test("AI background jobs can be cancelled and deliberately retried without changing core facts", async ({
@@ -3854,38 +3895,16 @@ test("a custom accent is rendered exactly while its foreground remains readable"
   await page.getByRole("button", { name: "外观设置" }).click();
   await page.getByLabel("强调色 HEX 值").fill("#ffffff");
   const contrast = await page.evaluate(() => {
-    const hexToLuminance = (hex: string) => {
-      const channels = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map(
-        (value) => Number.parseInt(value, 16) / 255,
-      );
-      const [red, green, blue] = channels.map((channel) =>
-        channel <= 0.03928
-          ? channel / 12.92
-          : ((channel + 0.055) / 1.055) ** 2.4,
-      );
-      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    };
-    const ratio = (first: string, second: string) => {
-      const [lighter, darker] = [
-        hexToLuminance(first),
-        hexToLuminance(second),
-      ].sort((a, b) => b - a);
-      return (lighter + 0.05) / (darker + 0.05);
-    };
     const accent = getComputedStyle(document.documentElement)
       .getPropertyValue("--accent")
       .trim();
     const foreground = getComputedStyle(document.documentElement)
       .getPropertyValue("--accent-foreground")
       .trim();
-    return {
-      accent,
-      foreground,
-      foregroundContrast: ratio(accent, foreground),
-    };
+    return { accent, foreground };
   });
   expect(contrast.accent).toBe("#ffffff");
-  expect(contrast.foregroundContrast).toBeGreaterThanOrEqual(4.5);
+  expect(contrastRatio(contrast.accent, contrast.foreground)).toBeGreaterThanOrEqual(4.5);
 });
 
 test("light semantic status palettes keep text readable on their own surfaces", async ({
@@ -3897,40 +3916,21 @@ test("light semantic status palettes keep text readable on their own surfaces", 
   await page.getByLabel("密码").fill("ChangeMe-OnlyForLocalDev-123!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
 
-  const contrasts = await page.evaluate(() => {
-    const luminance = (hex: string) => {
-      if (hex.length === 4) hex = `#${[...hex.slice(1)].map((character) => character + character).join("")}`;
-      const channels = [hex.slice(1, 3), hex.slice(3, 5), hex.slice(5, 7)].map(
-        (value) => Number.parseInt(value, 16) / 255,
-      );
-      const [red, green, blue] = channels.map((channel) =>
-        channel <= 0.03928
-          ? channel / 12.92
-          : ((channel + 0.055) / 1.055) ** 2.4,
-      );
-      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    };
-    const contrast = (foreground: string, background: string) => {
-      const [lighter, darker] = [
-        luminance(foreground),
-        luminance(background),
-      ].sort((first, second) => second - first);
-      return (lighter + 0.05) / (darker + 0.05);
-    };
+  const pairs = await page.evaluate(() => {
     const styles = getComputedStyle(document.documentElement);
     const token = (name: string) => styles.getPropertyValue(name).trim();
     return [
-      contrast(token("--text-subtle"), token("--surface")),
-      contrast(token("--positive"), token("--positive-soft")),
-      contrast(token("--success"), token("--success-soft")),
-      contrast(token("--warning"), token("--warning-soft")),
-      contrast(token("--danger"), token("--danger-soft")),
-      contrast(token("--info"), token("--info-soft")),
-    ];
+      [token("--text-subtle"), token("--surface")],
+      [token("--positive"), token("--positive-soft")],
+      [token("--success"), token("--success-soft")],
+      [token("--warning"), token("--warning-soft")],
+      [token("--danger"), token("--danger-soft")],
+      [token("--info"), token("--info-soft")],
+    ] as const;
   });
 
-  for (const contrast of contrasts) {
-    expect(contrast).toBeGreaterThanOrEqual(4.5);
+  for (const [text, surface] of pairs) {
+    expect(contrastRatio(text, surface)).toBeGreaterThanOrEqual(4.5);
   }
 });
 
@@ -5901,6 +5901,19 @@ test("approvers can inspect full work details and authorized evidence before dec
 }) => {
   await mockAuthenticatedWorkspace(page);
   const sessionId = "00000000-0000-4000-8000-000000000095";
+  await page.route(`**/api/work-facts/${sessionId}`, (route) => route.fulfill({ json: {
+    session: {
+      id: sessionId, content: "提交客户研究报告", result: "已形成最终版", blockers: "", nextStep: "",
+      startAt: "2026-09-04T01:00:00.000Z", endAt: "2026-09-04T05:00:00.000Z",
+      version: 3, approvalStatus: "pending_review",
+    },
+    evidenceSummary: { total: 2, verified: 2 },
+    links: [], reasons: [], neighbors: [], history: [], versions: [],
+  } }));
+  const preview = await page.pdf();
+  await page.route("**/api/attachments/00000000-0000-4000-8000-000000000098/open?**", (route) =>
+    route.fulfill({ contentType: "application/pdf", body: preview }),
+  );
   await page.route("**/api/approvals?**", (route) =>
     route.fulfill({
       json: {
@@ -5973,7 +5986,9 @@ test("approvers can inspect full work details and authorized evidence before dec
   await page.goto("/approvals");
   await openApprovalCards(page);
   await page.getByRole("button", { name: "查看工作与附件" }).click();
-  await expect(page.getByText("已形成最终版", { exact: true })).toBeVisible();
+  const facts = page.getByRole("region", { name: "记录核对与修复路径" });
+  await expect(facts.getByText("已形成最终版", { exact: true })).toBeVisible();
+  await expect(facts.getByText("已核验证据 2/2")).toBeVisible();
   await expect(page.getByRole("link", { name: "https://example.test/research/final" })).toBeVisible();
   await expect(page.getByText("客户研究报告.pdf", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "预览" })).toHaveAttribute(

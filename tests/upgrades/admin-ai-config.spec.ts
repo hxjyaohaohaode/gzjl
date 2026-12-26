@@ -1,3 +1,4 @@
+import { liveOrigin } from "../live/runtime.js";
 import { expect, test } from "@playwright/test";
 import { wizardStep } from "../e2e/workspace-flows.js";
 
@@ -7,7 +8,7 @@ test("real owner form persists custom models and the connection check sends the 
   await page.getByLabel("邮箱或手机号").fill("owner@acceptance.test");
   await page.getByLabel("密码", { exact: true }).fill("Acceptance-Only-Password-2026!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await expect(page).toHaveURL(liveOrigin + "/");
   await page.goto("/ai/settings");
   await page.getByLabel("启用本组织 AI 工作洞察").check();
   await page.getByLabel("AI Base URL", { exact: true }).fill(baseUrl);

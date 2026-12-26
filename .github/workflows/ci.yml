@@ -107,6 +107,8 @@ jobs:
             command: pnpm exec playwright test -c playwright.wide.config.ts
           - suite: engines
             command: pnpm exec playwright test -c playwright.engines.config.ts
+          - suite: accounts
+            command: pnpm exec playwright test -c playwright.accounts.config.ts
           - suite: upgrades
             command: pnpm exec playwright test -c playwright.upgrades.config.ts
           - suite: payroll

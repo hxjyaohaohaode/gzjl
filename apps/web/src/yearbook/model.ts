@@ -4,7 +4,7 @@ import {
   type ProjectProgressNode,
 } from "@workbench/shared";
 import { getCalendarAlmanac } from "../calendar-almanac.js";
-import { toZonedInputValue, zonedInputToDate } from "../timezone.js";
+import { toZonedInputValue } from "../timezone.js";
 import type { Me } from "../api.js";
 
 type Daily = { date: string; seconds: number };
@@ -77,26 +77,6 @@ export type YearInput = {
   tree?: ProjectTree;
   pay?: PayView;
 };
-
-export function period(zone: string, now: Date, chosen?: number) {
-  const today = toZonedInputValue(now, zone);
-  const localYear = Number(today.slice(0, 4));
-  const month = Number(today.slice(5, 7));
-  const year = chosen ?? (month <= 2 ? localYear - 1 : localYear);
-  if (year > localYear || year < 2000 || !Number.isInteger(year))
-    throw new RangeError("无效年份");
-  const from = zonedInputToDate(year + "-01-01T00:00:00", zone);
-  const end = zonedInputToDate(year + 1 + "-01-01T00:00:00", zone);
-  const to = new Date(Math.min(end.getTime(), now.getTime()));
-  const cutoff = year === localYear ? today.slice(0, 10) : year + "-12-31";
-  return {
-    year,
-    from: from.toISOString(),
-    to: to.toISOString(),
-    cutoff,
-    seasonal: month === 1 || (month === 12 && Number(today.slice(8, 10)) >= 15),
-  };
-}
 
 const themes = [
   [
@@ -199,6 +179,10 @@ function projectView(tree: ProjectTree | undefined, id: string) {
   if (!nodes.length) return null;
   const ids = new Set(nodes.map((n) => n.id)),
     links = tree.nodeAssignees.filter((a) => ids.has(a.nodeId));
+  const children = new Map<string, number>();
+  for (const { parentId } of nodes) {
+    if (parentId) children.set(parentId, (children.get(parentId) ?? 0) + 1);
+  }
   const progress = calculateProjectProgressSummary(
     nodes.map((n) => ({
       ...n,
@@ -211,7 +195,7 @@ function projectView(tree: ProjectTree | undefined, id: string) {
     .map((n) => ({
       label: clean(n.title, 12),
       value: Math.max(0, Math.min(100, Number(n.progress) || 0)),
-      count: nodes.filter((x) => x.parentId === n.id).length,
+      count: children.get(n.id) ?? 0,
     }))
     .filter((n) => n.label)
     .sort((a, b) => b.value - a.value);
@@ -292,42 +276,41 @@ export function makeYear(input: YearInput) {
     { date: string; value: number; title: string }[]
   >();
   const sessions = rawSessions
-    .filter(
-      (r) =>
-        Number.isFinite(Date.parse(r.startAt)) &&
-        Number.isFinite(Date.parse(r.endAt)) &&
-        (r.periodNetSeconds ?? r.netSeconds) > 0,
+    .map((r) => ({ r, start: Date.parse(r.startAt), end: Date.parse(r.endAt) }))
+    .filter(({ r, start, end }) =>
+      end > start && (r.periodNetSeconds == null || r.periodNetSeconds === r.netSeconds),
     )
-    .sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt))
-    .map((r) => {
-      const a = toZonedInputValue(new Date(r.startAt), zone),
-        b = toZonedInputValue(new Date(r.endAt), zone);
-      const date = a.slice(0, 10),
-        label = dates.has(date) ? occasion(date) : "";
-      if (dates.has(date))
-        for (const link of r.projectLinks ?? []) {
-          const value = Number(link.reportedProgress),
-            title = clean(link.projectNodeTitle, 18);
-          if (
-            !link.projectNodeId ||
-            !title ||
-            link.reportedProgress == null ||
-            link.reportedProgress === "" ||
-            !Number.isFinite(value) ||
-            value < 0 ||
-            value > 100
-          )
-            continue;
-          const list = reports.get(link.projectNodeId) ?? [];
-          if (list.at(-1)?.date === date) list.pop();
-          list.push({ date, title, value });
-          reports.set(link.projectNodeId, list);
-        }
+    .sort((a, b) => a.start - b.start)
+    .map(({ r, start, end }) => {
+      const a = toZonedInputValue(new Date(start), zone),
+        b = toZonedInputValue(new Date(end), zone);
+      const date = a.slice(0, 10);
+      // Partial sessions can contribute aggregate seconds, but never a whole
+      // narrative or node progress from outside the report's date range.
+      const endsAtBoundary = b === (year + 1) + "-01-01T00:00:00" && end % 1000 === 0;
+      if (!dates.has(date) || (b.slice(0, 10) > cutoff && !endsAtBoundary)) return null;
+      const label = occasion(date);
+      for (const link of r.projectLinks ?? []) {
+        const value = Number(link.reportedProgress),
+          title = clean(link.projectNodeTitle, 18);
+        if (
+          !link.projectNodeId ||
+          !title ||
+          link.reportedProgress == null ||
+          link.reportedProgress === "" ||
+          !Number.isFinite(value) ||
+          value < 0 ||
+          value > 100
+        )
+          continue;
+        const list = reports.get(link.projectNodeId) ?? [];
+        if (list.at(-1)?.date === date) list.pop();
+        list.push({ date, title, value });
+        reports.set(link.projectNodeId, list);
+      }
       const detail = clean(r.content, 36),
         topic = detail ? keyOf(r) : undefined,
         result = clean(r.result, 14);
-      if (r.periodNetSeconds != null && r.periodNetSeconds !== r.netSeconds)
-        return null;
       const score =
         (topic ? 4 : 0) +
         (result ? 2 : 0) +
@@ -348,7 +331,7 @@ export function makeYear(input: YearInput) {
       };
     })
     .filter((r) => r !== null)
-    .filter((r) => dates.has(r.date) && r.detail)
+    .filter((r) => r.detail)
     .sort((a, b) => b.score - a.score || b.date.localeCompare(a.date));
   const advance = [...reports.values()]
     .flatMap((list) => {

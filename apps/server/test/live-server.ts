@@ -1,3 +1,4 @@
+import { liveOrigin, livePort, storageOrigin } from "../../../tests/live/runtime.js";
 // Isolated acceptance runtime. Never connects to DATABASE_URL or real storage.
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,8 +30,8 @@ await new SetupService(db).createInitialOwner({
 // This fixture does not attest to any cloud provider's signature enforcement.
 const objects = new Map<string, { bytes: Buffer; sha: string }>();
 const storage = createServer(async (request, response) => {
-  const url = new URL(request.url!, "http://127.0.0.1:3101");
-  response.setHeader("access-control-allow-origin", "http://127.0.0.1:3100");
+  const url = new URL(request.url!, storageOrigin);
+  response.setHeader("access-control-allow-origin", liveOrigin);
   response.setHeader("access-control-allow-methods", "PUT, GET, HEAD, OPTIONS");
   response.setHeader("access-control-allow-headers", request.headers["access-control-request-headers"] ?? "*");
   if (request.method === "OPTIONS") { response.writeHead(204).end(); return; }
@@ -55,13 +56,13 @@ const storage = createServer(async (request, response) => {
   if (url.searchParams.has("response-content-disposition")) response.setHeader("content-disposition", url.searchParams.get("response-content-disposition")!);
   response.writeHead(200).end(request.method === "HEAD" ? undefined : object.bytes);
 });
-await new Promise<void>((resolve) => storage.listen(3101, "127.0.0.1", resolve));
+await new Promise<void>((resolve) => storage.listen(livePort + 1, "127.0.0.1", resolve));
 const config = loadServerConfig({
   NODE_ENV: "test", SESSION_SECRET: "isolated-acceptance-session-secret-2026",
   DATABASE_URL: "postgresql://unused:unused@127.0.0.1/unused",
   AI_CONFIG_ENCRYPTION_KEY: "isolated-ai-encryption-key-for-acceptance-only-2026",
-  WEB_ORIGIN: "http://127.0.0.1:3100", PUBLIC_APP_URL: "http://127.0.0.1:3100",
-  S3_ENDPOINT: "http://127.0.0.1:3101", S3_BROWSER_ORIGIN: "http://127.0.0.1:3101",
+  WEB_ORIGIN: liveOrigin, PUBLIC_APP_URL: liveOrigin,
+  S3_ENDPOINT: storageOrigin, S3_BROWSER_ORIGIN: storageOrigin,
   S3_REGION: "us-east-1", S3_BUCKET: "acceptance", S3_ACCESS_KEY_ID: "test-only",
   S3_SECRET_ACCESS_KEY: "test-only", S3_FORCE_PATH_STYLE: "true",
   ...(stage ? { ATTACHMENT_RELAY_DIRECTORY: stage, ATTACHMENT_MAX_BYTES: "536870912" } : {}),
@@ -80,7 +81,7 @@ app.get("/__acceptance/ai-provider-calls", () => ({ items: aiProviderCalls }));
 await app.register(staticFiles, { root: resolve(import.meta.dirname, "../../web/dist") });
 app.setNotFoundHandler((request, reply) => request.url.startsWith("/api/")
   ? reply.code(404).send({ error: "not_found" }) : reply.sendFile("index.html"));
-await app.listen({ host: "127.0.0.1", port: 3100 });
+await app.listen({ host: "127.0.0.1", port: livePort });
 async function shutdown() {
   await app.close(); storage.close(); await database.close();
   if (stage) await rm(stage, { recursive: true, force: true });

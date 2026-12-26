@@ -1,6 +1,6 @@
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { ArrowLeft, Check, ChevronLeft, ChevronRight, X } from "lucide-react";
-import { Children, Fragment, isValidElement, useEffect, useId, useRef, useState, type FormEvent, type FormHTMLAttributes, type ReactNode, type RefObject } from "react";
+import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type FormHTMLAttributes, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@workbench/ui";
 import { useDialogFocus } from "./dialog-focus.js";
@@ -129,7 +129,18 @@ export function StepForm({ steps, children, onSubmit, defaultStage = 0, validate
   const flatten = (nodes: ReactNode): ReactNode[] => Children.toArray(nodes).flatMap((child) => isValidElement<{ children?: ReactNode }>(child) && (child.type === Fragment || child.type === "fieldset") ? flatten(child.props.children) : [child]);
   const fieldset = Children.toArray(children).find((child) => isValidElement(child) && child.type === "fieldset");
   const locked = isValidElement<{ disabled?: boolean }>(fieldset) && fieldset.props.disabled === true;
-  const focusStage = (index: number) => window.requestAnimationFrame(() => { if (!ref.current?.closest("[inert]")) ref.current?.querySelector<HTMLElement>(`[data-stage="${index}"] :is(input,select,textarea,button)`)?.focus({ preventScroll: true }); });
+  // Move focus as the new step becomes visible. A delayed animation frame can
+  // steal the user's next keystroke (for example from text evidence to URL).
+  const pendingFocus = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (pendingFocus.current !== stage) return;
+    pendingFocus.current = null;
+    const form = ref.current;
+    if (!form || form.closest("[inert]")) return;
+    form.querySelector<HTMLElement>(
+      `[data-stage="${stage}"] :is(input:not([type=hidden]),select,textarea,button):enabled`,
+    )?.focus({ preventScroll: true });
+  }, [stage]);
   const validate = (index: number) => {
     const error = validateStage?.(index);
     const invalid = [...(ref.current?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(`[data-stage="${index}"] :is(input,select,textarea)`) ?? [])].find((input) => !input.checkValidity());
@@ -140,7 +151,8 @@ export function StepForm({ steps, children, onSubmit, defaultStage = 0, validate
     if (locked) return;
     if (index > stage) for (let current = 0; current < index; current++) if (!validate(current)) return;
     setBackwards(index < stage);
-    setStage(index); setReached((current) => Math.max(current, index)); focusStage(index);
+    pendingFocus.current = index === stage ? null : index;
+    setStage(index); setReached((current) => Math.max(current, index));
   };
   return <form {...props} className={`fx-step-form ${props.className ?? ""}`} ref={ref} noValidate onSubmit={(event) => {
     if (stage < steps.length - 1) { event.preventDefault(); go(stage + 1); return; }

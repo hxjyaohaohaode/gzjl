@@ -1,3 +1,4 @@
+import { liveOrigin } from "../live/runtime.js";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { expect, test, type APIRequestContext } from "@playwright/test";
@@ -18,14 +19,14 @@ test("uniform 168.19 subsidies survive different version dates and reconcile two
   const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/login"); await page.getByLabel("邮箱或手机号").fill("owner@acceptance.test");
   await page.getByLabel("密码", { exact: true }).fill("Acceptance-Only-Password-2026!");
-  await page.getByRole("button", { name: "登录", exact: true }).click(); await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await page.getByRole("button", { name: "登录", exact: true }).click(); await expect(page).toHaveURL(liveOrigin + "/");
   const memberIds: string[] = [];
   for (const [index, seconds] of [143_992, 143_886].entries()) {
     const invitation = await call(page.request, "POST", "/api/organization/invitations", {
       displayName: `统一补贴核对成员 ${index + 1}`, email: `money-${index}@acceptance.test`, deliveryMode: "manual", orgUnitId: null,
     });
     const token = new URLSearchParams(new URL(invitation.manualLink).hash.slice(1)).get("token");
-    const context = await browser.newContext({ baseURL: "http://127.0.0.1:3100" });
+    const context = await browser.newContext({ baseURL: liveOrigin });
     try {
       await call(context.request, "POST", "/api/auth/invitations/accept", { token, password: "Acceptance-Only-Password-2026!" });
       await call(context.request, "POST", "/api/auth/login", { identifier: `money-${index}@acceptance.test`, password: "Acceptance-Only-Password-2026!" });
@@ -85,14 +86,14 @@ test("independent identical subsidies stay 168.19 in an automatic monthly cycle 
   const errors: string[] = []; page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/login"); await page.getByLabel("邮箱或手机号").fill("owner@acceptance.test");
   await page.getByLabel("密码", { exact: true }).fill("Acceptance-Only-Password-2026!");
-  await page.getByRole("button", { name: "登录", exact: true }).click(); await expect(page).toHaveURL("http://127.0.0.1:3100/");
+  await page.getByRole("button", { name: "登录", exact: true }).click(); await expect(page).toHaveURL(liveOrigin + "/");
   const ids: string[] = [];
   for (const [index, type] of (["hourly", "daily", "monthly", "hybrid"] as const).entries()) {
     const invitation = await call(page.request, "POST", "/api/organization/invitations", {
       displayName: `独立补贴 ${type}`, email: `independent-${index}@acceptance.test`, deliveryMode: "manual", orgUnitId: null,
     });
     const token = new URLSearchParams(new URL(invitation.manualLink).hash.slice(1)).get("token");
-    const context = await browser.newContext({ baseURL: "http://127.0.0.1:3100" });
+    const context = await browser.newContext({ baseURL: liveOrigin });
     try {
       await call(context.request, "POST", "/api/auth/invitations/accept", { token, password: "Acceptance-Only-Password-2026!" });
       await call(context.request, "POST", "/api/auth/login", { identifier: `independent-${index}@acceptance.test`, password: "Acceptance-Only-Password-2026!" });

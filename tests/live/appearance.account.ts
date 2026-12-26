@@ -1,15 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
+import { deferAnnualInvitation } from "./seasonal.js";
 
 async function signIn(page: Page) {
-  await page.goto("/login");
+  await deferAnnualInvitation(page);
+  await page.goto("/login", { waitUntil: "domcontentloaded" });
+  await expect(page.getByRole("heading", { name: "登录工作台" })).toBeVisible();
   await page.getByLabel("邮箱或手机号").fill("owner@acceptance.test");
   await page.getByLabel("密码", { exact: true }).fill("Acceptance-Only-Password-2026!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.locator(".app-shell")).toBeVisible();
 }
 
-test("account palette follows a second independent browser session and survives reload", async ({ page, browser, baseURL }, info) => {
-  test.skip(info.project.name === "webkit-mobile", "Use one pair of logins per isolated database.");
+test("account palette follows a second independent browser session and survives reload", async ({ page, browser, baseURL }) => {
   const second = await browser.newPage({ baseURL: baseURL!, viewport: { width: 390, height: 844 } });
   const accent = (tab: Page) => tab.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim());
   try {

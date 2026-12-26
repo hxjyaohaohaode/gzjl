@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Button, Card, CardContent } from "@workbench/ui";
 import { api } from "./api.js";
@@ -44,6 +44,7 @@ export function ReimbursementPanel({ reviewOnly = false, reviewHistory = false }
   const [creating, setCreating] = useState(false);
   const [expandedSelection, setExpandedSelection] = useState({ hashId, id: hashId });
   const expanded = expandedSelection.hashId === hashId ? expandedSelection.id : hashId;
+  const savingEvidence = useIsMutating({ mutationKey: ["evidence-write", "reimbursements", expanded] }) > 0;
   const setExpanded = (id: string | null) => setExpandedSelection({ hashId, id });
   const revealed = useRef<string | null>(null);
   useEffect(() => {
@@ -111,10 +112,14 @@ export function ReimbursementPanel({ reviewOnly = false, reviewHistory = false }
           </button>
           {expanded === claim.id && <div className="reimbursement-detail">
             <p>{claim.description}</p>{claim.reviewNote && <p>审批说明：{claim.reviewNote}</p>}
-            {own && claim.status === "draft" ? <EvidencePanel sessionId={claim.id} resource="reimbursements" defaultOpen /> : <ReadOnlyEvidenceList sessionId={claim.id} resource="reimbursements" />}
+            {own && claim.status === "draft" ? (
+              <fieldset disabled={action.isPending} className="min-w-0">
+                <EvidencePanel sessionId={claim.id} resource="reimbursements" defaultOpen />
+              </fieldset>
+            ) : <ReadOnlyEvidenceList sessionId={claim.id} resource="reimbursements" />}
             {own && !reviewOnly && <div className="reimbursement-actions">
-              {claim.status === "draft" && <Button disabled={action.isPending} onClick={() => action.mutate({ claim, action: "submit" })}>提交报销审批</Button>}
-              {["draft", "pending"].includes(claim.status) && <Button variant="secondary" disabled={action.isPending} onClick={() => action.mutate({ claim, action: "cancel" })}>撤回申请</Button>}
+              {claim.status === "draft" && <Button disabled={action.isPending || savingEvidence} onClick={() => action.mutate({ claim, action: "submit" })}>提交报销审批</Button>}
+              {["draft", "pending"].includes(claim.status) && <Button variant="secondary" disabled={action.isPending || savingEvidence} onClick={() => action.mutate({ claim, action: "cancel" })}>撤回申请</Button>}
             </div>}
             {reviewOnly && !own && data?.canReview && claim.status === "pending" && <fieldset disabled={action.isPending} className="reimbursement-form" style={{ minWidth: 0 }}>
               <label>计入薪资周期<select className={field} value={review.payPeriodId} onChange={(e) => setReviews({ ...reviews, [claim.id]: { ...review, payPeriodId: e.target.value } })}><option value="">请选择未结算周期</option>{data.periods.map((period) => <option key={period.id} value={period.id}>{period.name}</option>)}</select></label>
