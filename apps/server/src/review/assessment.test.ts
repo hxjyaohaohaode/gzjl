@@ -34,6 +34,13 @@ it("resolves short references only from the current immutable packet without ask
     .checks.map(c => c.status)).toEqual(["contradicts", "unknown"]);
 });
 
+it("renders internal claim and material labels in prose without touching locations or cited text", () => {
+  const checked = verify({explanation:"C1中的操作和C2相符，M2.1中显示提示已出现",nextStep:"核对M1的变更"});
+  expect(checked.explanation).toBe("工作描述中的操作和工作结果相符，第 2 份材料中显示提示已出现");
+  expect(checked.nextStep).toBe("核对第 1 份材料的变更");
+  expect(checked.checks[1]?.at).toBe("第 9 页");
+});
+
 it("keeps distinct references to the same source, including an unresolved section", () => {
   const group = [{ ...files[1]!, parts: [{at:"第 1 页", text:"订单搜索已完成"}, {at:"第 2 页", text:"验收进度未知"}] }];
   const indexed = referencePacket(group);

@@ -70,7 +70,7 @@ it("forbids narrative arithmetic and empty fixes without altering submitted mate
   expect(()=>verifyNarrative({...answer,explanation:"共156分6秒，与系统记录的48932秒相符"},true)).toThrow(InvalidAssessment);
   expect(()=>verifyNarrative({...answer,nextStep:"请补充相关材料"},true)).toThrow(InvalidAssessment);
   expect(verifyNarrative(answer,true)).toBe(answer);
-  for (const explanation of ["本单 156 分 6 秒，与当天 48,932 秒一致","总计 48932 秒","text · 支持，text · 支持",answer.claim+"。"])
+  for (const explanation of ["本单 156 分 6 秒，与当天 48,932 秒一致","总计 48932 秒","单报三小时","约两个半小时","text · 支持，text · 支持",answer.claim+"。"])
     expect(() => verifyNarrative({...answer,explanation},true,9366)).toThrow(InvalidAssessment);
   const valid = {...answer,explanation:"本单 2 小时 36 分 6 秒，仅看到订单页，未核实表头"};
   expect(verifyNarrative(valid,true,9366)).toBe(valid);

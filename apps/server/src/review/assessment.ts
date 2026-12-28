@@ -22,6 +22,8 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
     // A partial hour or a day total must not be presented as this session.
     const duration = /(?<![\d.])(?=\d)(?:(\d{1,12}(?:\.\d{1,9})?)\s*小时\s*)?(?:(\d+(?:\.\d+)?)\s*分(?:钟|(?=\s*\d+\s*秒))\s*)?(?:(\d+(?:\.\d+)?)\s*秒(?:钟)?)?/gu;
     for (const line of parts) {
+      if (/(?:[零〇一二两三四五六七八九十百千万半]+|[0-9]+\s*个?半)\s*(?:个?小时|分钟|分[零〇一二两三四五六七八九十百千万]+秒|秒钟?|刻钟)/u.test(line))
+        throw new InvalidAssessment("请删去自行描述的中文时长和近似时间，使用“本次申报时段”。时长统一由系统展示");
       const value = line.normalize("NFKC").replace(/(?<=\d),(?=\d{3}(?:\D|$))/gu, "");
       for (const [span, h, m, s] of value.matchAll(duration)) {
         if (!span) continue;
@@ -64,6 +66,9 @@ export const reviewInstruction = `你是只读核验员。只输出一个 JSON �
 只从 claims 选择一个本次核心主张的 ref 填入 claimRef。对本包每份材料（M1、M2 等）选最能证明或反驳核心主张的片段 ref。文本附件请分别引用日志时间、文件或修订位置、执行与反馈的不同片段。只写了计划、自述或申请内容的副本不能证明完成。截图请分别引用能定位工作对象和结果的不同清晰行，避免将菜单、模板、申请表本身当作交付，模糊内容不得猜测。每份材料至少一处，不要求逐段枚举，同一 ref 只能出现一次。supports 为相符，contradicts 要有明确矛盾，unknown 为看不清或无法判断该份材料。不要把同份材料中无关的行当成缺漏。不得抄写引文、位置、UUID 或自己造编号。数组只放字符串，不放对象。所有材料都要覆盖，不能把未提供的材料写进去。
 decision 只能是 supported、uncertain、missing_result。resultField=required_empty 时必须用 missing_result，即使证据已能证明工作发生。此时只核实任务和时长，不能替员工填写结果。其余证据不足或矛盾用 uncertain。workload 单独判断为 consistent、uncertain 或 conflict。用中文说明本单具体产出、可定位依据、投入与时段、尚存疑点。避免泛泛建议。nextStep 只写能解决本单疑点的一步操作，无需补充时为空字符串。alternative 写合理的另一种解释。工时 bill 必须为 null。报销仅在所有字段可核实时填写 bill，字符串字段为 invoice、date（YYYY-MM-DD）、currency、total、refund、allocated，未知金额不得填零。
 报销按费用发生日及币种查原始收据、订单和同笔付款。区分原币、实扣、申请、退款、分摊、手续费。优先用流水号相同且能核对原币金额的真实扣款，不允许自行估算汇率或假设无退款。外币折算由服务器执行，不因票据原币和申请币种不同而直接当作超额。bill 始终写原件的原币和原币金额。
+判定顺序：先找任务是否明确，再判断实际交付或当前进展，最后判断过程是否足以解释投入。缺哪一项就按最早的具体缺口分类。仅提交了不相关文件或一次很小的改动通常是 evidence，标 unknown。只有材料明确记载了相反事实才叫 contradicts。若交付已能确认，仅缺排查、验证等投入解释才用 duration。
+核验与任务规模相称。简短的界面调整或本地联调，如果同一截图中能定位操作条件、实际反馈和对应验证结果，且投入合理，可以确认。无需为了凑材料要求修改前截图、逐分钟时间线、测试套件、上线记录或每次操作。对于进行中的排障，复现现象、排除步骤和定位结论就是有效进展。只有确实存在无法解释的差异才提出补正，一个缺口只提出一个最小动作。
+所有可读说明严禁出现 C1、M1.1、T1 等编号，直接写“工作内容”“结果栏”“截图”或实际功能名。不要复述任何时长或时间换算，禁止写近似值或中文数字时长，一律写“本次申报时段”。内部分段号只出现在 JSON 的 ref 或 refs 与顶层引用列表里。
 以下仅示范一份材料时的格式，按本包实际编号和证据判断，全部字段在顶层。
 {"claimRef":"C1","tasks":[],"gap":"none","supports":[],"contradicts":[],"unknown":["M1.1"],"decision":"uncertain","workload":"uncertain","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}`;
 
@@ -181,6 +186,21 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
     throw new InvalidAssessment("字段不符合约定（" + fields.join("、") + "）");
   }
   const { claimRef, supports, contradicts, unknown, tasks, ...result } = parsed.data;
+  // Resolve references in reader-facing prose only. Never change spreadsheet
+  // coordinates in quoted evidence, nor use a generated ID to locate a source.
+  const checksAsText = [...supports,...contradicts,...unknown].map(ref => packet.anchors.get(ref)?.quote ?? "");
+  const present = (s:string) => s.replace(/(?<![\w.])(?:C[1-9]\d*|M[1-9]\d*(?:\.\d+)?|T[1-9]\d*)(?![\w.])/gu, ref => {
+    const literal = claims.some(c => c.text.includes(ref)) || checksAsText.some(text => text.includes(ref));
+    if (literal && !ref.includes(".")) return ref;
+    const field = claims.find(c => c.ref === ref)?.field;
+    if (field) return field === "申报" ? (isWork ? "工作描述" : "报销说明") : field;
+    if (taskRefs?.includes(ref)) return "第 " + ref.slice(1) + " 项工作";
+    const m = /^M(\d+)(?:\.(\d+))?$/.exec(ref);
+    return m && packet.materials.some(v => v.material === "M" + m[1]) ? "第 " + m[1] + " 份材料" : ref;
+  });
+  result.explanation = present(result.explanation);
+  result.nextStep = present(result.nextStep);
+  result.alternative = present(result.alternative);
   const claim = claims.find(c => c.ref === claimRef)?.text;
   if (!claim) throw new InvalidAssessment("主张编号不在 claims 中");
   if (result.explanation === "具体核对依据、结论和未确认之处") throw new InvalidAssessment("说明照抄了示例，须引用本单具体事实");
@@ -207,7 +227,7 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
     });
     if (task.status !== "unknown" && !linked.some(c => c.status === task.status))
       throw new InvalidAssessment("每项任务的结论需与其对应片段一致");
-    return { ref: task.ref, status: task.status, checks: linked, reason: task.reason };
+    return { ref: task.ref, status: task.status, checks: linked, reason: present(task.reason) };
   });
   if (taskRefs && taskRefs.length > 1 && seen.size !== taskRefs.length)
     throw new InvalidAssessment("tasks 数组要逐项覆盖 " + taskRefs.join("、") + "，缺少依据的任务填 unknown");
