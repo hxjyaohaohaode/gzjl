@@ -12,7 +12,7 @@ import { reviewPolicySchema } from "@workbench/shared";
 import { enqueue, type ReviewCase, type Store } from "./lifecycle.js";
 
 // Restore skipped submissions. The tenant that enabled tool-based review also
-// gets one new evidence pass for pending, inconclusive v5 automatic reviews.
+// gets one new evidence pass for pending, inconclusive v5/v6 automatic reviews.
 // Never reopen a decision, an appeal, or an explicit human hand-off.
 export async function reconcilePending(db: Store, now: Date) {
   const policies = await db.select().from(reviewPolicies)

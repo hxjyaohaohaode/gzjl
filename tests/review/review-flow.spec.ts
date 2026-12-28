@@ -278,6 +278,16 @@ test("return, amend the original and approve from the same manual queue with no 
     await change(employee.request,path+"/submit",{expectedVersion:session.version});
     await page.goto("/approvals/recheck");
     const row=page.locator("details.rv-case").filter({hasText:"原单补交验收员"});
+    const { policy } = await (await page.request.get("/api/review/policy")).json();
+    if (policy.mode !== "off") {
+      const waiting = page.getByRole("button", { name: "等待与核验", exact: true });
+      await expect(page.getByRole("button", { name: "需要人工", exact: true })).toHaveAttribute("aria-pressed", "true");
+      const manual = await (await page.request.get("/api/review/cases?filter=manual&entity=" + session.id)).json();
+      expect(manual.items).toHaveLength(0);
+      await waiting.click();
+      await expect(row).toContainText("人工优先");
+      await expect(row).not.toContainText("AI 正在核验");
+    }
     await expect(row).toHaveCount(1);
     await expect(row).toContainText("首次提交");
     await row.locator("summary").first().click();

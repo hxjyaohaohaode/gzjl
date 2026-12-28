@@ -431,6 +431,38 @@ it("checks two independent readings, excludes private evidence and lets a human 
   expect(messages.filter(n=>!n.handledAt)).toMatchObject([{title:"审批结果更正"}]);
   expect(await db.select().from(approvalRequests)).toHaveLength(1);
 });
+it("keeps a gateway 504 out of employee corrections and backs off without approving the work", async () => {
+  const fx = await fixture(), { db, employee, reviewer } = fx;
+  await db.insert(reviewPolicies).values({
+    organizationId: employee.organizationId, membershipId: reviewer.membershipId, generation: 1,
+    policy: { mode: "active", rollout: 100, requireResult: true, returnMissing: true },
+  });
+  await submitWork(fx, 7);
+  let now = +afterWindow(), calls = 0;
+  const engine = new ReviewEngine(db, reviewConfig(), async () => {
+    calls++;
+    return new Response("untrusted upstream detail", { status: 504 });
+  }, () => new Date(now));
+  for (const delay of [30000, 60000]) {
+    await engine.tick();
+    const [row] = await db.select().from(reviewCases);
+    expect(row).toMatchObject({ state: "queued", decision: null,
+      facts: { reviewFinishedAt: null, retryAt: new Date(now + delay).toISOString() } });
+    expect(row?.reason).toContain("504");
+    now += delay - 1;
+    const before = calls;
+    await engine.tick();
+    expect(calls).toBe(before);
+    now++;
+  }
+  await engine.tick();
+  expect(calls).toBe(3);
+  expect(await db.select().from(reviewCases)).toMatchObject([
+    { state: "manual", decision: null, attempts: 3, facts: { serviceIncident: true, retryAt: null } },
+  ]);
+  expect(await db.select().from(workSessions)).toMatchObject([{ approvalStatus: "pending_review" }]);
+  expect(await db.select().from(notifications)).toHaveLength(0);
+});
 it("falls back on fabricated citations and on a hard budget, without writing any decision",async()=>{
   const fx=await fixture(),{db,employee,reviewer}=fx;
   await db.insert(reviewPolicies).values({organizationId:employee.organizationId,membershipId:reviewer.membershipId,generation:1,

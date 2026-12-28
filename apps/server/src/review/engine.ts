@@ -1,4 +1,4 @@
-import { describeFinding, readingIssue, reviewSummary, type ReadLog } from "./explanation.js";
+import { describeFinding, plainReview, readingIssue, reviewSummary, type ReadLog } from "./explanation.js";
 import { investigate } from "./investigation.js";
 import { requestToolTurn } from "./tool-loop.js";
 import { maskEvidence as safeText } from "./github-files.js";
@@ -23,6 +23,7 @@ import {
 import {
   AiProviderResponseError,
   exactAmount,
+  normalizeReviewText,
   expenseCheck,
   requestAiChatCompletion,
   type ReviewPolicy,
@@ -607,9 +608,12 @@ export class ReviewEngine {
     if (referenceCount && !evidence.length && !pinned && (!discovery || discovery.weak))
       gaps.push("链接未固定到可核实的版本");
     const verifiedCode = discovery && !discovery.weak;
-    if (!verifiedCode) gaps.push(...writingHints);
-    else if (writingHints.length && work && (work.content.trim().length < 6 || !work.result.trim()))
-      gaps.push(...writingHints);
+    // Only waive the duplicated-field hint, never a missing, trivial or repetitive
+    // description. The second review and quote checks still apply.
+    const concreteRepeat = verifiedCode && work && writingHints.length === 1 &&
+      normalizeReviewText(work.content) === normalizeReviewText(work.result) &&
+      normalizeReviewText(work.content).length >= 6;
+    if (!concreteRepeat) gaps.push(...writingHints);
     if (investigation) gaps.push(...investigation.warnings);
     const read = readings.length;
     if (!read && work && claim.trim()) {
@@ -757,7 +761,7 @@ export class ReviewEngine {
       read > 0 &&
       !investigation?.warnings.length &&
       !all.some(r => r.workload === "conflict") &&
-      !evidenceLog.some((l) => l.status === "未读") &&
+      unread.length === 0 &&
       first.length > 0 &&
       second.length > 0 &&
       all.every((r) => r.decision === "missing_result" && r.checks.every((v) => v.status === "supports")) &&
@@ -765,7 +769,8 @@ export class ReviewEngine {
       c.round === 1
     ) {
       verdict = "returned";
-      reason = "按当前提交规则，请在工作结果中写明实际进展、排查过程或未完成事项。";
+      reason = "「" + plainReview(work.content, 48) + "」的工作结果栏为空。" +
+        "请在原单补上本轮进展、排查结果或尚未完成的原因，原有材料会保留。";
     } else if (!missing && strong && anchored && !gaps.length && all.every(supports)) {
       if (work && !high) {
         verdict = "approved";
