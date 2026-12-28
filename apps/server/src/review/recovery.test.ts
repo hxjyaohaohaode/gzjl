@@ -18,7 +18,9 @@ it("backs off across outages, never echoes response bodies or spends through a h
 
 it("treats unusual timing as context while retaining hard conflicts", () => {
   expect(needsHumanTimeCheck({same:0,flags:["高于本人近期常见时长"]})).toBe(false);
-  for (const flag of ["存在重复覆盖","连续三天高负荷","时长与休息算式不符","未识别的新规则"])
+  for (const flag of ["较长连续时段，未记空档","连续三天高负荷","滚动 24 小时累计较长","十四天内九天高负荷"])
+    expect(needsHumanTimeCheck({same:0,flags:[flag]})).toBe(false);
+  for (const flag of ["存在重复覆盖","时长与休息算式不符","未识别的新规则"])
     expect(needsHumanTimeCheck({same:0,flags:[flag]})).toBe(true);
 });
 

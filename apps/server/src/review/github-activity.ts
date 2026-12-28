@@ -31,11 +31,13 @@ export async function authorizedBinding(
   work: Scope,
   projectIds: string[],
   policy: ReviewPolicy,
+  requestedRepo?: string,
 ) {
   if (!policy.external || (policy.projectId && !projectIds.includes(policy.projectId))) return null;
   const { organizationId: org, membershipId: member } = work;
   const tenant = policy.githubBindings === null ? tenantRepository(org) : null;
   const permitted = resolveBindings(org, policy.githubBindings).filter(b =>
+    (!requestedRepo || b.repo.toLowerCase() === requestedRepo.toLowerCase()) &&
     b.repositoryId && b.accounts[member] && b.accountIds?.[member] &&
     ((b.project === org && tenant?.repositoryId === b.repositoryId && tenant.installation === b.installation &&
       tenant.repo.toLowerCase() === b.repo.toLowerCase()) ||

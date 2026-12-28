@@ -27,7 +27,29 @@ export type CompanyRepository = z.infer<typeof companyRepository>;
 
 export const reviewPolicySchema = z.object({
   mode: z.enum(["off", "shadow", "active"]).default("off"),
-  delayMinutes: z.union([z.literal(15), z.literal(30), z.literal(60)]).default(15),
+  delayMinutes: z.int().min(1).max(10080).default(15),
+  amendmentHours: z.int().min(1).max(720).default(48),
+  pauseOnAppeal: z.boolean().default(true),
+  remindBeforeMinutes: z.int().min(0).max(10080).default(120),
+  digestMinutes: z.int().min(1).max(1440).default(15),
+  retrySeconds: z.string().max(192).regex(/^[1-9]\d{0,5}(,[1-9]\d{0,5}){0,15}$/)
+    .refine(s => s.split(",").map(Number).every((n, i, a) => n >= 10 && n <= 604800 && (!i || n >= a[i-1]!)),
+      "每次间隔 10 秒到 7 天，后一次不短于前一次").default("30,60,300,900,3600,10800,21600,43200"),
+  invalidWaitMinutes: z.int().min(1).max(10080).default(5),
+  configWaitMinutes: z.int().min(1).max(10080).default(15),
+  budgetWaitMinutes: z.int().min(1).max(10080).default(30),
+  alertAfter: z.int().min(1).max(100).default(3),
+  leaseMinutes: z.int().min(2).max(60).default(5),
+  checkpointHours: z.int().min(1).max(168).default(24),
+  maxReturnRounds: z.int().min(1).max(5).default(2),
+  workReviewMinutes: z.int().min(1).max(1440).default(180),
+  maxQuoteAgeDays: z.int().min(0).max(14).default(7),
+  adjacentMinutes: z.int().min(0).max(120).default(5),
+  batchMinutes: z.int().min(1).max(120).default(1),
+  batchCount: z.int().min(2).max(200).default(4),
+  highStreak: z.int().min(2).max(14).default(3),
+  highWeek: z.int().min(1).max(7).default(5),
+  highFortnight: z.int().min(1).max(14).default(9),
   approve: z.boolean().default(false),
   returnMissing: z.boolean().default(false),
   requireResult: z.boolean().default(false),
@@ -60,10 +82,10 @@ export const reviewPolicySchema = z.object({
   projectId: z.uuid().nullable().default(null),
   rollout: z.number().int().min(0).max(100).default(5),
   continuousHours: z.number().int().min(1).max(16).default(6),
-  dailyHours: z.number().int().min(1).max(24).default(14),
-  monthlyTokens: z.number().int().min(0).max(1_000_000_000).default(200000),
-  dailyCalls: z.number().int().min(0).max(10000).default(20),
-  contextTokens: z.number().int().min(4096).max(2000000).default(32768),
+  dailyHours: z.number().int().min(1).max(24).default(13),
+  monthlyTokens: z.number().int().min(0).max(1_000_000_000).default(3_000_000),
+  dailyCalls: z.number().int().min(0).max(10000).default(256),
+  contextTokens: z.number().int().min(4096).max(2000000).default(131072),
   secondModel: z.string().trim().max(128).default(""),
   emails: z.boolean().default(true),
   planning: z.boolean().default(true),
@@ -125,6 +147,7 @@ export function reviewTime(
     byDay = new Map<string, { parts: Span[]; ids: Set<string> }>();
   const usualDays = new Map<string, { parts: Span[]; ids: Set<string> }>();
   const discrepancies: string[] = [];
+  const targetParts: Span[] = [], otherParts: Span[] = [];
   const bounds = new Map<string, number>();
   for (const row of records) {
     const valid = calculateWorkDuration(row, row.breaks).netSeconds === row.netSeconds;
@@ -140,7 +163,10 @@ export function reviewTime(
       .concat({ startAt: row.endAt, endAt: row.endAt })) {
       let a = Math.max(cursor, range ? +range.startAt : -Infinity);
       const b = Math.min(+pause.startAt, range ? +range.endAt : Infinity);
-      if (b > a) spans.push([a, b]);
+      if (b > a) {
+        spans.push([a, b]);
+        if (target) (row.id === target.id ? targetParts : otherParts).push([a, b]);
+      }
       while (a < b) {
         const key = day(a),
           date = new Date(key);
@@ -183,6 +209,20 @@ export function reviewTime(
         high: seconds >= policy.dailyHours * 3600,
       };
     });
+  // Return only the overlap of THIS record with the union of its neighbours.
+  // Another employee record's break, a triple overlap or a separate collision
+  // earlier in the day must not inflate a correction.
+  const overlaps: { start: string; end: string; seconds: number }[] = [];
+  const others = merge(otherParts);
+  let cursor = 0;
+  for (const [a, b] of merge(targetParts)) {
+    while (cursor < others.length && others[cursor]![1] <= a) cursor++;
+    for (let i = cursor; i < others.length && others[i]![0] < b; i++) {
+      const from = Math.max(a, others[i]![0]), to = Math.min(b, others[i]![1]);
+      if (to > from) overlaps.push({ start: new Date(from).toISOString(), end: new Date(to).toISOString(),
+        seconds: Math.floor((to - from) / 1000) });
+    }
+  }
   const timeline = merge(spans),
     highDays = days.filter((d) => d.high).map((d) => Date.parse(d.date));
   const relevant = (a: number, b: number) => !target || (b > +target.startAt && a < +target.endAt);
@@ -260,12 +300,13 @@ export function reviewTime(
     // A mistake on an unrelated historical day cannot taint every later application.
     records.some(r => bad.has(r.id) && (!target || (day(+r.startAt) <= day(+target.endAt - 1) &&
       day(+r.endAt - 1) >= day(+target.startAt)))) ? "时长与休息算式不符" : null,
-    near.some((d) => d.overlap) ? "存在重复覆盖" : null,
+    (target ? overlaps.length : near.some(d => d.overlap)) ? "存在重复覆盖" : null,
     continuous >= policy.continuousHours * 3600000 ? "较长连续时段，未记空档" : null,
     near.some((d) => d.high) ? "自然日累计较长" : null,
     rolling >= policy.dailyHours * 3600000 ? "滚动 24 小时累计较长" : null,
-    cluster(3, 3) ? "连续三天高负荷" : null,
-    cluster(5, 7) ? "七天内五天高负荷" : null,
+    cluster(policy.highStreak, policy.highStreak) ? (policy.highStreak === 3 ? "连续三天高负荷" : "连续 " + policy.highStreak + " 天高负荷") : null,
+    cluster(policy.highWeek, 7) ? (policy.highWeek === 5 ? "七天内五天高负荷" : "七天内 " + policy.highWeek + " 天高负荷") : null,
+    cluster(policy.highFortnight, 14) ? (policy.highFortnight === 9 ? "十四天内九天高负荷" : "十四天内 " + policy.highFortnight + " 天高负荷") : null,
     personal && near.some((d) => d.records > Math.max(4, personal.submissions.p90! * 2))
       ? "当日记录频次明显高于本人常态"
       : null,
@@ -279,6 +320,13 @@ export function reviewTime(
   ].filter((x): x is string => !!x);
   return {
     days: near,
+    overlaps,
+    recentLoad: target ? [7, 14].map(width => {
+      const period = days.filter(d => Date.parse(d.date) <= last && Date.parse(d.date) > last - width * dayMs);
+      return { width, highDays: period.filter(d => d.high).length, days: period.length,
+        netSeconds: period.reduce((sum, d) => sum + d.seconds, 0) };
+    }) : [],
+    breakSeconds: target ? Math.max(0, Math.floor((+target.endAt - +target.startAt) / 1000) - target.netSeconds) : 0,
     history,
     lagSeconds,
     overnight: !!target && last > pivot,
@@ -289,6 +337,20 @@ export function reviewTime(
     rolling: Math.floor(rolling / 1000),
     discrepancies,
   };
+}
+
+export const referenceCurrencies = [
+  "CNY", "USD", "EUR", "HKD", "JPY", "KRW", "GBP", "SGD", "AUD", "CAD", "CHF", "NZD",
+  "THB", "MYR", "PHP", "IDR", "INR", "MXN", "BRL", "CZK", "DKK", "HUF", "NOK", "PLN",
+  "RON", "SEK", "TRY", "ISK", "ZAR", "ILS",
+] as const;
+export function currencyDigits(code: string) {
+  return ["JPY", "KRW", "ISK", "VND", "CLP", "XAF", "XOF", "XPF", "UGX", "RWF", "PYG", "KMF", "GNF", "DJF", "BIF", "VUV"].includes(code)
+    ? 0 : ["KWD", "BHD", "JOD", "IQD", "OMR", "LYD", "TND"].includes(code) ? 3 : 2;
+}
+export function validCurrencyAmount(value: string, currency: string) {
+  if (!/^\d{1,14}(?:\.\d{1,6})?$/.test(value)) return false;
+  return !/[1-9]/.test((value.split(".")[1] ?? "").slice(currencyDigits(currency)));
 }
 
 export function exactAmount(s: string) {

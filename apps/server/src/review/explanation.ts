@@ -63,36 +63,48 @@ export function reviewSummary(input: {
   github?: undefined | { count: number; inspected: number; complete: boolean; commits: { files: number; checks: number; passed?: number }[] };
   seconds?: number | undefined; approved: boolean; independent: number;
 }) {
-  const { github, findings, subject, outcome } = input;
-  const selected = findings.find(r => r.checks.some(c => c.status !== "supports") ||
-    r.workload === "conflict" || r.workload === "uncertain") ?? findings[0];
+  const { github, findings, approved, gaps } = input;
+  const conflict = findings.find(r => r.checks.some(c => c.status === "contradicts") || r.workload === "conflict");
+  const selected = conflict ?? findings.find(r => r.nextStep?.trim() && r.explanation && !input.subject.includes(r.explanation)) ??
+    findings.find(r => r.workload === "uncertain" || r.checks.some(c => c.status === "unknown")) ?? findings[0];
   const note = selected && describeFinding(selected);
   const parts: string[] = [];
-  if (note) parts.push(note.explanation);
-  if (github) {
+  const add = (line?: string) => {
+    const value = line?.trim().replace(/[。]+$/, "");
+    if (!value || parts.some(p => p.includes(value)) || value === input.subject.trim() ||
+      value === input.outcome.trim() || /(?:text|原文|image)\s*·\s*(?:支持|未核实|相符|仍需核对)/i.test(value)) return;
+    parts.push(value);
+  };
+  if (!approved) {
+    // Lead with the actual reason for withholding a decision, even when all
+    // model passages support the delivery but they do not establish the effort.
+    const gap = gaps.find(g => /重复覆盖|算式不符|同一段|重复计入|相同附件/.test(g)) ??
+      gaps.find(g => /不足以单独说明|没有同时说明|部分工作还未核实|实际交付|两轮|本单只有链接|任务未/.test(g));
+    if (conflict || note?.nextStep || selected?.workload === "uncertain") add(note?.explanation);
+    add(gap);
+    if (!input.independent && !input.unread.length && !gap)
+      add(gaps.find(g => /已读文本|已读取网页|截图|已查到|缺少独立材料/.test(g)) ??
+        "缺少独立材料，当前只有本人填写的描述，未找到可对应本次交付的记录");
+    if (input.unread.length) add(input.unread.slice(0,2).join("。"));
+    if (!gap && !input.unread.length && input.independent)
+      add(gaps.find(g => g !== note?.explanation && !/分钟核对线|小时核对线/.test(g)));
+  }
+  if (note && !/^核对了「/.test(note.explanation) &&
+    (approved || !parts.length || selected?.workload !== "consistent" || !!note.nextStep)) add(note.explanation);
+  if (github && (github.count || !github.complete)) {
     const files = github.commits.reduce((total, c) => total + c.files, 0);
     const checks = github.commits.reduce((total, c) => total + c.checks, 0);
     const passed = github.commits.reduce((total, c) => total + (c.passed ?? 0), 0);
-    parts.push("时段内查到本人 " + github.count + " 次提交，已读 " + github.inspected +
-      " 次，累计 " + files + " 处文件变更" + (!github.complete ? "，仅覆盖部分记录" :
+    add("申报时段内定位本人 " + github.count + " 次提交，核查 " + github.inspected +
+      " 次，涉及 " + files + " 处文件变更" + (!github.complete ? "，仅覆盖部分记录" :
         github.count && !checks ? "，仓库未提供 CI 结果" : checks ? "，CI 已通过 " + passed + "/" + checks + " 项" : ""));
   }
-  if (input.unread.length) parts.push(input.unread.join("。"));
-  if (input.seconds !== undefined && !input.approved) {
-    if (!outcome.trim()) parts.push("「" + plainReview(subject, 48) + "」的工作结果栏为空");
-    else if (subject.trim() === outcome.trim()) parts.push("两栏填写了相同内容，已对照当次交付核验");
-    if (!input.independent && !input.unread.length) {
-      const why = input.gaps.find(g => /识别文字|截图行|代码改动|已读取的网页|无独立来源/.test(g));
-      parts.push(why || "缺少独立材料，现有记录不足以确认「" + plainReview(subject, 48) + "」的实际产出");
-    }
+  if (!approved) {
+    if (input.unread.length) add(input.unread.some(line => /尚未授权|仓库授权|配置|未接入|管理员|组织授权/.test(line))
+      ? "请管理员检查该来源的只读授权，原单已保留" : "请核对原单该项的访问范围，或补充相关段落的可读导出件");
+    else if (note?.nextStep) add(note.nextStep);
+    else if (gaps.some(g => g.includes("不足以单独说明"))) add("请核对排查、设计或测试过程是否能解释该时段。提交间隔不代表休息");
+    else if (!parts.length) add(gaps[0]);
   }
-  if (!input.approved) {
-    const specific = input.gaps.find(g => /小时|连续|跨日|覆盖|相邻|相同附件|同一|超出|本人近|本轮任务|本单另有/.test(g));
-    if (specific) parts.push(specific);
-    if (input.unread.length) parts.push(input.unread.some(line => /尚未授权|仓库授权|配置|未接入|管理员|组织授权/.test(line))
-      ? "请管理员先检查该来源的只读授权，原单已保留" : "请核对该项的访问权限，或在原单补充可读取的导出件");
-    else if (note?.nextStep) parts.push(note.nextStep);
-    else if (!specific && input.gaps.length && (!parts.length || input.independent)) parts.push(input.gaps[0]!);
-  }
-  return [...new Set(parts.map(s => s.trim().replace(/[。]+$/, "")).filter(Boolean))].join("。").slice(0, 740);
+  return parts.join("。").slice(0, 740);
 }

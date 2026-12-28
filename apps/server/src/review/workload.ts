@@ -1,0 +1,124 @@
+import type { ChangeSummary } from "./github-activity.js";
+import type { Reading } from "./evidence.js";
+import type { Result } from "./assessment.js";
+import { plainReview, durationLabel } from "./explanation.js";
+
+type TimeRange = { startAt: Date; endAt: Date; netSeconds: number };
+type Change = Pick<ChangeSummary, "sha" | "committed" | "authored" | "merge" | "reviewed" |
+  "substantive" | "meaningfulLines" | "patchGaps" | "generated" | "tests" | "matches" | "moduleCount">;
+
+// Commit times are snapshots, never attendance intervals. Use unique SHA
+// and committer time for the sequence. Keep author timestamps separately.
+export function changeTimeline(window: TimeRange, rows: Change[], complete: boolean, reviewMinutes = 180) {
+  const unique = Array.from(new Map(rows.map(r => [r.sha, r])).values());
+  const inside = (n: number) => n >= +window.startAt && n < +window.endAt;
+  const changes = unique.filter(c => !c.merge && inside(Date.parse(c.committed)) && c.reviewed && c.substantive > 0)
+    .sort((a, b) => Date.parse(a.committed) - Date.parse(b.committed));
+  const points = changes.map(c => Date.parse(c.committed));
+  const boundaries = [+window.startAt, ...points, +window.endAt];
+  const intervals = boundaries.slice(1).map((n,i) => Math.floor((n - boundaries[i]!) / 1000));
+  const files = changes.reduce((n, row) => n + row.substantive, 0);
+  const lines = changes.reduce((n, row) => n + row.meaningfulLines, 0);
+  const span = points.length > 1 ? Math.floor((points.at(-1)! - points[0]!) / 1000) : 0;
+  const maxGap = Math.max(...intervals);
+  const thin = window.netSeconds >= reviewMinutes * 60 && (points.length <= 1 || span < window.netSeconds / 5 ||
+    (files <= 2 && lines <= 12) || maxGap >= window.netSeconds * 0.8);
+  return {
+    complete, distinct: unique.length, substantiveCommits: changes.length,
+    authoredInWindow: unique.filter(c => inside(Date.parse(c.authored))).length,
+    committedInWindow: unique.filter(c => inside(Date.parse(c.committed))).length,
+    merges: unique.filter(c => c.merge).length,
+    generated: unique.reduce((n, c) => n + c.generated, 0),
+    patchGaps: unique.reduce((n, c) => n + c.patchGaps, 0),
+    matched: changes.filter(c => c.matches.length).length, files, lines,
+    tests: changes.reduce((n, c) => n + c.tests, 0),
+    points: changes.map(c => c.committed), first: changes[0]?.committed ?? null,
+    last: changes.at(-1)?.committed ?? null, span, maxGap, intervals, thin,
+    meaning: "提交时间点不等于工作时长，间隔不等于休息。结合排查、设计、测试、会议和其他实际交付复核。",
+  };
+}
+
+export type CodeTimeline = ReturnType<typeof changeTimeline>;
+export function requiresMoreThanCode(t: CodeTimeline | undefined, netSeconds: number, reviewMinutes = 180) {
+  return !!t && (t.thin || !t.complete || (netSeconds >= reviewMinutes * 60 &&
+    (!t.matched || t.patchGaps > 0 || (t.lines < 20 && !t.tests))));
+}
+
+export function taskList(text: string) {
+  // Keep the relationship between each numbered task and its original text.
+  // URLs have already been scoped separately and never become instructions.
+  const units = text.replace(/https?:\/\/[^\s，；。]+/gi, " ")
+    .split(/(?:[\n；;]+|(?:^|\s)[（(]?\d{1,2}[).、）]\s*|(?:另外|此外|同时还|另为|以及还))/u)
+    .map(v => plainReview(v, 320)).filter(v => /[\p{L}\p{N}]{2}/u.test(v));
+  return [...new Set(units)].map((text,i) => ({ ref: "T" + (i + 1), text }));
+}
+
+// A claim can be covered by different documents in each pass. A supporting
+// citation for one work item cannot silently clear all other work items.
+export function coveredTasks(tasks: ReturnType<typeof taskList>, pass: Result[], independent: Set<string>) {
+  if (tasks.length <= 1 && !pass.some(r => r.tasks?.length)) return true;
+  return tasks.every(task => pass.some(r => r.tasks?.some(t => t.ref === task.ref && t.status === "supports" &&
+    t.checks.some(check => independent.has(check.id) && check.status === "supports")))) &&
+    !pass.some(r => r.tasks?.some(t => t.status === "contradicts"));
+}
+
+export function hasOtherEvidence(readings: Reading[], independent: Set<string>, passes: Result[][]) {
+  const other = new Set(readings.filter(r => independent.has(r.id) && r.source !== "github.com").map(r => r.id));
+  return passes.every(pass => pass.length > 0 && pass.some(r => r.checks.some(c => c.status === "supports" && other.has(c.id))));
+}
+
+type Gap = "overlap" | "result" | "task" | "duration" | "evidence" | "branch";
+type Correction = { code: Gap; reason: string };
+type Overlap = { start: string; end: string; seconds: number };
+export function verifiedCorrection(input: {
+  primary: Result[]; counter: Result[]; text: string; zone: string; seconds: number;
+  round: number; maxRounds: number; previous?: string | undefined; parallel: boolean;
+  overlaps: Overlap[]; missing: boolean; systemBlocked: boolean; dispute: boolean;
+  thin?: CodeTimeline | undefined; ambiguousBranch?: boolean | undefined;
+}): Correction | null {
+  const { primary, counter, previous, overlaps } = input;
+  const both = [...primary, ...counter];
+  if (!primary.length || !counter.length || input.dispute || input.round > input.maxRounds) return null;
+  const accept = (code: Gap, reason: string) =>
+    input.round > 1 && (!previous || previous === code || (previous === "duration" && code === "evidence") ||
+      (previous === "evidence" && code === "duration")) ? null : { code, reason };
+  if (overlaps.length) {
+    if (input.parallel || /并行|同时处理|重叠原因|交叉进行/.test(input.text)) return null;
+    const clock = new Intl.DateTimeFormat("zh-CN", { timeZone: input.zone, month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    const slot = overlaps[0]!;
+    const more = overlaps.length > 1 ? "，另有 " + (overlaps.length - 1) + " 段重叠" : "";
+    return accept("overlap", clock.format(new Date(slot.start)) + " 至 " + clock.format(new Date(slot.end)) +
+      " 与另一条工时重复计入 " + durationLabel(slot.seconds) + more +
+      "。请在原单核对起止、休息和这段时间的归属。若确为并行工作，请说明两项工作的分工，可申请复核。");
+  }
+  if (both.some(r => r.checks.some(c => c.status === "contradicts"))) return null;
+  if (input.missing && both.every(r => r.decision === "missing_result" && r.workload !== "conflict"))
+    return accept("result", "原单的「工作结果」一栏为空，当前规则要求填写。请写明本轮实际进展或排查结论，尚未完成时写明卡在哪一步。已交的材料无需重传。");
+  if (input.missing || input.systemBlocked) return null;
+  if (input.ambiguousBranch && both.every(r => r.decision === "uncertain"))
+    return accept("branch", "本单中的分支简称匹配了多个版本。请在原单注明这次工作的分支全名或对应提交，也可补充其他能定位改动的材料。");
+  const codes = ["task", "duration", "evidence"] as const;
+  for (const code of codes) {
+    const match = (r: Result) => r.gap === code && r.decision === "uncertain" && r.nextStep.trim().length >= 4;
+    const a = primary.find(match), b = counter.find(match);
+    if (!a || !b) continue;
+    const sharedTask = a.tasks?.find(x => x.status === "unknown" && b.tasks?.some(y => y.ref === x.ref && y.status === "unknown"));
+    if ((!sharedTask && a.claim !== b.claim) || both.some(r => r.decision === "supported" &&
+        (r.claim === a.claim || r.claim === b.claim || r.tasks?.some(t => t.ref === sharedTask?.ref && t.status === "supports")))) continue;
+    const suggestion = plainReview(b.nextStep, 180);
+    const why = plainReview(b.explanation, 260);
+    if (/拒绝|虚报|作假|欺诈|造假|处罚|扣薪|作弊|网关|权限不足|无法访问|系统错误|超时|服务异常|未授权|登录失败/.test(why + suggestion)) continue;
+    const gh = code === "duration" && input.thin?.complete && input.thin.thin ? input.thin : null;
+    const scale = gh ? "净报 " + durationLabel(input.seconds) + "，时段内核实 " + gh.substantiveCommits +
+      " 次本人有效改动、涉及 " + gh.files + " 处文件变更。提交点不能说明完整投入。" : "";
+    const place = code === "duration" ? "工时与过程" : code === "task" ? "工作内容" : "交付依据";
+    const normalized = (s:string) => s.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
+    const repeats = (s:string) => [a.claim, b.claim, input.text].some(v => normalized(v).includes(normalized(s)));
+    if (!why || !suggestion || repeats(why) || repeats(suggestion) || normalized(suggestion) === normalized(why) ||
+        /(?:证据不足|无法核实|没有依据|未找到|不够具体|尚不明确|不足以确认|缺少独立摘录|需要补充)[。！]?$/u.test(why) &&
+          !/(?:看到|显示|记录|已读|原单|附件|截图|文件|反馈|页面|操作|运行|日志|字段|表头|时段|分支|交付物|改动)/u.test(why)) continue;
+    return accept(code, ("需补正 · " + place + "。"+ scale + why.replace(/。+$/, "") + "。原单修改建议：" + suggestion).slice(0, 630));
+  }
+  return null;
+}

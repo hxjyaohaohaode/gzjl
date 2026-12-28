@@ -1,13 +1,17 @@
+import { ruleFields } from "./review-rule-fields.js";
+import { ReviewFlow, TimingSettings } from "./review-rules.js";
+import { FinanceResult, type Finance, ExpensePreview } from "./review-exchange.js";
+export { ExpensePreview };
 import { CompanyRepositories, type GitHubAccess } from "./company-repositories.js";
 import { ReviewTemplates } from "./review-templates.js";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
+  reviewPolicySchema,
   type ReviewPolicy,
   type ReviewIntake,
   workDraftHints,
-  expenseCheck,
   calculateWorkDuration,
 } from "@workbench/shared";
 import { api } from "./api.js";
@@ -66,6 +70,8 @@ type Investigation = {
   scope?: "submitted" | "repository" | "discovery" | "context";
   tools: { tool: string; via: "model" | "required"; status: string; count?: number }[];
   github?: {
+    pace?: { points: string[]; substantiveCommits: number; files: number; lines: number; maxGap: number;
+      intervals: number[]; merges: number; patchGaps: number; thin: boolean };
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number; reason?: string;
     commits: { sha: string; authored: string; committed: string; branches: string[]; tests: number;
       files: number; additions: number; deletions: number; generated: number; passed: number; checks: number;
@@ -98,6 +104,17 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
           {gh.reason && <p className="rv-caution">{gh.reason}</p>}
           {gh.count > 0 ? <p>已查 {gh.inspected} / {gh.count} 次提交 · 累计 {totals.files} 个文件变更 · +{totals.additions} / −{totals.deletions}</p>
             : gh.complete && <p>申报时段内没有匹配到本人的提交。未提交、离线工作或协作都可能出现这种情况。</p>}
+          {gh.pace && <div className="rv-pace">
+            <strong>本人有效改动 {gh.pace.substantiveCommits} 次 · 涉及 {gh.pace.files} 处文件变更</strong>
+            {gh.pace.points.length > 0 && <div className="rv-ticks" aria-label="申报时段内的提交分布" role="img">
+              {gh.pace.points.map((at,i) => <i key={at + i} title={exactTime(at)} style={{
+                left: 100 * gh.pace!.intervals.slice(0,i + 1).reduce((a,b) => a + b, 0) /
+                  Math.max(1, gh.pace!.intervals.reduce((a,b) => a + b, 0)) + "%"
+              }}/>)}
+            </div>}
+            <small>已读有效改动 {gh.pace.lines} 行 · 合并 {gh.pace.merges} 次 · 缺少变更明细 {gh.pace.patchGaps} 处</small>
+            <small>含时段两端，最长无提交间隔 {duration(gh.pace.maxGap)}。间隔不能说明是否在工作。</small>
+          </div>}
           {gh.commits.map(c => (
             <p key={c.sha}>
               <time dateTime={c.committed}>{exactTime(c.committed)}</time> · <code>{c.sha.slice(0, 12)}</code>
@@ -153,6 +170,13 @@ type Row = {
   facts: {
     submission?: Record<string, string>;
     origin?: string;
+    progress?: { packets: number; reused: number };
+    upheldAt?: string;
+    pausedMs?: number;
+    prompt?: string;
+    finance?: Finance;
+    tasks?: { ref: string; text: string }[];
+    taskCoverage?: { pass: string; tasks?: { ref: string; status: string; reason: string; locations: string[] }[] }[];
     previousReason?: string;
     changes?: { field: string; before: string; after: string }[];
     priorReturn?: { reason: string; at: string; automatic: boolean };
@@ -164,7 +188,7 @@ type Row = {
     serviceIncident?: boolean;
     retryAt?: string;
     analysis?: { pass: string; claim: string; explanation: string; nextStep?: string; workload?: string;
-      citations?: { at: string; status: string }[] }[];
+      citations?: { at: string; status: string; source?: string; material?: number }[] }[];
     investigation?: Investigation;
     upgraded?: boolean;
     evidenceLog?: { source: string; status: string; locations?: string[]; reason?: string }[];
@@ -182,6 +206,10 @@ type Row = {
       rolling: number;
       same: number;
       bulk: number;
+      batchMinutes?: number;
+      breakSeconds?: number;
+      recentLoad?: { width: number; highDays: number; netSeconds: number }[];
+      overlaps?: { start: string; end: string; seconds: number }[];
       lagSeconds?: number;
       baselineDays?: number;
       adjacent: number;
@@ -189,6 +217,65 @@ type Row = {
     };
   };
 };
+// Old cases retain the immutable audit, but raw model arithmetic and repeated
+// fragment statuses must never become the reason shown to the employee.
+function decisionText(row: Row) {
+  if (!row.reason) return "";
+  const historical = row.facts.prompt !== "review-v10-workload-fx" && row.facts.analysis?.length &&
+    (row.facts.automation || row.state === "manual" || row.state === "shadow");
+  if (!historical) return row.reason;
+  const keep = row.reason.split(/[。；\n]/).filter(s => s.trim() &&
+    !/\d[\d,，]*\s*(?:秒钟?|分钟|小时)|(?:text|原文)\s*·|与系统记录/.test(s));
+  return keep.join("。") || "旧版记录的时间请以本单复算为准。";
+}
+
+function AssessmentDetails({ row }: {row:Row}) {
+  const f = row.facts;
+  const latest = f.prompt === "review-v10-workload-fx";
+  const checks = f.analysis?.flatMap(pass => pass.citations ?? []) ?? [];
+  const locations = new Map<string, Set<string>>();
+  for (const check of checks) {
+    if (!check.at || /^(text|image|原文)$/i.test(check.at.trim())) continue;
+    const key = [check.material ? "材料 " + check.material : "", check.source, check.at].filter(Boolean).join(" · ");
+    const status = locations.get(key) ?? new Set<string>();
+    status.add(check.status);
+    locations.set(key, status);
+  }
+  const entries = [...locations].map(([at, found]) => ({
+    at, status: found.has("contradicts") ? "有冲突" : found.has("unknown") ? "待核实" : "已定位",
+  })).sort((a,b) => Number(a.status === "已定位") - Number(b.status === "已定位"));
+  const tasks = (f.tasks ?? []).map(task => {
+    const refs = (f.taskCoverage ?? []).flatMap(v => v.tasks?.filter(t => t.ref === task.ref) ?? []);
+    const conflict = refs.find(t => t.status === "contradicts");
+    const gap = refs.find(t => t.status === "unknown");
+    const checked = conflict ?? gap ?? refs[0];
+    return { ...task, status: conflict ? "有冲突" : gap || !checked ? "待核实" : "有依据",
+      reason: checked?.reason, where: [...new Set(refs.flatMap(t => t.locations))].filter(v => !/^(text|原文|image)$/i.test(v)) };
+  });
+  const notes = latest ? [...new Set((f.analysis ?? []).map(a => a.explanation.trim()).filter(v =>
+    v && !row.reason?.includes(v) && !tasks.some(t => t.reason === v || t.text === v)))] : [];
+  if (!f.analysis?.length && !tasks.length) return null;
+  return <>
+    {tasks.length > 1 && <details className="rv-evaluation">
+      <summary>分项核对 · {tasks.length} 项，{tasks.filter(t => t.status !== "有依据").length} 项待核实</summary>
+      {tasks.map((t,i) => <section key={t.ref}>
+        <strong>{i+1}. {t.text.slice(0,48)}{t.text.length > 48 ? "…" : ""} · {t.status}</strong>
+        {t.reason && !row.reason?.includes(t.reason) && t.reason !== t.text && <p>{t.reason}</p>}
+        {t.where.length > 0 && <small>{t.where.slice(0,3).join("、")}</small>}
+      </section>)}
+    </details>}
+    {(entries.length > 0 || notes.length > 0) && <details className="rv-evaluation">
+      <summary>核验依据{entries.length > 0 && " · "+ entries.length + " 处定位"}</summary>
+      {notes.slice(0,2).map(note => <p key={note}>{note}</p>)}
+      {entries.slice(0,6).map(v => <small key={v.at}>{v.status} · {v.at}</small>)}
+      {entries.length > 6 && <details><summary>其余 {entries.length-6} 处定位</summary>
+        {entries.slice(6).map(v => <small key={v.at}>{v.status} · {v.at}</small>)}
+      </details>}
+    </details>}
+    {(f.progress?.reused ?? 0) > 0 && <small>本次沿用 {f.progress!.reused} / {f.progress!.packets} 份已验证结果</small>}
+  </>;
+}
+
 function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boolean; embedded: boolean; history: boolean }) {
   const [reason, setReason] = useState(""),
     [period, setPeriod] = useState(""),
@@ -205,6 +292,8 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
   });
   const act = useMutation({
     mutationFn: async (action: string) => {
+      if (action === "uphold")
+        return api("/api/review/uphold", { method: "POST", body: { id: r.id, version: r.version, current: r.current, note: reason } });
       if (action === "appeal")
         return api("/api/review/appeal", { method: "POST", body: { id: r.id, version: r.version, note: reason } });
       return work
@@ -229,6 +318,11 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
         </span>
         {r.deadline && <strong>补正至 {date(r.deadline)}</strong>}
       </div>
+      {decisionText(r) && <div role="status" className="rv-verdict">
+        <strong>{r.facts.serviceIncident ? "系统将在稍后重试" : returned ? "退回原因与补法" :
+          r.state === "approved" ? "通过依据" : r.state === "manual" ? "需要核对" : "处理说明"}</strong>
+        <p>{decisionText(r)}</p>
+      </div>}
       {r.eligibleAt && (
         <div className="review-clock">
           <span>
@@ -263,35 +357,18 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
           )}
         </div>
       )}
-      {r.reason && <p role="status">{r.reason}</p>}
-      {r.facts.analysis?.length ? (
-        <details className="rv-evaluation">
-          <summary>查看 AI 逐轮判断</summary>
-          {r.facts.analysis.map((v, index) => (
-            <section key={index}>
-              <strong>{v.pass === "primary" ? "初核" : "独立复查"} · {v.claim}</strong>
-              <p>{v.explanation}</p>
-              {v.citations?.map((citation, i) => (
-                <small key={i}>
-                  {citation.status === "supports" ? "相符" : citation.status === "contradicts" ? "存在冲突" : "仍需核对"}
-                  {" · "}{citation.at}
-                </small>
-              ))}
-              {r.kind === "work_session" && v.workload && <small>投入与时段 · {
-                v.workload === "consistent" ? "相符" : v.workload === "conflict" ? "有明确冲突" : "现有证据不足以确认"
-              }</small>}
-              {v.nextStep && <p>建议核对 · {v.nextStep}</p>}
-            </section>
-          ))}
-        </details>
-      ) : null}
+      {r.state === "appealed" && r.facts.pausedMs != null &&
+        <p>申诉期间补正计时已暂停 · 剩余 {duration(Math.ceil(r.facts.pausedMs / 1000))}</p>}
+      {r.facts.upheldAt && <p>复核维持退回 · {exactTime(r.facts.upheldAt)} · 请在原单继续补充。</p>}
+      {!r.facts.serviceIncident && <AssessmentDetails row={r}/>}
+      {r.facts.finance && <FinanceResult finance={r.facts.finance}/>}
       {r.facts.priorReturn && (
         <p>
           原{r.facts.priorReturn.automatic ? "自动" : ""}退回依据 · {r.facts.priorReturn.reason}
         </p>
       )}
       {r.facts.submission && (
-        <details open={actionable && !mine ? true : undefined}>
+        <details>
           <summary>本轮提交内容 · v{r.version}</summary>
           {Object.entries(r.facts.submission).map(([key, value]) => (
             <p key={key}>
@@ -322,17 +399,17 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
       )}
       {r.facts.investigation && <InvestigationTrail data={r.facts.investigation} upgraded={!!r.facts.upgraded} />}
       {r.facts.evidenceLog?.length ? (
-        <ul className="review-readings" aria-label="证据读取记录">
+        <details><summary>查看材料读取记录 · {r.facts.evidenceLog.length} 项</summary><ul className="review-readings" aria-label="证据读取记录">
           {r.facts.evidenceLog.map((item, i) => (
             <li key={i} data-unread={item.status === "未读"}>
               <span>
                 {item.source}
-                <small>{item.reason || item.locations?.join(" · ")}</small>
+                <small>{item.reason || [...new Set(item.locations?.filter(x => !/^(text|image|原文)$/i.test(x)))].join(" · ")}</small>
               </span>
               <b>{item.status}</b>
             </li>
           ))}
-        </ul>
+        </ul></details>
       ) : null}
       {r.facts.gaps?.length && !r.facts.analysis?.length && !r.facts.serviceIncident && r.state !== "queued" && r.state !== "running" ? (
         <ul className="review-actions">
@@ -344,7 +421,11 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
       {r.state === "shadow" && <p>模拟建议 · {states[r.decision] ?? "待核对"}，未改变审批结果</p>}
       {t && (
         <>
-          <h4>时段核算</h4>
+          <details className="rv-time-check">
+          <summary>本单净工时 {duration(r.seconds)} · 查看累计与重叠</summary>
+          <p>本单 {exactTime(r.start)} 至 {exactTime(r.end)}{t.breakSeconds != null && " · 休息 " + duration(t.breakSeconds)}</p>
+          {t.overlaps?.map(v => <p key={v.start}>与其他记录交叠 {exactTime(v.start)} 至 {exactTime(v.end)} · {duration(v.seconds)}</p>)}
+          {t.recentLoad?.map(v => <p key={v.width}>近 {v.width} 天 · 去重 {duration(v.netSeconds)} · 高负荷 {v.highDays} 天</p>)}
           {!mine && r.facts.comparable && (
             <p>
               同节点、同类型及相同协作方式 · 近 90 天 {r.facts.comparable.people} 人、{r.facts.comparable.samples}{" "}
@@ -363,7 +444,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
             相似填写 {t.same}
           </p>
           <p>
-            同一分钟提交 {t.bulk} 条
+            本次前后 {t.batchMinutes ?? 1} 分钟内共 {t.bulk} 条提交（含本单）
             {t.lagSeconds != null && t.lagSeconds >= 0 ? " · 结束至提交 " + duration(t.lagSeconds) : ""}
             {t.baselineDays ? " · 对比本人近 " + t.baselineDays + " 天" : " · 样本不足，未作个人离群判断"}
           </p>
@@ -414,25 +495,15 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
               </p>
             ))}
           </details>
+          </details>
         </>
       )}
       {r.facts.repeated && <p>存在重复材料线索，请结合原始用途和分摊核实。</p>}
-      {r.facts.reconciliation && (
+      {r.facts.reconciliation && !r.facts.finance && (
         <p>
           凭证可报余额 {r.facts.reconciliation.balance} · 本次差额 {r.facts.reconciliation.difference} {r.currency}
         </p>
       )}
-      {r.findings?.map((f, i) => (
-        <p key={i}>
-          {f.pass === "primary" ? "初核" : "复核"} ·{" "}
-          {f.checks
-            .map(
-              (v) =>
-                v.at + " · " + (v.status === "supports" ? "支持" : v.status === "unknown" ? "未核实" : "待查差异"),
-            )
-            .join("，")}
-        </p>
-      ))}
       {!mine && actionable && (
         <ReadOnlyEvidenceList sessionId={r.entityId} resource={work ? "work-sessions" : "reimbursements"} />
       )}
@@ -456,7 +527,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
           </Link>
         </div>
       )}
-      {((!mine && actionable) || (mine && !history && !r.changed && r.state === "returned")) && (
+      {((!mine && actionable) || (mine && !history && !r.changed && !r.facts.upheldAt && r.state === "returned")) && (
         <>
           <label>
             {mine ? "还需复核什么" : "处理依据"}
@@ -498,19 +569,23 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
               </>
             ) : (
               <>
-                <button disabled={act.isPending || reason.trim().length < 2} onClick={() => setConfirm("restore")}>
-                  撤销退回
-                </button>
+                {!r.facts.upheldAt && <button disabled={act.isPending || reason.trim().length < 2} onClick={() => setConfirm("uphold")}>
+                  维持退回
+                </button>}
                 <button
                   className="rv-primary"
                   disabled={act.isPending || reason.trim().length < 2 || (!work && !period)}
                   onClick={() => setConfirm("overturn")}
                 >
-                  改为通过
+                  直接通过
                 </button>
               </>
             )}
           </div>
+          {!mine && returned && <details><summary>更多处理方式</summary>
+            <button disabled={act.isPending || reason.trim().length < 2} onClick={() => setConfirm("restore")}>撤销退回</button>
+            <small>只恢复至待审批，交由人工继续处理。</small>
+          </details>}
           <WorkspaceDialog
             title="核对处理结果"
             open={!!confirm}
@@ -522,7 +597,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
                 {r.name} · {work ? duration(r.seconds) : r.amount + " " + r.currency}
               </p>
               <p>
-                {confirm === "restore"
+                {confirm === "uphold" ? "保留原单和本次复核意见，通知成员在同一张单上补充。暂停的补正时间将继续计算。" : confirm === "restore"
                   ? "恢复待审核，交由人工处理。"
                   : ["returned", "return"].includes(confirm)
                     ? "将原单退回给提交人，保留现有内容、附件和已核对记录。"
@@ -539,7 +614,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
                   setConfirm("");
                 }}
               >
-                确认{confirm === "restore" ? "撤销退回" : ["returned", "return"].includes(confirm) ? "退回" : "通过"}
+                确认{confirm === "uphold" ? "维持退回" : confirm === "restore" ? "撤销退回" : ["returned", "return"].includes(confirm) ? "退回" : "通过"}
               </button>
             </div>
           </WorkspaceDialog>
@@ -663,7 +738,7 @@ export function ReviewCenter({
                   {r.state === "queued" && r.eligibleAt
                     ? r.facts.retryAt ? (r.reason || "") + " 下次重试 " + exactTime(r.facts.retryAt)
                       : "人工优先至 " + exactTime(r.eligibleAt)
-                    : r.reason || "第 " + r.round + " 轮 · " + date(r.originalAt)}
+                    : decisionText(r) || "第 " + r.round + " 轮 · " + date(r.originalAt)}
                 </small>
               </span>
               <em data-state={r.state}>
@@ -789,6 +864,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
   const [restore, setRestore] = useState<{ generation: number; policy: ReviewPolicy } | null>(null);
   const [expanded, setExpanded] = useState(false);
   const preview = restore?.policy ?? p;
+  const validation = reviewPolicySchema.safeParse(p);
   const modes = { off: "人工接管", shadow: "模拟运行", active: "自动运行" };
   const changed = (policy: ReviewPolicy) =>
     (Object.keys(data.policy) as (keyof ReviewPolicy)[]).filter(
@@ -831,7 +907,8 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
   const toggles = [
     ["approve", "常规工时自动批准"],
     ["requireResult", "提交需写工作结果"],
-    ["returnMissing", "缺少必填信息时退回原单补充"],
+    ["returnMissing", "两轮确认具体缺口后退回原单补正"],
+    ["pauseOnAppeal", "申诉期间暂停补正倒计时"],
     ["expense", "允许自动批准授权范围内的报销"],
     ["returnOverclaim", "报销双核确认超额后退回首轮申请"],
     ["external", "核验授权外链"],
@@ -881,6 +958,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
         value={Math.min(Number(data.cost.tokens), data.policy.monthlyTokens)}
         max={data.policy.monthlyTokens || 1}
       />
+      <ReviewFlow policy={data.policy}/>
       {data.github && (
         <CompanyRepositories
           status={data.github}
@@ -944,17 +1022,12 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
             </select>
           </label>
           <label>
-            人工优先时间
-            <select
-              value={p.delayMinutes ?? 15}
-              onChange={(e) => set({ ...p, delayMinutes: Number(e.target.value) as 15 | 30 | 60 })}
-            >
-              {[15, 30, 60].map((n) => (
-                <option key={n} value={n}>
-                  {n} 分钟后接手未处理的申请
-                </option>
-              ))}
-            </select>
+            人工优先时间（分钟）
+            <input type="number" min={1} max={10080} step={1} list="delay-suggestions"
+              value={Number.isNaN(p.delayMinutes) ? "" : p.delayMinutes}
+              onChange={e => set({ ...p, delayMinutes: e.target.valueAsNumber })}/>
+            <datalist id="delay-suggestions">{[15,20,30,60].map(n => <option key={n} value={n}/>)}</datalist>
+            <small>每张单单独计时，1 至 10080 分钟。到期仍待审批才由 AI 接手。</small>
           </label>
           {counts.map(([k, l, hint, min, max]) => (
             <label key={k}>
@@ -970,6 +1043,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
             </label>
           ))}
         </div>
+        <TimingSettings policy={p} change={set}/>
         <h4>适用范围与证据</h4>
         <p>复核模型留空时，原模型会再核对一次。自动报销仅在类别、币种、周期和金额都符合授权时生效。</p>
         <div className="rv-grid">
@@ -1024,7 +1098,11 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
             </label>
           ))}
         </div>
-        <button className="rv-primary" disabled={update.isPending} onClick={() => setOpen(true)}>
+        {!validation.success && <p role="alert">请检查{validation.error.issues.map(v =>
+          [...ruleFields,...counts].find(f => f[0] === v.path[0])?.[1] ??
+            (v.path[0] === "retrySeconds" ? "重试间隔" : v.path[0] === "delayMinutes" ? "人工优先时间" : "范围及授权")
+        ).join("、")}的格式与范围。</p>}
+        <button className="rv-primary" disabled={update.isPending || !validation.success} onClick={() => setOpen(true)}>
           核对并保存
         </button>
       </details>
@@ -1043,7 +1121,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
             </p>
           )}
           <p>
-            原有在途任务交回人工。新提交按本版策略处理。
+            {preview.mode === "off" ? "在途审核停止并交回人工。" : "旧任务停止，授权范围内尚未处理的原单按原提交时间重新排队。"}
             {preview.mode === "active" ? "自动处理会影响真实审批和薪资计入范围。" : "不会自动改变审批结果。"}
           </p>
           <p>
@@ -1057,10 +1135,11 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
           {changed(preview).map((k) => (
             <p className="revision-diff" key={k}>
               <b>
-                {[...toggles, ...counts].find((v) => v[0] === k)?.[1] ??
+                {[...toggles, ...counts, ...ruleFields].find((v) => v[0] === k)?.[1] ??
                   (
                     {
                       mode: "审核模式",
+                      retrySeconds: "自动重试间隔（秒）",
                       approvedHosts: "授权网页域名",
                       githubBindings: "公司私库与成员授权",
                       delayMinutes: "人工优先时间（分钟）",
@@ -1101,41 +1180,6 @@ export function ReviewSettings() {
   ) : q.error ? (
     <p role="alert">{q.error.message}</p>
   ) : null;
-}
-export function ExpensePreview({ amount }: { amount: string }) {
-  const [total, setTotal] = useState(""),
-    [refund, setRefund] = useState("0"),
-    [allocated, setAllocated] = useState("0");
-  let msg = "填入凭证金额后，可核对退款和已分摊部分。";
-  if (total && amount)
-    try {
-      const result = expenseCheck(total, refund, allocated, amount);
-      msg =
-        "可报余额 " +
-        result.balance +
-        (result.matches ? " · 与本次申请一致" : " · 本次差额 " + result.difference + "，请核对原件");
-    } catch {
-      msg = "请核对金额格式。";
-    }
-  return (
-    <details className="rv reimbursement-wide">
-      <summary>提交前核算 · {msg}</summary>
-      <div className="rv-grid">
-        <label>
-          凭证合计
-          <input inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value)} />
-        </label>
-        <label>
-          退款
-          <input inputMode="decimal" value={refund} onChange={(e) => setRefund(e.target.value)} />
-        </label>
-        <label>
-          已分摊
-          <input inputMode="decimal" value={allocated} onChange={(e) => setAllocated(e.target.value)} />
-        </label>
-      </div>
-    </details>
-  );
 }
 export function WorkHint({
   draft,

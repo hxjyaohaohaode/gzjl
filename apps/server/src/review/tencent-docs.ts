@@ -50,10 +50,12 @@ async function json(path: string, headers: Record<string, string> = {}) {
       signal: AbortSignal.timeout(10000),
     });
   } catch {
-    return blocked("腾讯文档服务暂时不可达，请稍后核对。");
+    throw Object.assign(new Error("腾讯文档服务暂时不可达"), { retryable: true });
   }
   if (!response.ok || !response.body) {
     await response.body?.cancel();
+    if (response.status === 408 || response.status === 429 || response.status >= 500)
+      throw Object.assign(new Error("腾讯文档服务暂时不可达"), { retryable: true });
     return blocked("腾讯文档未允许读取，请确认已向组织的只读账号共享。");
   }
   const reader = response.body.getReader();

@@ -203,6 +203,9 @@ export async function readWebPayload(data: Buffer, mime: string): Promise<Readin
 
 export function githubReference(url: URL) {
   clean(url);
+  const root = /^\/([\w-]+\/[\w.-]+?)\/?$/.exec(url.pathname);
+  if (url.hostname === "github.com" && root && ![".", ".."].includes(root[1]!.split("/")[1]!))
+    return { repo: root[1]!, kind: "repository", ref: "" };
   const match = /^\/([\w-]+\/[\w.-]+)\/(commit|pull|issues|tree)\/(.+?)\/?$/.exec(url.pathname);
   if (!match || url.hostname !== "github.com") return fail("需要可定位的分支、提交、合并请求或议题。");
   const [, repo, kind, raw] = match;
@@ -227,6 +230,15 @@ export async function github(
   );
   if (candidates.length !== 1) return fail("链接没有唯一匹配的组织、业务项目和私库授权。");
   const binding = candidates[0]!;
+  if (kind === "repository") {
+    if (!window || !binding.accounts[member] || !binding.accountIds?.[member] || !binding.repositoryId)
+      return fail("项目首页需对应授权的成员、仓库与工时时段");
+    // The project URL is a scope selector. The mandatory investigation reads
+    // this member's actual work across branches, never an unrelated HEAD.
+    await repositoryAccess(binding, "commit");
+    return { location: "项目首页 · 已确认授权范围", branchGuard: null, weak: true,
+      text: JSON.stringify({ repo, kind, scopeOnly: true, note: "仅定位仓库，工作依据见时段内本人改动" }) };
+  }
   const accessToken = await repositoryAccess(binding, kind);
   const api = githubRequest;
   const path = "/repos/" + repo + "/";
@@ -576,6 +588,7 @@ export async function readMaterial(
     await db
       .insert(evidenceReadings)
       .values({ organizationId: item.organizationId, key, expires: new Date(Date.now() + 3600000), reading })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({ target: [evidenceReadings.organizationId, evidenceReadings.key],
+        set: { reading, expires: new Date(Date.now() + 3600000) } });
   return reading;
 }

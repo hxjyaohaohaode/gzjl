@@ -146,3 +146,26 @@ it("uses locked late shifts as the long baseline, never a disputed or inconsiste
   expect(reviewTime([{...current,netSeconds:10},...locked],"Asia/Shanghai",current.id).flags)
     .toContain("时长与休息算式不符");
 });
+
+it("subtracts both employees' recorded pauses and counts the same minutes only once",()=>{
+  const a=shift("a","2026-12-01T20:00Z",2);
+  const b=shift("b","2026-12-01T20:00Z",1);
+  a.breaks=[{startAt:new Date("2026-12-01T20:20Z"),endAt:new Date("2026-12-01T20:30Z")}];
+  b.breaks=[{startAt:new Date("2026-12-01T20:50Z"),endAt:new Date("2026-12-01T21:00Z")}];
+  a.netSeconds-=600;b.netSeconds-=600;
+  const r=reviewTime([a,b,shift("c","2026-12-01T20:00Z",0.25)],"UTC","a");
+  expect(r.overlaps.map(v=>v.seconds)).toEqual([1200,1200]);
+  expect(r.breakSeconds).toBe(600);
+  expect(r.days[0]?.seconds).toBe(7200);
+});
+it("applies configurable high-load clusters and refuses invalid timing policies",()=>{
+  const policy=reviewPolicySchema.parse({dailyHours:10,highStreak:4,highWeek:4,highFortnight:4,delayMinutes:23});
+  const shifts=[1,2,3,4].map(i=>shift(String(i),"2026-12-0"+i+"T01:00Z",11));
+  const result=reviewTime(shifts,"UTC","4",policy);
+  expect(result.flags).toContain("连续 4 天高负荷");
+  expect(result.recentLoad[0]?.highDays).toBe(4);
+  expect(reviewPolicySchema.safeParse({delayMinutes:0}).success).toBe(false);
+  for(const schedule of ["9","12,10","0,1","20,","abc","900000"]){
+    expect(reviewPolicySchema.safeParse({retrySeconds:schedule}).success).toBe(false);
+  }
+});

@@ -28,11 +28,12 @@ import {
   users,
   workSessions,
 } from "@workbench/db/schema";
-import { reviewPolicySchema, reviewTemplates, type ReviewNotice } from "@workbench/shared";
+import { convertCurrency, exchangeQuote, ExchangeUnavailable } from "./exchange.js";
+import { referenceCurrencies, validCurrencyAmount, reviewPolicySchema, reviewTemplates, type ReviewNotice } from "@workbench/shared";
 import { workReviewScope } from "../work/review-scope.js";
 import { lockPayrollInputs } from "../payroll/input-lock.js";
 import { canReviewReimbursements } from "../payroll/reimbursements.js";
-import { policyFor, ReviewConflict } from "./lifecycle.js";
+import { notice, policyFor, ReviewConflict, validateResolution } from "./lifecycle.js";
 import { registerPlanning, remindUpcomingActions } from "./planning.js";
 import type { AuthContext } from "../auth/service.js";
 
@@ -87,7 +88,8 @@ export function registerReviewRoutes(
     return {
       contentReview: active,
       delayMinutes: active ? policy.delayMinutes : null,
-      continuousHours: active ? policy.continuousHours : 6,
+      continuousHours: policy.continuousHours,
+      workReviewMinutes: policy.workReviewMinutes,
       requireResult: active && policy.requireResult,
       external: active && policy.external,
     };
@@ -237,7 +239,7 @@ export function registerReviewRoutes(
       })) },
       cost,
       results,
-      revisions: revisions.slice(1),
+      revisions: revisions.slice(1).map(v => ({ ...v, policy: reviewPolicySchema.parse(v.policy) })),
       readers: {
         tencent: await tencentConfigured(a.organizationId),
         file: Boolean(process.env.REVIEW_PYTHON && existsSync(process.env.REVIEW_PYTHON)),
@@ -608,6 +610,14 @@ export function registerReviewRoutes(
             historyCoverage: facts.historyCoverage,
             ...(!mine && facts.comparable ? { comparable: facts.comparable } : {}),
             analysis: facts.analysis,
+            finance: facts.finance,
+            tasks: facts.tasks,
+            taskCoverage: facts.taskCoverage,
+            progress: facts.progress,
+            correction: facts.correction,
+            pausedMs: facts.pausedMs,
+            upheldAt: facts.upheldAt,
+            prompt: facts.prompt,
             serviceIncident: facts.serviceIncident,
             retryAt: facts.retryAt,
             evidenceLog: facts.evidenceLog,
@@ -627,6 +637,66 @@ export function registerReviewRoutes(
       }),
     };
   });
+  app.post("/api/review/exchange-preview", write, async (req, reply) => {
+    const { from, to, amount, date } = z.object({
+      from: z.enum(referenceCurrencies), to: z.enum(referenceCurrencies),
+      amount: z.string(), date: z.iso.date(),
+    }).refine(v => validCurrencyAmount(v.amount, v.from) && Number(v.amount) > 0 && v.from !== v.to,
+      "请核对原币、申报币种和金额精度").parse(req.body);
+    const { policy } = await policyFor(db, req.auth!.organizationId);
+    try {
+      const quote = await exchangeQuote(date, from, to, new Date(), fetch, policy.maxQuoteAgeDays);
+      return { result: quote ? convertCurrency(amount, quote) : null };
+    } catch (error) {
+      if (error instanceof ExchangeUnavailable)
+        return reply.code(503).send({ error: "rate_unavailable", message: error.message + "，请稍后重试。" });
+      throw error;
+    }
+  });
+  app.post("/api/review/uphold", write, async (req) => {
+    const a = req.auth!;
+    const input = z.object({ id: z.uuid(), version: z.int().positive(), current: z.int().positive(),
+      note: z.string().trim().min(2).max(1000) }).parse(req.body);
+    return db.transaction(async tx => {
+      await lockPayrollInputs(tx, a.organizationId);
+      const [row] = await tx.select().from(cases).where(and(
+        eq(cases.id, input.id), eq(cases.version, input.version),
+        eq(cases.organizationId, a.organizationId), ne(cases.membershipId, a.membershipId),
+        inArray(cases.state, ["returned", "appealed"]), sql`${cases.facts}->>'upheldAt' is null`,
+      )).for("update");
+      if (!row) throw new ReviewConflict("该次复核已处理或原单已改变。");
+      const [record] = row.kind === "work_session"
+        ? await tx.select({ item: workSessions }).from(workSessions)
+          .innerJoin(orgMemberships, eq(orgMemberships.id, workSessions.membershipId))
+          .innerJoin(approvalRequests, and(eq(approvalRequests.entityId, workSessions.id),
+            eq(approvalRequests.organizationId, a.organizationId), eq(approvalRequests.entityType, "work_session")))
+          .where(and(eq(workSessions.id, row.entityId), eq(workSessions.organizationId, a.organizationId),
+            eq(workSessions.membershipId, row.membershipId), eq(workSessions.approvalStatus, "returned"),
+            eq(approvalRequests.id, row.requestId!), eq(approvalRequests.status, "returned"),
+            or(isNull(approvalRequests.assignedReviewerId), eq(approvalRequests.assignedReviewerId, a.membershipId)),
+            isNull(workSessions.deletedAt), isNull(workSessions.lockedAt), workReviewScope(a.grants)))
+          .for("update", { of: workSessions })
+        : canReviewReimbursements(a) ? await tx.select({ item: reimbursementRequests }).from(reimbursementRequests)
+          .where(and(eq(reimbursementRequests.id, row.entityId), eq(reimbursementRequests.organizationId, a.organizationId),
+            eq(reimbursementRequests.membershipId, row.membershipId), eq(reimbursementRequests.status, "returned")))
+          .for("update") : [];
+      if (!record) throw forbidden();
+      if (record.item.version !== input.current) throw new ReviewConflict("原单已有变化，请刷新查看。");
+      await validateResolution(tx, row, record.item, true);
+      const old = row.facts as Record<string, unknown>;
+      const now = new Date();
+      const deadline = old.pausedMs != null ? new Date(+now + Number(old.pausedMs)) : row.deadline;
+      await tx.update(cases).set({ state: "returned", reason: input.note, deadline, updatedAt: now,
+        facts: { ...old, priorReturn: { reason: row.reason, automatic: old.automation, at: old.appealedAt ?? row.updatedAt,
+          deadline: old.originalDeadline ?? row.deadline }, pausedMs: null, upheldAt: now.toISOString(), automation: false },
+      }).where(eq(cases.id, row.id));
+      await tx.insert(auditLogs).values({ organizationId: a.organizationId, actorMembershipId: a.membershipId,
+        entityType: "review_case", entityId: row.id, action: "review.uphold", reason: input.note });
+      await notice(tx, record.item, row.kind === "work_session" ? "again" : "expense_return",
+        row.kind, input.note, deadline ?? undefined, "upheld");
+      return { ok: true, deadline };
+    });
+  });
   app.post("/api/review/appeal", write, async (req) => {
     const a = req.auth!,
       { id, note, version } = z
@@ -634,9 +704,17 @@ export function registerReviewRoutes(
         .parse(req.body);
     return db.transaction(async (tx) => {
       await lockPayrollInputs(tx, a.organizationId);
+      const { policy } = await policyFor(tx, a.organizationId);
+      const now = new Date();
       const [c] = await tx
         .update(cases)
-        .set({ state: "appealed", updatedAt: new Date() })
+        .set({ state: "appealed", updatedAt: now,
+          ...(policy.pauseOnAppeal ? { deadline: null } : {}),
+          facts: sql`${cases.facts} || jsonb_build_object('appealedAt', ${now.toISOString()}::text,
+            'originalDeadline', ${cases.deadline},
+            'pausedMs', case when ${policy.pauseOnAppeal}::boolean and ${cases.deadline} is not null then
+              greatest(0, floor(extract(epoch from (${cases.deadline} - ${now.toISOString()}::timestamptz))*1000)) else null end)`,
+        })
         .where(
           and(
             eq(cases.id, id),
@@ -644,6 +722,7 @@ export function registerReviewRoutes(
             eq(cases.organizationId, a.organizationId),
             eq(cases.membershipId, a.membershipId),
             eq(cases.state, "returned"),
+            sql`${cases.facts}->>'upheldAt' is null`,
           ),
         )
         .returning();
@@ -767,10 +846,13 @@ export function registerReviewRoutes(
           and(
             eq(cases.state, "returned"),
             gt(cases.deadline, new Date()),
-            lt(cases.deadline, new Date(Date.now() + 7200000)),
+            sql`${cases.deadline} < now() + make_interval(mins => coalesce(
+              (select (policy->>'remindBeforeMinutes')::int from review_policies
+                where organization_id = ${cases.organizationId} order by generation desc limit 1),
+              ${reviewPolicySchema.parse({}).remindBeforeMinutes}::int))`,
           ),
         );
-      const { notice } = await import("./lifecycle.js");
+
       for (const r of due)
         await db.transaction(async (tx) => {
           const [valid] = await tx

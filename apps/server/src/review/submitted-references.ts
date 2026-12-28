@@ -76,6 +76,7 @@ export function branchHints(text: string) {
     const verb = "(?:新建|创建|更新|推送|推到|提交到|提交|合并|修改|推了|推至|维护|同步|补充|修复|完成|切到|开了|push(?:ed)?|updat(?:e|ed)|creat(?:e|ed))";
     const name = "([\\p{L}\\p{N}_.\\/-]{2,120}?)";
     const candidate = [
+      /(?:^|我|已|已经|刚刚|今日|完成后|并|\s)(?:推送|推至|git push|pushed)(?:了|至|到)?\s*(?:origin[ /])?((?!email\b|mail\b|sms\b|http\b|app\b|ai\b|pdf\b|word\b|ppt\b|github\b|通知)[a-z][\w.-]+(?:\/[\w.-]+)*)(?=$|\s*分支|\s*代码)/i,
       new RegExp(verb+"(?:了|至|到)?\\s*(?:那个|这个|名为)?\\s*"+name+"(?:的|那个|这个)?\\s*(?:分支|branch)(?:上|$|\\s|并|和|的|后)", "iu"),
       new RegExp(verb+"(?:了|至|到)?\\s*(?:分支|branch)\\s*[：:=]?\\s*(?:名为|叫做|叫)?\\s*"+name+"(?=\\s|$|并|完成|用于|的代码)","iu"),
       new RegExp("(?:^|在|把|将|向|\\s)"+name+"(?:的|那个|这个)?\\s*(?:分支|branch)(?:上|已经|已|又|刚|刚刚|\\s)*"+verb,"iu"),

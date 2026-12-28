@@ -2,6 +2,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ReviewCapacity } from "./recovery.js";
 import { materialPlan } from "./material-plan.js";
 import { github, readMaterial, readWebPayload, type Item } from "./evidence.js";
 import { gitMarker, submittedGitMarkers, submittedUrls } from "./submitted-references.js";
@@ -37,9 +38,10 @@ describe("authorised review material", () => {
       kind: "commit",
       ref: "cafebabe",
     });
+    expect(githubReference(new URL("https://github.com/team/tasks/"))).toEqual({repo:"team/tasks",kind:"repository",ref:""});
     for (const url of [
       "https://example.org/team/tasks/pull/14",
-      "https://github.com/team/tasks",
+      "https://github.com/team/tasks?access_token=secret",
       "http://github.com/team/tasks/issues/1",
       "https://github.com/team/tasks/commit/a",
       "https://github.com/team/tasks/issues/32?token=private",
@@ -527,5 +529,5 @@ it("splits long Chinese documents without clipping a byte or accepting unchecked
       .flatMap((v) => v.parts.map((row) => row.text))
       .join(""),
   ).toBe(content + "核对记录小结");
-  expect(() => packets([first], 8)).toThrow(MaterialUnavailable);
+  expect(() => packets([first], 8)).toThrow(ReviewCapacity);
 });

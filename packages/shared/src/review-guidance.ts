@@ -10,7 +10,7 @@ export const normalizeReviewText = (v: string) =>
     )
     .replace(/[^\p{L}\p{N}]/gu, "");
 
-export function contentGaps(content: string, result: string, netSeconds: number) {
+export function contentGaps(content: string, result: string, netSeconds: number, reviewMinutes = 180) {
   const task = normalizeReviewText(content),
     outcome = normalizeReviewText(result);
   const gaps: string[] = [];
@@ -22,7 +22,7 @@ export function contentGaps(content: string, result: string, netSeconds: number)
     gaps.push("工作内容缺少可识别的对象和操作，请说明具体改动或排查范围");
   if (result.trim() && (outcome.length < 4 || new Set(outcome).size < 3 || task === outcome))
     gaps.push("结果缺少可核对的变化，请写实际产出、未完成原因或验证结果");
-  if (netSeconds >= 3 * 3600 && task.length + outcome.length < 18)
+  if (netSeconds >= reviewMinutes * 60 && task.length + outcome.length < 18)
     gaps.push("申报时段较长，请说明各阶段、休息和对应产出");
   if (/(\S{2,6})\1{3,}/u.test(task + outcome)) gaps.push("填写有连续重复片段，请核对原始内容");
   return gaps;
@@ -33,6 +33,7 @@ export type ReviewIntake = {
   delayMinutes: number | null;
   requireResult: boolean;
   continuousHours: number;
+  workReviewMinutes?: number;
   external: boolean;
 };
 
@@ -51,7 +52,7 @@ export function workDraftHints(
   if (!draft.content.trim()) return hints;
   if (step !== "materials") {
     if (draft.content.trim().length >= 5 || draft.result.trim())
-      hints.push(...contentGaps(draft.content, draft.result, net));
+      hints.push(...contentGaps(draft.content, draft.result, net, intake?.workReviewMinutes));
     if (!draft.result.trim())
       hints.push(
         intake?.requireResult
@@ -66,12 +67,12 @@ export function workDraftHints(
     const url = /https?:\/\/[^\s]+/i.test(raw);
     if (!existing && !evidence.text.trim() && !evidence.url.trim() && !evidence.files.length) {
       if (!intake?.contentReview) hints.push("请附一项审核人可见的文字、链接或文件。");
-      else if (!url) hints.push("可以只提交工作说明，缺少独立依据时将转人工核对。");
+      else if (!url) hints.push("可以只提交工作说明。系统会先查相关项目活动，确有缺口时再说明需要补哪一项。");
     }
     if (intake?.contentReview && url && !intake.external)
       hints.push("当前规则未授权读取外链，可附可共享的原件或摘录。");
     if (intake?.external && /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/?(?:\s|$)/i.test(raw))
-      hints.push("仓库首页无法定位改动，请提供本次的分支、提交或合并请求链接。");
+      hints.push("提交仓库首页后，系统会在授权范围内按本人账号和时段查找改动。可附分支简称帮助定位。");
     if (intake?.external && /https:\/\/docs\.qq\.com\//i.test(raw))
       hints.push("请确认腾讯文档已向审核账号开放阅读。多工作表请分享对应子表。");
     if (

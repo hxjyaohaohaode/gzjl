@@ -24,7 +24,8 @@ export const githubRequest = async (path: string, token: string, body?: object) 
   });
   if (!res.ok) {
     await res.body?.cancel();
-    if (res.status === 429 || res.status >= 500)
+    if (res.status === 429 || res.status >= 500 || (res.status === 403 &&
+        (res.headers.has("retry-after") || res.headers.get("x-ratelimit-remaining") === "0")))
       throw Object.assign(new Error("仓库暂不可用"), { retryable: true });
     fail("仓库或版本不可读，请核对 GitHub App 安装授权和项目绑定");
   }

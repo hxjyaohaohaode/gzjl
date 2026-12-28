@@ -7,7 +7,7 @@ import { api } from "./api.js";
 import { ErrorMessage, EvidencePanel, ReadOnlyEvidenceList } from "./pages.js";
 import { HistoricalRangePicker, type HistoricalRange } from "./history-range.js";
 import { toZonedInputValue } from "./timezone.js";
-import { formatMoney } from "@workbench/shared";
+import { currencyDigits, referenceCurrencies, formatMoney } from "@workbench/shared";
 
 interface Claim {
   reviewRound?: number | null;
@@ -99,10 +99,10 @@ export function ReimbursementPanel({ reviewOnly = false, reviewHistory = false }
   const editForm = <form onSubmit={(event) => { event.preventDefault(); if (!create.isPending && !savingEvidence && !uncommitted) create.mutate(!!revision); }}><fieldset disabled={create.isPending} className="reimbursement-form" style={{ minWidth: 0 }}>
         <label>报销事项<input className={field} required minLength={2} maxLength={120} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} /></label>
         <label>发生日期<input className={field} required type="date" value={form.expenseDate} onChange={(e) => setForm({ ...form, expenseDate: e.target.value })} /></label>
-        <label>报销金额<input className={field} required type="number" min="0.01" step="0.01" inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
-        <label>币种<select className={field} value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{["CNY", "USD", "EUR", "HKD"].map((value) => <option key={value}>{value}</option>)}</select></label>
+        <label>报销金额<input className={field} required type="number" min={10 ** -currencyDigits(form.currency)} step={10 ** -currencyDigits(form.currency)} inputMode="decimal" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label>
+        <label>币种<select className={field} value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>{Array.from(new Set([...referenceCurrencies, form.currency])).map((value) => <option key={value}>{value}</option>)}</select></label>
         <label className="reimbursement-wide">用途说明<textarea className={field} required minLength={2} maxLength={4000} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
-        <ExpensePreview amount={form.amount}/>
+        <ExpensePreview amount={form.amount} currency={form.currency} date={form.expenseDate}/>
         {revision && <Button variant="secondary" disabled={create.isPending || savingEvidence || uncommitted} type="button" onClick={()=>create.mutate(false)}>仅保存修改并补凭证</Button>}
         <Button disabled={create.isPending || savingEvidence || uncommitted} type="submit">{create.isPending ? "正在保存…" : revision?"补正并重新提交":"保存草稿并添加凭证"}</Button>
       </fieldset></form>;

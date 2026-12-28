@@ -711,8 +711,10 @@ it("recovers a legacy queue once and observes each submitted minute across two r
   expect((await db.select().from(reviewCases)).every(r=>r.state==="returned" && r.attempts===1)).toBe(true);
 });
 
-it.each(["legacy", "citation", "schema"] as const)("rechecks %s once, follows tool calls and binds the discovered proof to the original pending request", async category => {
+it.each(["legacy", "citation", "schema","v9","thin"] as const)("rechecks %s once, follows tool calls and binds the discovered proof to the original pending request", async category => {
   const { db, employee, reviewer } = await fixture();
+  const thin = category === "thin";
+  const migrated = thin || category === "v9";
   const { organizationId: org, membershipId: member } = employee;
   const tenant = { org, repo: "company/authorized", installation: "123", repositoryId: 42 };
   const sha = "abcd".repeat(10);
@@ -723,13 +725,13 @@ it.each(["legacy", "citation", "schema"] as const)("rechecks %s once, follows to
   await db.insert(reviewPolicies).values({ organizationId: org, membershipId: reviewer.membershipId,
     generation: 1, policy: { mode: "active", external: true, approve: true, rollout: 100, contextTokens: 100000 } });
   const [work] = await db.insert(workSessions).values({organizationId: org, membershipId: member,
-    startAt: new Date("2026-09-08T04:00Z"), endAt: new Date("2026-09-08T05:00Z"), timezone:"UTC",
-    grossSeconds:3600,netSeconds:3600,source:"manual",content:"订单搜索表单联调",result:"空输入提示已经显示",visibility:"management_only"}).returning();
+    startAt: new Date("2026-09-08T04:00Z"), endAt: new Date(thin?"2026-09-08T10:00Z":"2026-09-08T05:00Z"), timezone:"UTC",
+    grossSeconds:thin?21600:3600,netSeconds:thin?21600:3600,source:"manual",content:"订单搜索表单联调",result:"空输入提示已经显示",visibility:"management_only"}).returning();
   await new WorkSessionService(db).submit(employee, work!.id, work!.version);
   const [original] = await db.select().from(reviewCases);
-  await db.update(reviewCases).set({ state:"manual", decision:category === "legacy" ? "manual" : null, attempts:1,
+  await db.update(reviewCases).set({ state:"manual", decision:migrated || category === "legacy" ? "manual" : null, attempts:1,
     reason:category === "citation" ? "引用位置、主张或材料覆盖无法核实" : "原先未检索到",
-    facts: { ...original!.facts as object, prompt:category === "legacy" ? "review-v5-work-history" : "review-v7-explained",
+    facts: { ...original!.facts as object, referenceVersion:migrated?1:undefined, prompt:migrated ? "review-v9-materials" : category === "legacy" ? "review-v5-work-history" : "review-v7-explained",
       serviceIncident:category === "schema", explanationVersion: category === "legacy" ? undefined : 1, reviewFinishedAt:new Date().toISOString() } });
   const { generateKeyPairSync } = await import("node:crypto");
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -771,6 +773,15 @@ it.each(["legacy", "citation", "schema"] as const)("rechecks %s once, follows to
     await Promise.all(Array.from({length: 6}, () => engine().tick()));
     await engine().tick();
     const [row] = await db.select().from(reviewCases);
+    if(thin){
+      expect(row).toMatchObject({id:original!.id,state:"manual",attempts:1,
+        facts:{workloadVersion:10,investigation:{github:{pace:{thin:true,substantiveCommits:1,lines:1}}}}});
+      expect(row?.reason).toMatch(/投入|申报|改动/);
+      expect(await db.select().from(workSessions)).toMatchObject([{id:work!.id,approvalStatus:"pending_review"}]);
+      await engine().tick();
+      expect(await db.select().from(reviewCases)).toMatchObject([{state:"manual",attempts:1}]);
+      return;
+    }
     expect(row, JSON.stringify(row)).toMatchObject({ id: original!.id, state:"approved", decision:"approved", attempts:1,
       facts:{ previousAssessment:{reason:category === "citation" ? "引用位置、主张或材料覆盖无法核实" : "原先未检索到"}, investigation: {
         github:{ count:1, inspected:1, branchCount:2, complete:true },
@@ -837,4 +848,28 @@ it("does not restart after human approval during provider backoff", async () => 
   await engine.tick();
   expect(send).toHaveBeenCalledTimes(1);
   expect(await db.select().from(reviewCases)).toMatchObject([{state:"approved",facts:{automation:false,retryAt:null}}]);
+});
+
+it("resumes only the failed second pass on the original after an adjustable 504 backoff", async()=>{
+  const fx=await fixture(),{db,employee,reviewer}=fx;
+  await db.insert(reviewPolicies).values({organizationId:employee.organizationId,membershipId:reviewer.membershipId,
+    generation:1,policy:{mode:"active",requireResult:true,returnMissing:true,rollout:100,delayMinutes:23,retrySeconds:"47,90"}});
+  const work=await submitWork(fx,7);
+  let now=+work.submittedAt!+23*60000-1;
+  let calls=0;
+  const model:typeof fetch=async(...args)=>{
+    if(++calls===2)return new Response("not an employee issue",{status:504});
+    return fakeModel(()=>{})(...args);
+  };
+  const engine=new ReviewEngine(db,reviewConfig(),model,()=>new Date(now));
+  await engine.tick(); expect(calls).toBe(0);
+  now++; await engine.tick();expect(calls).toBe(2);
+  const [first]=await db.select().from(reviewCases);
+  expect(first).toMatchObject({state:"queued",facts:{retryAt:new Date(now+47000).toISOString()}});
+  now+=46999;await engine.tick();expect(calls).toBe(2);
+  now++;await engine.tick();
+  expect(calls).toBe(3);
+  expect(await db.select().from(reviewCases)).toMatchObject([{id:first!.id,state:"returned",attempts:2,
+    facts:{progress:{reused:1,packets:2}}}]);
+  expect(await db.select().from(notifications)).toHaveLength(1);
 });

@@ -928,3 +928,29 @@ svg.lucide[data-label-only] {
   overflow-wrap: anywhere;
   color: var(--text-muted);
 }
+
+.rv-verdict { padding-block: .45rem; overflow-wrap: anywhere; }
+.rv-verdict strong { color: var(--accent-strong); font-size: .8rem; }
+.rv-verdict p { margin:.18rem 0; font-size:.94rem; line-height:1.65; }
+.rv-case > summary span { min-width: 0; }
+.rv-timing details, .review-flow { padding-block: .35rem; }
+.rv-timing summary, .review-flow summary, .rv-detail summary { cursor: pointer; font-weight: 600; }
+.rv-timing .rv-wide { grid-column: 1 / -1; }
+.rv-timing small, .rv-quote small, .rv-pace small { display:block; color:var(--text-muted); line-height: 1.55; }
+.review-flow ol { display:grid; gap: .8rem; margin: .85rem 0; padding:0; list-style:none; }
+.review-flow li { display:grid; grid-template-columns: 7em minmax(0, 1fr); gap: .4rem; align-items:baseline; }
+.review-flow b { color:var(--accent-strong); }
+.review-flow li > div { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; }
+.review-flow li span { display:inline-flex; align-items:center; gap:.4rem; max-width:100%; font-size:.86rem; line-height:1.6; }
+.review-flow li span:not(:last-child)::after { content:"→"; color:var(--accent-strong); }
+.rv-quote, .rv-amounts, .rv-pace, .rv-time-check[open] { padding-block: .5rem; line-height:1.65; overflow-wrap:anywhere; }
+.rv-quote a { color:var(--accent-strong); text-decoration:underline; }
+.rv-ticks { height: .28rem; background:var(--surface-subtle); margin: 1rem .35rem; position:relative; }
+.rv-ticks i { width:.26rem; height:.96rem; position:absolute; top:50%; transform:translate(-50%,-50%); border-radius:1rem; background:var(--accent-strong); }
+@media (max-width: 600px) {
+  .review-flow li { grid-template-columns:minmax(0, 1fr); gap:.18rem; }
+  .rv-case[open] > summary { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:start; }
+  .rv-case[open] > summary span { grid-column: 1 / -1; }
+  .rv-case[open] > summary em { width:max-content; }
+  .rv-case[open] > summary::after { align-self:center; }
+}

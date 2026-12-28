@@ -64,6 +64,7 @@ export function analyzeChanges(files: ChangedFile[], claim: string) {
     if (terms.size >= 256) break;
   }
   const hits = new Set<string>();
+  let meaningfulLines = 0, codeFiles = 0, formattingOnly = 0, patchGaps = 0;
   let additions = 0, deletions = 0, generated = 0, tests = 0, inspected = 0, substantive = 0;
   const samples: { name: string; weight: number }[] = [];
   const modules = new Map<string, { files: number; additions: number; deletions: number }>();
@@ -85,11 +86,25 @@ export function analyzeChanges(files: ChangedFile[], claim: string) {
     modules.set(moduleName, totals);
     const sample = { name, weight: Math.min(1000, file.additions + file.deletions) };
     samples.push(sample);
-    if (!file.patch) continue;
+    if (!file.patch) { patchGaps++; continue; }
     inspected++;
     const lines = file.patch.split("\n").filter(line => /^[+-]/.test(line) && !/^(?:\+\+\+|---)/.test(line));
     const delta = lines.map(line => line.slice(1).trim()).filter(Boolean).join("\n").toLowerCase();
-    if (delta) substantive++;
+    const changed = new Map<string, number>();
+    // Remove equal +/- pairs, pure whitespace and comment-only churn before
+    // describing scale. Line count is never a productivity score.
+    for (const line of lines) {
+      const body = line.slice(1).replace(/\s+/gu, " ").trim();
+      if (!body || /^(?:\/\/|\/\*|\* |<!--)/.test(body)) continue;
+      changed.set(body, (changed.get(body) ?? 0) + (line[0] === "+" ? 1 : -1));
+    }
+    const count = [...changed.values()].reduce((n, value) => n + Math.abs(value), 0);
+    if (lines.length < file.additions + file.deletions) patchGaps++;
+    if (count) {
+      meaningfulLines += count;
+      substantive++;
+      if (/\.(?:[jt]sx?|py|go|sql|rs|java|vue|css|cs|php|swift|kt|rb|c|cc|cpp|h)$/i.test(name)) codeFiles++;
+    } else if (delta) formattingOnly++;
     for (const term of terms) {
       if (delta.includes(term) || name.toLowerCase().includes(term)) {
         sample.weight += 2000;
@@ -102,6 +117,6 @@ export function analyzeChanges(files: ChangedFile[], claim: string) {
   }
   const paths = samples.sort((a, b) => b.weight - a.weight).slice(0, 12).map(v => v.name);
   const groups = [...modules.entries()].sort((a,b) => b[1].files - a[1].files).slice(0, 12);
-  return { files: files.length, additions, deletions, generated, tests, inspected, substantive,
+  return { files: files.length, additions, deletions, generated, tests, inspected, substantive, meaningfulLines, codeFiles, formattingOnly, patchGaps,
     paths, matches: [...hits], groups, moduleCount: modules.size, changeTypes: [...symbols] };
 }

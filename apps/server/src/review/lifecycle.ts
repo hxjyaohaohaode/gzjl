@@ -1,3 +1,4 @@
+import { activityReading, projectEvents } from "./investigation.js";
 import { needsHumanTimeCheck } from "./adjudication.js";
 import { actorScope, authorizedBinding } from "./github-activity.js";
 import { reviewMemory } from "../memory/review.js";
@@ -175,6 +176,7 @@ export async function enqueue(
         submission,
         changes,
         previousReason: prev?.reason,
+        previousCorrection: (prev?.facts as { correction?: string } | undefined)?.correction,
         origin: !prev ? "initial" : manual && ["returned", "appealed", "restored"].includes(prev.state)
           ? "restored" : prev.decision === "returned" || prev.decision === "rejected" || ["returned", "appealed"].includes(prev.state)
             ? "amendment" : prev.state === "superseded" ? "resubmission" : "revision",
@@ -198,10 +200,10 @@ export async function hasGrace(db: Store, org: string, id: string, start: Date, 
     .from(cases)
     .where(and(matching(org, "work_session", id), inArray(cases.state, ["returned", "appealed"])))
     .limit(1);
-  const original = row?.facts as { startAt?: string; endAt?: string } | undefined;
+  const original = row?.facts as { startAt?: string; endAt?: string; pausedMs?: number } | undefined;
   return (
-    !!row?.deadline &&
-    row.deadline > new Date() &&
+    ((!!row?.deadline && row.deadline > new Date()) ||
+      (row?.state === "appealed" && Number(original?.pausedMs) > 0)) &&
     !!original?.startAt &&
     !!original.endAt &&
     +start >= Date.parse(original.startAt) &&
@@ -224,7 +226,9 @@ export async function notice(
   kind: ReviewCase["kind"],
   reason?: string,
   deadline?: Date,
+  event?: string,
 ) {
+  const { policy } = await policyFor(db, item.organizationId);
   const scenario = noticeCategory(type, reason ?? "");
   const [custom] = await db
     .select()
@@ -255,9 +259,9 @@ export async function notice(
       title,
       body: [reason, next].filter(Boolean).join(" "),
       actionUrl: path,
-      dedupeKey: ["review", item.id, item.version, scenario].join(":"),
+      dedupeKey: ["review", item.id, item.version, event, scenario].filter(Boolean).join(":"),
       validUntil: deadline ?? null,
-      digestAt: new Date(Date.now() + (type === "due" ? 300000 : 900000)),
+      digestAt: new Date(Date.now() + (type === "due" && deadline ? Math.min(Math.max(0, (+deadline - Date.now()) / 2), policy.digestMinutes * 60000) : policy.digestMinutes * 60000)),
     })
     .onConflictDoNothing();
 }
@@ -273,7 +277,7 @@ export async function resolveCase(
   automation = false,
 ) {
   await retire(db, item.organizationId, row.kind, item.id);
-  const deadline = decision === "returned" ? new Date(Date.now() + 48 * 3600000) : undefined;
+  const deadline = decision === "returned" ? new Date(Date.now() + (await policyFor(db, item.organizationId)).policy.amendmentHours * 3600000) : undefined;
   const overturn = ["returned", "appealed"].includes(row.state);
   const facts = {
     ...(row.facts as object),
@@ -322,7 +326,7 @@ export async function resolveCase(
           ? "expense_return"
           : row.round > 1
             ? "again"
-            : automation
+            : automation && (row.facts as { correction?: string }).correction === "result"
               ? "missing_result"
               : "work_return";
   if (type && !kindIsExpenseRestore(row, decision))
@@ -340,6 +344,9 @@ async function verifiedDiscovery(db: Store, row: ReviewCase, item: Target, polic
   const org = item.organizationId;
   const facts = row.facts as {
     scopeKey?: string;
+    investigation?: { repositories?: string[] };
+    activityProof?: string;
+    pageProof?: { id: string; fingerprint: string }[];
     discoveryProof?: string;
     materials?: { fingerprint: string; weak: boolean; source: string }[];
   };
@@ -348,13 +355,26 @@ async function verifiedDiscovery(db: Store, row: ReviewCase, item: Target, polic
     const work = item as typeof workSessions.$inferSelect;
     const projects = await db.select({ id: workSessionProjectLinks.projectId }).from(workSessionProjectLinks)
       .where(eq(workSessionProjectLinks.workSessionId, work.id));
-    const binding = await authorizedBinding(db, work, projects.map(p => p.id), policy);
-    if (!binding || digest(actorScope(binding, item.membershipId)) !== facts.scopeKey)
+    const repos = facts.investigation?.repositories;
+    const bindings = await Promise.all((repos?.length ? repos : [undefined])
+      .map(repo => authorizedBinding(db, work, projects.map(p => p.id), policy, repo)));
+    const scope = bindings.map(b => b ? actorScope(b, item.membershipId) : null);
+    if (bindings.some(b => !b) || digest(repos?.length ? scope : scope[0]) !== facts.scopeKey)
       throw new ReviewConflict("本次查证的项目或账号授权已变更");
     const current = facts.materials?.at(-1);
     verifiedLookup = !!current && !current.weak && current.source === "github.com" &&
       facts.discoveryProof === digest([org, work.membershipId, work.id, work.version, work.startAt, work.endAt, facts.scopeKey, current.fingerprint]);
     if (facts.discoveryProof && !verifiedLookup) throw new ReviewConflict("本次查证的材料指纹已变更");
+  }
+  if (row.kind === "work_session" && facts.activityProof) {
+    const work = item as typeof workSessions.$inferSelect;
+    const links = await db.select({ id: workSessionProjectLinks.projectId }).from(workSessionProjectLinks)
+      .where(eq(workSessionProjectLinks.workSessionId, work.id));
+    const rows = await projectEvents(db, work, links.map(p => p.id).filter(id => !policy.projectId || id === policy.projectId));
+    const current = activityReading(work, rows);
+    if (!current || current.fingerprint !== facts.activityProof)
+      throw new ReviewConflict("项目活动或成员访问范围已经变化，请重新核对");
+    verifiedLookup ||= !current.weak;
   }
   return verifiedLookup;
 }
@@ -415,6 +435,11 @@ export async function validateResolution(
     .for("share");
   const facts = row.facts as {
     invoiceKey?: string;
+    correction?: string;
+    previousCorrection?: string;
+    independentPassRequired?: boolean;
+    secondary?: string;
+    pageProof?: { id: string; fingerprint: string }[];
     timeline?: { versionKey: string };
     modelVersion: number;
     inlineHead?: string;
@@ -437,13 +462,15 @@ export async function validateResolution(
     read.source === "github.com" &&
     facts.inlineProof === digest([pinned, item.version, read.fingerprint]);
   const verifiedLookup = await verifiedDiscovery(db, row, item, policy);
+  const verifiedPages = policy.external && !!facts.secondary && !!facts.pageProof?.length &&
+    facts.pageProof.every(v => facts.materials?.some(m => m.fingerprint === v.fingerprint && m.source !== "github.com"));
   if (
     !member ||
     settings?.enabled === false ||
     (settings?.version ?? 0) !== auto.modelVersion ||
     facts.modelVersion !== auto.modelVersion ||
     row.membershipId !== item.membershipId ||
-    (materials.length === 0 && !verifiedInline && !verifiedLookup &&
+    (materials.length === 0 && !verifiedInline && !verifiedLookup && !verifiedPages &&
       !(row.kind === "work_session" && row.decision === "returned")) ||
     materials.some((r) => r.status !== "available") ||
     (await duplicate(
@@ -457,12 +484,15 @@ export async function validateResolution(
     const context = await workContext(db, item as typeof workSessions.$inferSelect, member.timezone, policy);
     if (
       context.versionKey !== facts.timeline?.versionKey ||
-      needsHumanTimeCheck(context) ||
+      (facts.independentPassRequired && !facts.secondary) ||
       !(row.decision === "approved"
-        ? policy.approve && (!policy.requireResult || !!(item as typeof workSessions.$inferSelect).result.trim()) &&
-          (!(context.adjacent || context.bulk > 3 || context.flags.length) || !!(row.facts as { secondary?: string }).secondary)
-        : row.decision === "returned" && row.round === 1 && policy.returnMissing && policy.requireResult &&
-          !(item as typeof workSessions.$inferSelect).result.trim() && !!(row.facts as { secondary?: string }).secondary)
+        ? policy.approve && !needsHumanTimeCheck(context) && (!policy.requireResult || !!(item as typeof workSessions.$inferSelect).result.trim()) &&
+          (!(context.adjacent || context.bulk >= policy.batchCount || context.flags.length) || !!(row.facts as { secondary?: string }).secondary)
+        : row.decision === "returned" && policy.returnMissing && !!facts.secondary &&
+          (row.round === 1 || (row.round <= policy.maxReturnRounds && !!facts.previousCorrection && facts.previousCorrection !== facts.correction)) &&
+          (facts.correction === "result" ? policy.requireResult && !(item as typeof workSessions.$inferSelect).result.trim()
+            : facts.correction === "overlap" ? !!context.overlaps.length && !(item as typeof workSessions.$inferSelect).parallelWork
+            : ["task", "duration", "evidence", "branch"].includes(facts.correction ?? "")))
     )
       throw new ReviewConflict("工时背景或权限已改变。");
   } else {
@@ -490,7 +520,7 @@ export async function validateResolution(
     entityId: item.id,
     after: { caseId: row.id, generation, proof: auto.proof, modelVersion: auto.modelVersion },
   });
-  return verifiedLookup || !!verifiedInline;
+  return verifiedLookup || !!verifiedInline || verifiedPages;
 }
 
 export async function workContext(
@@ -550,12 +580,12 @@ export async function workContext(
       normalize(r.result) === normalize(item.result),
   ).length;
   const bulk = rows.filter(
-    (r) => r.submittedAt && item.submittedAt && Math.abs(+r.submittedAt - +item.submittedAt) < 60000,
+    (r) => r.submittedAt && item.submittedAt && Math.abs(+r.submittedAt - +item.submittedAt) < p.batchMinutes * 60000,
   ).length;
   const adjacent = rows.filter(
     (r) =>
       r.id !== item.id &&
-      Math.min(Math.abs(+r.startAt - +item.endAt), Math.abs(+r.endAt - +item.startAt)) <= 300000,
+      Math.min(Math.abs(+r.startAt - +item.endAt), Math.abs(+r.endAt - +item.startAt)) <= p.adjacentMinutes * 60000,
   ).length;
   return {
     ...timeline,

@@ -31,13 +31,16 @@ export async function reconcilePending(db: Store, now: Date) {
     ))`;
     const upgrade = parsed.data.mode === "active";
     const previous = sql`(${c.state} = 'manual' and ${c.generation} = ${generation}
-      and ((${c.facts}->>'prompt'='review-v7-explained' and ${c.decision} is null
+      and (((${c.facts}->>'prompt' like 'review-v9-%' or ${c.facts}->>'prompt' like 'review-v8-%')
+            and (${c.decision} = 'manual' or ${c.decision} is null))
+        or (${c.facts}->>'prompt'='review-v7-explained' and ${c.decision} is null
             and (${c.reason}='引用位置、主张或材料覆盖无法核实' or ${c.facts}->>'serviceIncident'='true'))
         or (${c.decision} = 'manual' and ${c.kind} = 'work_session' and ${c.facts}->>'prompt' in ('review-v5-work-history','review-v6-tools','review-v7-explained'))
         or (${c.decision} is null and ${c.facts}->>'prompt'='review-v6-tools'
           and (${c.reason} like '%HTTP 50%' or ${c.reason} like '%连接超时%' or ${c.reason} like '%结构化核验%' or ${c.reason} like '%引用位置%')))
       and ${c.attempts} > 0 and ${c.lease} is null
-      and ${c.facts}->>'reviewFinishedAt' is not null and ${c.facts}->>'referenceVersion' is null
+      and ${c.facts}->>'reviewFinishedAt' is not null and ${c.facts}->>'workloadVersion' is null
+      and (${c.facts}->>'referenceVersion' is null or ${c.facts}->>'prompt' like 'review-v9-%' or ${c.facts}->>'prompt' like 'review-v8-%')
       and coalesce(${c.facts}->>'origin', '') <> 'restored'
       and not exists (select 1 from audit_logs a where a.entity_type='review_case' and a.entity_id=${c.id}
         and a.action in ('review.appeal','review.restore','review.takeover')))`;
@@ -46,7 +49,8 @@ export async function reconcilePending(db: Store, now: Date) {
       const prior = row.facts as Record<string, unknown>;
       const next = recheck ? {
         origin: prior.origin, submission: prior.submission, changes: prior.changes, previousReason: prior.previousReason,
-        investigationVersion: 1, explanationVersion: 1, referenceVersion: 1,
+        investigationVersion: 1, explanationVersion: 1, referenceVersion: 1, workloadVersion: 10,
+        previousCorrection: prior.previousCorrection,
         previousAssessment: { facts: prior, findings: row.findings, decision: row.decision, reason: row.reason },
       } : prior;
       await db.update(c).set({
@@ -82,7 +86,7 @@ export async function reconcilePending(db: Store, now: Date) {
       .leftJoin(c, and(eq(c.organizationId, org), eq(c.kind, "reimbursement"), eq(c.entityId, expense.id), eq(c.version, expense.version)))
       .where(and(eq(expense.organizationId, org), eq(expense.status, "pending"),
         sql`${expense.submittedAt} is not null`, upgrade
-          ? sql`(${missing} or (${previous} and ${c.membershipId} = ${expense.membershipId} and ${c.decision} is null))`
+          ? sql`(${missing} or (${previous} and ${c.membershipId} = ${expense.membershipId}))`
           : missing))
       .orderBy(asc(expense.submittedAt), asc(expense.id)).limit(20)
       .for("update", { of: expense, skipLocked: true });

@@ -1,3 +1,4 @@
+import { validCurrencyAmount } from "@workbench/shared";
 import type { FastifyInstance, FastifyReply, preHandlerHookHandler } from "fastify";
 import { z } from "zod";
 import { timezoneSchema } from "@workbench/shared";
@@ -130,13 +131,13 @@ export async function registerPayrollRoutes(
     app.post("/api/reimbursements", { preHandler: [app.csrfProtection, authenticate, ownPermission] }, async (request, reply) => {
       const input = z.object({ title: z.string().trim().min(2).max(120), description: z.string().trim().min(2).max(4000),
         expenseDate: z.iso.date(), amount: money.refine((value) => Number(value) > 0, "报销金额必须大于零。"),
-        currency: z.string().regex(/^[A-Z]{3}$/).default("CNY") }).parse(request.body);
+        currency: z.string().regex(/^[A-Z]{3}$/).default("CNY") }).refine(v => validCurrencyAmount(v.amount, v.currency), "金额小数位与币种不符。").parse(request.body);
       return reply.code(201).send({ request: await reimbursements.create(request.auth!, input) });
     });
     app.put("/api/reimbursements/:id", { preHandler: [app.csrfProtection,authenticate,ownPermission] }, async (request,reply)=>{
       const {id}=z.object({id:z.uuid()}).parse(request.params);
       const {expectedVersion,resubmit,...values}=z.object({expectedVersion:z.number().int().positive(),resubmit:z.boolean().default(false),title:z.string().trim().min(2).max(120),
-        description:z.string().trim().min(2).max(4000),expenseDate:z.iso.date(),amount:money.refine(v=>Number(v)>0),currency:z.string().regex(/^[A-Z]{3}$/)}).parse(request.body);
+        description:z.string().trim().min(2).max(4000),expenseDate:z.iso.date(),amount:money.refine(v=>Number(v)>0),currency:z.string().regex(/^[A-Z]{3}$/)}).refine(v => validCurrencyAmount(v.amount, v.currency), "金额小数位与币种不符。").parse(request.body);
       try{return {request:await reimbursements.revise(request.auth!,id,expectedVersion,values,resubmit)};}
       catch(error){if(error instanceof PayrollConflictError)return reply.code(409).send({error:"conflict",message:error.message});throw error;}
     });

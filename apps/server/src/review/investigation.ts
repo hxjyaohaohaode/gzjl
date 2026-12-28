@@ -1,5 +1,7 @@
+import { linkedClaim } from "./corroboration.js";
 import { submittedGitMarkers, submittedUrls } from "./submitted-references.js";
-import { randomUUID } from "node:crypto";
+import { changeTimeline, type CodeTimeline } from "./workload.js";
+import { maskEvidence } from "./github-files.js";
 import { and, asc, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
 import { type Database, type EffectiveAiProvider } from "@workbench/db";
 import { assistantMeetings as meetings, projects, projectActivityLog as events, projectMembers, type workSessions } from "@workbench/db/schema";
@@ -13,11 +15,13 @@ import { runTools, type RequestTurn, type ToolSet, type Trace } from "./tool-loo
 
 type Work = typeof workSessions.$inferSelect;
 type Session = Awaited<ReturnType<typeof openReadOnlyRepository>>;
-type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; tools: Trace[]; planner: string; calendar?: { count: number; overlapMinutes: number; partial: boolean };
-  activity?: { type: string; at: string }[];
+type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; tools: Trace[]; planner: string; calendar?: { count: number; overlapMinutes: number; partial: boolean; notes?: number; related?: number; resultMatches?: number };
+  activity?: { type: string; at: string; subject: string; action: string; version: number | null }[];
+  repositories?: string[];
   github?: {
+    pace?: CodeTimeline;
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
-    commits: Pick<ChangeSummary, "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
+    commits: Pick<ChangeSummary, "strong" | "corroborated" | "meaningfulLines" | "substantive" | "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
     reason?: string;
   };
 };
@@ -49,19 +53,39 @@ export function sourceScope(task: string, supplied: boolean): Lookup["scope"] {
   return classifyWork(task) === "code" ? "discovery" : "context";
 }
 
-async function projectEvents(db: Database, work: Work, projectIds: string[]) {
-  const rows = await db.select({ type: events.activityType, at: events.createdAt }).from(events)
+export async function projectEvents(db: Pick<Database, "select">, work: Work, projectIds: string[]) {
+  if (!projectIds.length) return [];
+  const rows = await db.select({ type: events.activityType, at: events.createdAt,
+    kind: events.entityType, version: events.entityVersion, details: events.details }).from(events)
     .innerJoin(projects, eq(projects.id, events.projectId))
     .innerJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.membershipId, work.membershipId)))
     .where(and(eq(projects.organizationId, work.organizationId), isNull(projects.deletedAt), isNull(projects.archivedAt),
       isNull(projectMembers.leftAt), inArray(events.projectId, projectIds), eq(events.actorMembershipId, work.membershipId),
       gte(events.createdAt, work.startAt), lt(events.createdAt, work.endAt)))
-    .orderBy(asc(events.createdAt)).limit(51);
-  return rows.map(row => ({ type: row.type, at: row.at.toISOString() }));
+    .orderBy(asc(events.createdAt), asc(events.id)).limit(51);
+  return rows.map(row => {
+    // Never include membership changes, participant names or raw before/after objects.
+    const d = (row.details || {}) as Record<string, unknown>;
+    const after = d.after as Record<string, unknown> | undefined;
+    const clean = (value: unknown) => typeof value === "string" ? maskEvidence(value).slice(0, 180) : "";
+    const node = row.kind === "project_node";
+    return { type: row.type, at: row.at.toISOString(), version: row.version,
+      subject: node ? clean(d.title ?? after?.title) : "",
+      action: node ? clean(d.changeSummary ?? after?.status) : "" };
+  });
+}
+
+// Meeting notes are scoped to their owner. Compare locally, never disclose
+// the text, title, people, or links to the model or an organization reviewer.
+export function meetingContext(rows: {minutes:string}[], subject: string, outcome: string) {
+  const notes = rows.map(row => row.minutes?.trim()).filter(Boolean);
+  const related = notes.filter(s => linkedClaim(subject, subject, [s]));
+  const resultMatches = related.filter(s => linkedClaim(subject, outcome, [s])).length;
+  return { notes: notes.length, related: related.length, resultMatches };
 }
 
 async function calendar(db: Database, work: Work) {
-  const rows = await db.select({ start: meetings.startAt, end: meetings.endAt }).from(meetings)
+  const rows = await db.select({ start: meetings.startAt, end: meetings.endAt, minutes: meetings.minutes }).from(meetings)
     .where(and(eq(meetings.organizationId, work.organizationId), eq(meetings.membershipId, work.membershipId),
       isNull(meetings.cancelledAt), gt(meetings.endAt, work.startAt), lt(meetings.startAt, work.endAt)))
     .orderBy(asc(meetings.startAt)).limit(51);
@@ -71,10 +95,11 @@ async function calendar(db: Database, work: Work) {
     overlap += Math.max(0, end - Math.max(through, +row.start));
     through = Math.max(through, end);
   }
-  return { count: rows.length, overlapMinutes: Math.floor(overlap / 60000), partial: rows.length > 50 };
+  return { ...meetingContext(rows, work.content, work.result), count: rows.length, overlapMinutes: Math.floor(overlap / 60000), partial: rows.length > 50 };
 }
 
 const concise = (d: ChangeSummary) => ({
+  strong: d.strong, corroborated:d.corroborated, meaningfulLines:d.meaningfulLines, substantive:d.substantive,
   sha: d.sha, authored: d.authored, committed: d.committed, branches: d.branches,
   files: d.files, additions: d.additions, deletions: d.deletions, tests: d.tests, generated: d.generated,
   checks: d.checks, passed: d.passed, merge: d.merge, reviewed: d.reviewed,
@@ -106,12 +131,24 @@ export async function investigate(input: {
   const projectIds = input.projectIds.filter(id => !policy.projectId || id === policy.projectId);
   const scope = sourceScope(input.task, input.supplied);
   const checkRepository = scope === "repository" || scope === "discovery";
-  const meeting = /会议|例会|开会|沟通|讨论|评审|同步会|碰头|meeting/i.test(input.task);
-  const binding = checkRepository && policy.external ? await authorizedBinding(db, work, projectIds, policy) : null;
+  const meeting = (scope === "context" && !input.supplied) || /会议|例会|开会|沟通|讨论|评审|同步会|碰头|meeting/i.test(input.task);
+  const selected = [...new Set(submittedUrls(input.task).flatMap(link => {
+    const u = URL.parse(link);
+    if (!u || u.hostname !== "github.com" || u.protocol !== "https:" ||
+        u.search || u.hash || u.port || u.username || u.password) return [];
+    return /^\/([\w-]+\/[\w.-]+)(?:\/|$)/.exec(u.pathname)?.[1]?.toLowerCase() ?? [];
+  }))];
+  const explicit = submittedUrls(input.task).some(link => URL.parse(link)?.hostname === "github.com");
+  const permitted = checkRepository && policy.external && (!explicit || selected.length)
+    ? await Promise.all((selected.length ? selected : [undefined]).map(name => authorizedBinding(db, work, projectIds, policy, name))) : [];
+  const bindings = permitted.filter(b => !!b);
+  const binding = bindings[0];
   const log: Lookup = { scope, tools: [], planner: "not_needed" };
   const tools: ToolSet = {};
   let via: Trace["via"] = "model";
   let session: Session | undefined;
+  const repositories = new Map<string, Session>();
+  const repoBySha = new Map<string, string>();
   let partial = false;
   const details = new Map<string, ChangeSummary>();
   const attempted = new Set<string>();
@@ -126,7 +163,23 @@ export async function investigate(input: {
   if (binding) tools.find_my_github_commits = async () => {
     if (log.github) return log.github;
     try {
-      session = await openReadOnlyRepository(binding, work);
+      for (const repo of bindings) {
+        const opened = await openReadOnlyRepository(repo, work);
+        repositories.set(repo.repo, opened);
+        for (const commit of opened.index.commits) {
+          if (!repoBySha.has(commit.sha)) repoBySha.set(commit.sha, repo.repo);
+        }
+      }
+      log.repositories = [...repositories.keys()];
+      const indexes = [...repositories.values()].map(s => s.index);
+      const index = {
+        branchCount: indexes.reduce((sum, r) => sum + r.branchCount, 0),
+        headsRead: indexes.reduce((sum, r) => sum + r.headsRead, 0),
+        commits: [...new Map(indexes.flatMap(i => i.commits).map(row => [row.sha, row])).values()],
+        complete: indexes.every(i => i.complete) && permitted.length === bindings.length,
+      };
+      const find = (sha: string) => repositories.get(repoBySha.get(sha)!)!;
+      session = { index, inspect: (c, text) => find(c.sha).inspect(c, text), page: (sha, page) => find(sha).page(sha, page) };
     } catch (e) {
       const reason = unreadable(e);
       log.github = { count: 0, complete: false, branchCount: 0, headsRead: 0, commits: [], inspected: 0, reason };
@@ -204,7 +257,7 @@ export async function investigate(input: {
   // it, or only returns a final answer. Reuse completed lookups across rounds.
   via = "required";
   if (!log.github && tools.find_my_github_commits) await tools.find_my_github_commits({});
-  if (scope === "repository" && policy.external && !binding)
+  if (scope === "repository" && (!policy.external || !binding || permitted.length !== bindings.length))
     warnings.push("未能匹配本人已授权的唯一业务仓库，需管理员核对账号和项目绑定");
   if (tools.inspect_commit_changes && attempted.size < (session?.index.commits.length ?? 0)) await tools.inspect_commit_changes({});
   if (tools.check_meeting_overlap && !log.calendar) await tools.check_meeting_overlap({});
@@ -219,25 +272,35 @@ export async function investigate(input: {
     gh.complete = gh.complete && !partial && rows.length === gh.count;
     gh.inspected = rows.length;
     gh.commits = rows.map(concise);
+    gh.pace = changeTimeline(work, rows, gh.complete, policy.workReviewMinutes);
     if (!gh.complete) warnings.push(gh.reason || "部分分支或文件未能读完，当前统计只覆盖已查到的改动");
     if (rows.length) {
-      scopeKey = digest(actorScope(binding, work.membershipId));
+      scopeKey = digest(bindings.map(b => actorScope(b, work.membershipId)));
       const parts = rows.map(row => ({
         at: "GitHub 提交 " + row.sha.slice(0, 12),
-        text: JSON.stringify({ ...row, pathsAreSamples: row.paths.length < row.files, groupsAreSamples: row.groups.length < row.moduleCount }),
+        text: JSON.stringify({ ...row, repo: repoBySha.get(row.sha), pathsAreSamples: row.paths.length < row.files, groupsAreSamples: row.groups.length < row.moduleCount }),
       }));
       reading = {
-        id: randomUUID(), version: work.version, source: "github.com", parts,
-        weak: !gh.complete || !rows.every(d => d.strong || d.corroborated),
+        id: work.id, version: work.version, source: "github.com", parts,
+        weak: !gh.complete || !rows.some(d => d.strong || d.corroborated),
         fingerprint: digest([scopeKey, work.startAt, work.endAt, parts]),
       };
       confirm = async () => {
-        const current = await authorizedBinding(db, work, projectIds, policy);
-        if (!current || digest(actorScope(current, work.membershipId)) !== scopeKey)
+        const current = await Promise.all(bindings.map(b => authorizedBinding(db, work, projectIds, policy, b.repo)));
+        if (current.some(b => !b) || digest(current.map(b => actorScope(b!, work.membershipId))) !== scopeKey)
           throw new MaterialUnavailable("项目、仓库或账号授权已变化");
-        await repositoryAccess(current, "commit");
+        for (const repo of current) await repositoryAccess(repo!, "commit");
       };
     }
   }
-  return { log, reading, scopeKey, confirm, warnings };
+  const activity = activityReading(work, log.activity ?? []);
+  return { log, reading, activity, scopeKey, confirm, warnings };
+}
+
+export function activityReading(work: Work, rows: NonNullable<Lookup["activity"]>): Reading | undefined {
+  const parts = rows.filter(r => r.subject && r.version && (r.action || r.type === "created"))
+    .map(r => ({ at: "项目任务 · " + r.at, text: [r.subject, r.type, r.action, "版本 " + r.version].join(" · ") }));
+  if (!parts.length) return;
+  return { id: "project-" + work.id, version: work.version, source: "项目活动", parts, weak: rows.length > 50,
+    fingerprint: digest([work.id, work.version, work.membershipId, parts]) };
 }
