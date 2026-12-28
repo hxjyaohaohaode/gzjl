@@ -53,6 +53,19 @@ async function setup() {
 }
 
 describe("email password recovery", () => {
+  it("scopes single-use phone recovery to a verified phone with per-number throttling", async () => {
+    const { auth, db } = await setup();
+    await db.update(userCredentials).set({ verifiedAt: new Date() }).where(eq(userCredentials.kind, "phone"));
+    const sent = await auth.issueResetCode("13812345678", "phone");
+    expect(sent?.identifier).toBe("+8613812345678");
+    expect(await auth.issueResetCode("+8613812345678", "phone")).toBeNull();
+    await expect(auth.resetPassword({ email, code: sent!.code }, nextPassword)).rejects.toBeInstanceOf(PasswordResetTokenError);
+    const proof = { phone: "13812345678", code: sent!.code };
+    await auth.resetPassword(proof, nextPassword);
+    await expect(auth.resetPassword(proof, nextPassword)).rejects.toBeInstanceOf(PasswordResetTokenError);
+    await db.update(userCredentials).set({ verifiedAt: null }).where(eq(userCredentials.kind, "phone"));
+    expect(await auth.issueResetCode(proof.phone, "phone")).toBeNull();
+  });
   it("accepts a single code, rotates both passwords, revokes sessions and older links", async () => {
     const { db, auth } = await setup();
     await db.update(userCredentials).set({ verifiedAt: new Date() }).where(eq(userCredentials.kind, "phone"));

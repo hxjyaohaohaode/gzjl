@@ -26,7 +26,7 @@
   :is(.app-main,.fx-dialog) .app-field textarea.min-h-28 { min-height: 5rem; font-size: .85rem; padding-block: .55rem; }
   .app-field > span:first-child { margin-bottom: .27rem; }
   .app-page-actions { row-gap: .38rem; }
-  .app-shell .app-main:has(.ai-chat-viewport) { padding-top: .62rem; }
+  .app-shell .app-main:has([data-workspace="/ai"]) { padding-top: .62rem; }
   .app-page-actions:has(#ai-scope) { --rail-hit: 31px; }
   .app-shell .ai-chat-input-surface { padding: .32rem .46rem; border-radius: 1.15rem; }
   .app-shell .ai-chat-input-surface textarea { min-height: 1.63rem; line-height: 1.38rem; padding: .125rem .38rem; }
@@ -198,14 +198,8 @@
   }
   [data-ui=button]:not(.glass-rail > *, :disabled):hover::after,.fx-ai-actions > button:hover::after { opacity: 1; }
   .app-nav-link--active::after { animation: mark-check .45s var(--spring-out); }
-  .app-sidebar .app-nav-link:is(:hover,:focus-visible) > svg { translate: 2px 0; scale: 1.09; }
-  .app-sidebar .app-nav-link > svg { transition: translate .32s var(--spring-out),scale .32s var(--spring-out); }
   .app-sidebar .app-nav-link:hover { background-image: radial-gradient(100px circle at var(--glow-x) 50%,var(--accent-soft),transparent) !important; }
   .utility-buttons svg { transition: scale .28s var(--spring-out),rotate .36s var(--spring-out); }
-  .utility-buttons :is(button:hover,[aria-expanded=true]) svg { scale: 1.13; }
-  .utility-buttons > button:last-child:hover svg { rotate: 44deg; }
-  .utility-buttons span > button:hover svg { animation: ring-bell .58s ease; transform-origin: 50% 12%; }
-  .utility-buttons > button:first-child:hover svg { animation: bot-wave .58s var(--spring-out); }
   .utility-buttons > span::before,.utility-buttons > span::after { transition: opacity .22s,scale .25s; }
   .utility-buttons:has(button:hover) > span::before,.utility-buttons:has(button:hover) > span::after { opacity: 0; scale: 1 .25; }
 }
@@ -310,11 +304,10 @@
 .fx-chat-introduction h3 { font-size: clamp(1rem,1.6vw,1.22rem); }
 .fx-chat-introduction :is(h3,p) { animation: pop-row .4s .11s backwards; }
 .fx-chat-introduction p { animation-delay: .18s; }
-.fx-ai-chat-only .ai-chat-card .ai-chat-compose { width: min(100%, 52rem); align-self: center; }
-.ai-chat-transcript > .space-y-2:last-child > div:first-child { animation: my-message .36s cubic-bezier(.2,.8,.3,1.13) backwards; transform-origin: right bottom; }
+.ai-chat-thread > .space-y-2:last-child > div:first-child { animation: my-message .36s cubic-bezier(.2,.8,.3,1.13) backwards; transform-origin: right bottom; }
 .ai-chat-answer .fx-ai-answer-copy { animation: pop-row .36s .04s backwards; }
 @keyframes my-message { from { opacity: 0; translate: 0 10px; scale: .95; } }
-.ai-chat-transcript > .space-y-2 > div:first-child { padding: .54rem .82rem; max-width: min(88%,44rem); overflow-wrap: anywhere; }
+.ai-chat-thread > .space-y-2 > div:first-child { padding: .54rem .82rem; max-width: min(88%,44rem); overflow-wrap: anywhere; }
 .ai-chat-transcript .ai-chat-answer { padding-block: .2rem; }
 .ai-chat-transcript .fx-ai-answer-copy { line-height: 1.8; font-size: .88rem; }
 .ai-chat-compose .fx-ai-actions > button { transition: translate .23s var(--spring-out),color .16s,background-color .16s,box-shadow .22s; }
@@ -373,5 +366,5 @@
   .app-shell .analytics-metrics-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
   .app-shell .analytics-metrics-grid .metric-card { min-height: 6.25rem; }
   .app-shell .analytics-metrics-grid .metric-card [data-ui=card-content] { padding: .68rem .72rem; }
-  .app-shell .app-main:has(.ai-chat-viewport) { padding-top: .65rem; }
+  .app-shell .app-main:has([data-workspace="/ai"]) { padding-top: .65rem; }
 }

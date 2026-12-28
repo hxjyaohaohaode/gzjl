@@ -1,3 +1,7 @@
+import { WorkSessionService } from "../work/service.js";
+import { ApprovalService } from "../approvals/service.js";
+import { ReviewEngine, matchesReceipt } from "../review/engine.js";
+import { digest,hasGrace } from "../review/lifecycle.js";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -5,7 +9,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Database } from "@workbench/db";
-import { attachments, compensationPlans, compensationPlanVersions, notifications, organizations, orgMemberships, payPeriods, payrollAdjustments, payrollItems, payrollItemComponents, payrollRuns, payrollExportBatches, reimbursementRequests, users, workSessions } from "@workbench/db/schema";
+import { attachmentLinks,evidenceReadings,approvalRequests,reviewCases,reviewPolicies,reviewUsage,attachments, compensationPlans, compensationPlanVersions, notifications, organizations, orgMemberships, payPeriods, payrollAdjustments, payrollItems, payrollItemComponents, payrollRuns, payrollExportBatches, reimbursementRequests, users, workSessions } from "@workbench/db/schema";
 import type { AuthContext } from "../auth/service.js";
 import { loadServerConfig } from "../config.js";
 import { EvidenceService } from "../evidence/service.js";
@@ -260,7 +264,7 @@ it("freezes submitted evidence, rejects self approval and accounts an expense ex
   await expense.act(reviewer, claim.id, { action: "approve", expectedVersion: submitted.version, payPeriodId: period.id });
   await expect(expense.act(reviewer, claim.id, { action: "approve", expectedVersion: submitted.version, payPeriodId: period.id })).rejects.toThrow("已变化");
   expect(await db.select().from(payrollAdjustments)).toHaveLength(1);
-  expect(await db.select().from(notifications)).toHaveLength(1);
+  expect(await db.select().from(notifications)).toHaveLength(0); // 普通首次批准静默，复审结果另测。
   expect((await payroll.listOwn(employee)).livePreview).toMatchObject({ approvedReimbursementAmount: "128.350000", estimatedAmount: "128.350000", approvedSeconds: 0 });
   const run = await payroll.calculate(reviewer, period.id);
   expect((await db.select().from(payrollItems))[0]).toMatchObject({ grossAmount: "0.000000", adjustmentAmount: "128.350000", finalAmount: "128.350000" });
@@ -370,4 +374,231 @@ it("exports one workbook with the full salary overview first and only cycle work
   expect(JSON.stringify(book.getWorksheet("周期工作记录")!.getSheetValues())).not.toContain("周期之前");
   expect(JSON.stringify(book.getWorksheet("周期工作记录")!.getSheetValues())).not.toContain("周期之后");
   expect(JSON.stringify(book.getWorksheet("报销明细")!.getSheetValues())).toContain("九月交通报销");
+});
+
+const afterWindow = () => new Date(Date.now()+16*60_000);
+function reviewConfig(){
+  return loadServerConfig({NODE_ENV:"test",SESSION_SECRET:"review-test-secret-with-at-least-32-characters",
+    DATABASE_URL:"postgresql://test:test@localhost/test",AI_ENABLED:"true",AI_MODEL:"test-model",
+    S3_BUCKET:"test-only",S3_ACCESS_KEY_ID:"test-only",S3_SECRET_ACCESS_KEY:"test-only",
+    AI_API_KEY:"test-only",AI_API_BASE_URL:"https://model.example.test/v1"});
+}
+async function submitWork({employee,db,evidence}:Awaited<ReturnType<typeof fixture>>,hour:number){
+  const startAt=new Date("2026-09-08T0"+hour+":00Z");
+  const [draft]=await db.insert(workSessions).values({organizationId:employee.organizationId,membershipId:employee.membershipId,
+    startAt,endAt:new Date(+startAt+3600000),timezone:"UTC",grossSeconds:3600,netSeconds:3600,source:"manual",
+    content:"完成联调 "+hour,result:"",visibility:"management_only"}).returning();
+  await evidence.createReference(employee,draft!.id,{kind:"text",textContent:"联调已完成并提交结果",visibility:"management_only"});
+  await evidence.createReference(employee,draft!.id,{kind:"text",textContent:"绝不发送私密草稿",visibility:"private"});
+  return new WorkSessionService(db).submit(employee,draft!.id,draft!.version);
+}
+function fakeModel(onSend:(content:string)=>void,quote="联调已完成"):typeof fetch{
+  return async(_url,init)=>{
+    const prompt=JSON.parse(String(init!.body)).messages[1].content;
+    onSend(prompt);
+    const id=JSON.parse(prompt).materials[0].id;
+    const content=JSON.stringify({decision:"missing_result",claim:"完成联调",alternative:"可能尚未整理",bill:null,
+      checks:[{id,at:"原文",quote,status:"supports"}]});
+    return Response.json({id:"local",choices:[{message:{role:"assistant",content},finish_reason:"stop"}],usage:{prompt_tokens:120,completion_tokens:60,total_tokens:180}});
+  };
+}
+it("checks two independent readings, excludes private evidence and lets a human correct just the current version",async()=>{
+  const fx=await fixture(),{db,reviewer,employee}=fx;
+  await db.insert(reviewPolicies).values({organizationId:employee.organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",rollout:100,requireResult:true,returnMissing:true}});
+  const work=await submitWork(fx,7);
+  const calls:string[]=[];
+  const engine=new ReviewEngine(db,reviewConfig(),fakeModel(v=>calls.push(v)));
+  await engine.tick();
+  expect(calls).toHaveLength(0);
+  expect(await db.select().from(reviewCases)).toMatchObject([{state:"queued",attempts:0}]);
+  const due = new ReviewEngine(db,reviewConfig(),fakeModel(v=>calls.push(v)),afterWindow);
+  await Promise.all([due.tick(),due.tick()]);
+  const [returned]=await db.select().from(reviewCases);
+  expect(returned,JSON.stringify(returned)).toMatchObject({state:"returned",round:1,attempts:1});
+  expect(calls).toHaveLength(2);
+  expect(calls.join("")).not.toContain("绝不发送私密草稿");
+  expect(await db.select().from(reviewUsage)).toMatchObject([{input:120,output:60},{input:120,output:60}]);
+  expect(await db.select().from(notifications)).toMatchObject([{title:"缺少工作结果",readAt:null}]);
+  expect(await hasGrace(db,employee.organizationId,work.id,work.startAt,work.endAt)).toBe(true);
+  expect(await hasGrace(db,employee.organizationId,work.id,new Date(+work.startAt-1),work.endAt)).toBe(false);
+  const human:AuthContext={...reviewer,grants:[{permission:"work.review",scopeKind:"organization",scopeId:null}]};
+  const overturn=()=>new ApprovalService(db).decide(human,returned!.requestId!,"approved","已核对交付",{restore:true,expectedVersion:work.version+1});
+  await overturn();
+  await expect(overturn()).rejects.toThrow();
+  expect(await db.select().from(workSessions)).toMatchObject([{approvalStatus:"approved",submissionStatus:"submitted"}]);
+  const messages=await db.select().from(notifications);
+  expect(messages.filter(n=>!n.handledAt)).toMatchObject([{title:"审批结果更正"}]);
+  expect(await db.select().from(approvalRequests)).toHaveLength(1);
+});
+it("falls back on fabricated citations and on a hard budget, without writing any decision",async()=>{
+  const fx=await fixture(),{db,employee,reviewer}=fx;
+  await db.insert(reviewPolicies).values({organizationId:employee.organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",rollout:100,approve:true,requireResult:true,returnMissing:true,dailyCalls:1}});
+  await submitWork(fx,4);
+  const calls:string[]=[];
+  const engine=new ReviewEngine(db,reviewConfig(),fakeModel(v=>calls.push(v),"根本不存在"),afterWindow);
+  await engine.tick();
+  await submitWork(fx,7);await engine.tick();
+  expect(calls).toHaveLength(1);
+  const cases=await db.select().from(reviewCases);
+  expect(cases.every(c=>c.state==="manual")).toBe(true);
+  expect(cases.some(c=>c.reason?.includes("预算"))).toBe(true);
+  expect((await db.select().from(workSessions)).every(w=>w.approvalStatus==="pending_review")).toBe(true);
+  expect(await db.select().from(notifications)).toHaveLength(0);
+});
+it("returns a claim for revision, rejects stale overrides and posts the corrected amount only once",async()=>{
+  const {db,expense,employee,reviewer,evidence,period}=await fixture();
+  const input={title:"交通凭证",description:"测试行程",expenseDate:"2026-09-08",amount:"28.50",currency:"CNY"};
+  const claim=await expense.create(employee,input);
+  await evidence.createReference(employee,claim.id,{kind:"text",textContent:"发票号 TEST-101 金额 27.50",visibility:"management_only"});
+  const act=(action:"submit"|"approve"|"return"|"overturn",expectedVersion:number)=>expense.act(action==="submit"?employee:reviewer,claim.id,
+    {action,expectedVersion,note:"核对金额",payPeriodId:period.id});
+  await act("submit",1);await act("return",2);
+  await expect(expense.revise(reviewer,claim.id,3,input)).rejects.toThrow();
+  await expense.revise(employee,claim.id,3,{...input,amount:"27.50"});
+  await expect(act("overturn",3)).rejects.toThrow();
+  await act("submit",4);
+  await act("approve",5);
+  await expect(act("approve",5)).rejects.toThrow();
+  expect(await db.select().from(payrollAdjustments)).toMatchObject([{amount:"27.500000"}]);
+  expect((await db.select().from(notifications)).filter(n=>!n.handledAt)).toMatchObject([{title:"报销复审已通过"}]);
+  expect((await db.select().from(reviewCases)).map(c=>c.round).sort()).toEqual([1,2]);
+});
+it("restores a returned work request to a new human-only request and prevents the old request from winning a race",async()=>{
+  const fx=await fixture(),{db,reviewer}=fx;
+  const work=await submitWork(fx,4);
+  const [request]=await db.select().from(approvalRequests);
+  const human:AuthContext={...reviewer,grants:[{permission:"work.review",scopeKind:"organization",scopeId:null}]};
+  const service=new ApprovalService(db);
+  await service.decide(human,request!.id,"returned","请明确结果");
+  await service.decide(human,request!.id,"returned","原件已齐",{restore:true,resume:true,expectedVersion:work.version+1});
+  await expect(service.decide(human,request!.id,"approved","已确认",{restore:true,expectedVersion:work.version+1})).rejects.toThrow();
+  expect((await db.select().from(approvalRequests)).map(r=>r.status).sort()).toEqual(["cancelled","pending"]);
+  expect((await db.select().from(reviewCases)).map(r=>r.state).sort()).toEqual(["manual","restored"]);
+  expect((await db.select().from(notifications)).filter(n=>!n.handledAt)).toMatchObject([{title:"退回已撤销"}]);
+});
+it("requires all receipt amounts to be independently labelled in the same original",()=>{
+  const bill={invoice:"1234567890",date:"2026-09-08",currency:"CNY",total:"89",refund:"0",allocated:"0"};
+  const text="发票号：1234567890；日期：2026-09-08；币种：CNY；总额：89";
+  expect(matchesReceipt(text,bill)).toBe(false);
+  expect(matchesReceipt(text+"；退款：0；已分摊：0",bill)).toBe(true);
+  expect(matchesReceipt(text+"；退款：0；已分摊：0；总额：89",bill)).toBe(false);
+});
+
+async function checkedDocument(db:Database,employee:AuthContext,entityType:"work_session"|"reimbursement",entityId:string,text:string){
+  const sha256=digest(text);
+  const [proof]=await db.insert(attachments).values({organizationId:employee.organizationId,
+    uploadedBy:employee.membershipId,kind:"file",status:"available",visibility:"management_only",sha256,
+    sizeBytes:256,originalName:"source.pdf",mimeType:"application/pdf",objectKey:"review-tests/"+entityId}).returning();
+  await db.insert(attachmentLinks).values({attachmentId:proof!.id,createdBy:employee.membershipId,entityType,entityId});
+  const parts=[{at:"p1",text}];
+  await db.insert(evidenceReadings).values({organizationId:employee.organizationId,expires:new Date(Date.now()+600000),
+    key:digest(["v2",proof!.id,proof!.version,sha256,proof!.visibility,employee.membershipId,[]]),
+    reading:{id:proof!.id,version:proof!.version,source:"附件正文或识别结果",weak:false,parts,fingerprint:digest(parts)}});
+}
+function supported(beforeReply:()=>Promise<void>,bill:Record<string,string>|null=null):typeof fetch{
+  return async(_url,init)=>{
+    const body=JSON.parse(JSON.parse(String(init!.body)).messages[1].content);
+    await beforeReply();
+    const content=JSON.stringify({decision:"supported",claim:body.claim.split("\n")[0],alternative:"原始资料可另行复查",bill,
+      checks:[{id:body.materials[0].id,at:"p1",quote:body.materials[0].parts[0].text,status:"supports"}]});
+    return Response.json({id:"local",choices:[{message:{role:"assistant",content},finish_reason:"stop"}],usage:{prompt_tokens:120,completion_tokens:60,total_tokens:180}});
+  };
+}
+it.each(["active","shadow","stop","race"] as const)("allows only the live, current decision with matching evidence and no intervening change (%s)",async mode=>{
+  const {db,employee,reviewer}=await fixture();
+  const organizationId=employee.organizationId,membershipId=employee.membershipId;
+  await db.insert(reviewPolicies).values({organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:mode==="shadow"?"shadow":"active",approve:true,rollout:100}});
+  const [work]=await db.insert(workSessions).values({organizationId,membershipId,startAt:new Date("2026-09-08T04:00Z"),
+    endAt:new Date("2026-09-08T05:00Z"),timezone:"UTC",grossSeconds:3600,netSeconds:3600,source:"manual",content:"订单搜索表单联调与回归",
+    result:"空输入提示已经显示",visibility:"management_only"}).returning();
+  await checkedDocument(db,employee,"work_session",work!.id,"订单搜索表单联调与回归，空输入提示已经显示");
+  await new WorkSessionService(db).submit(employee,work!.id,work!.version);
+  const engine=new ReviewEngine(db,reviewConfig(),supported(async()=>{
+    if(mode==="stop")await db.insert(reviewPolicies).values({organizationId,membershipId:reviewer.membershipId,generation:2,policy:{mode:"off"}});
+    if(mode==="race")await db.insert(workSessions).values({organizationId,membershipId,startAt:new Date("2026-09-08T05:00Z"),
+      endAt:new Date("2026-09-08T06:00Z"),timezone:"UTC",grossSeconds:3600,netSeconds:3600,source:"manual",
+      approvalStatus:"approved",submissionStatus:"submitted",content:"紧邻的新工作",visibility:"management_only"});
+  }),afterWindow);
+  await engine.tick();
+  const [event]=await db.select().from(reviewCases);
+  expect(event!.facts).toMatchObject({reviewStartedAt:expect.any(String),reviewFinishedAt:expect.any(String)});
+  expect(event,JSON.stringify(event)).toMatchObject({state:mode==="active"?"approved":mode==="shadow"?"shadow":"manual"});
+  expect(await db.select().from(workSessions).where(eq(workSessions.id,work!.id))).toMatchObject([{approvalStatus:mode==="active"?"approved":"pending_review"}]);
+  expect(await db.select().from(notifications)).toHaveLength(0);
+});
+it("requires an open authorised period and two matching original readings to account for one reimbursement",async()=>{
+  const {db,employee,reviewer,expense,period}=await fixture();
+  const organizationId=employee.organizationId;
+  await db.insert(reviewPolicies).values({organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",rollout:100,expense:true,expenseCategory:"交通",periodId:period.id,expenseLimit:"50"}});
+  const bill={invoice:"TR48278",date:"2026-09-08",total:"40.55",refund:"10.00",allocated:"0.55",currency:"CNY"};
+  for(let i=0;i<2;i++){
+    const claim=await expense.create(employee,{title:"【交通】差旅",description:"现场办理",amount:"30.00",expenseDate:bill.date,currency:bill.currency});
+    await checkedDocument(db,employee,"reimbursement",claim.id,"发票号：TR48278；日期：2026-09-08；总额：40.55；退款：10.00；已分摊：0.55；币种：CNY；行程 "+i);
+    await expense.act(employee,claim.id,{action:"submit",expectedVersion:claim.version});
+    await new ReviewEngine(db,reviewConfig(),supported(async()=>{},bill),afterWindow).tick();
+    const [event]=await db.select().from(reviewCases).where(eq(reviewCases.entityId,claim.id));
+    expect(event,JSON.stringify(event)).toMatchObject({state:i?"manual":"approved"});
+  }
+  expect(await db.select().from(reviewUsage)).toHaveLength(4);
+  expect(await db.select().from(payrollAdjustments)).toMatchObject([{amount:"30.000000",approvedBy:null,automationCaseId:expect.any(String)}]);
+});
+
+it("honors a 60-minute personal review window and spends nothing if a manager approves first",async()=>{
+  const fx=await fixture(),{db,employee,reviewer}=fx;
+  await db.insert(reviewPolicies).values({organizationId:employee.organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",rollout:100,approve:true,delayMinutes:60}});
+  const work=await submitWork(fx,7);
+  const [review]=await db.select().from(reviewCases);
+  expect(+review!.eligibleAt! - +review!.createdAt).toBeGreaterThanOrEqual(3599000);
+  const calls:string[]=[];
+  const run=(minutes:number)=>new ReviewEngine(db,reviewConfig(),fakeModel(v=>calls.push(v)),()=>new Date(+review!.createdAt+minutes*60000)).tick();
+  await run(59);
+  const human:AuthContext={...reviewer,grants:[{permission:"work.review",scopeKind:"organization",scopeId:null}]};
+  await new ApprovalService(db).decide(human,review!.requestId!,"approved","本人已核验",{expectedVersion:work.version});
+  await run(62);
+  expect(calls).toHaveLength(0);
+  expect(await db.select().from(reviewCases)).toMatchObject([{state:"approved",attempts:0}]);
+  expect(await db.select().from(notifications)).toHaveLength(0);
+});
+it("inspects a content-only report and never auto-passes it even if the provider endorses the claim",async()=>{
+  const fx=await fixture(),{db,employee,reviewer}=fx;
+  const organizationId=employee.organizationId,membershipId=employee.membershipId;
+  await db.insert(reviewPolicies).values({organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",approve:true,rollout:100}});
+  const [work]=await db.insert(workSessions).values({organizationId,membershipId,startAt:new Date("2026-09-08T04:00Z"),
+    endAt:new Date("2026-09-08T05:00Z"),timezone:"UTC",grossSeconds:3600,netSeconds:3600,source:"manual",
+    content:"订单搜索表单联调",result:"空输入提示已经显示",visibility:"management_only"}).returning();
+  await new WorkSessionService(db).submit(employee,work!.id,work!.version);
+  const model:typeof fetch=async(_url,init)=>{
+    const packet=JSON.parse(JSON.parse(String(init!.body)).messages[1].content);
+    const content=JSON.stringify({decision:"supported",claim:"订单搜索表单联调",alternative:"本人陈述",bill:null,
+      checks:[{id:packet.materials[0].id,at:"原文",quote:"空输入提示已经显示",status:"supports"}]});
+    return Response.json({choices:[{message:{content},finish_reason:"stop"}]});
+  };
+  await new ReviewEngine(db,reviewConfig(),model,afterWindow).tick();
+  const [row]=await db.select().from(reviewCases);
+  expect(row).toMatchObject({state:"manual",decision:"manual",facts:{read:0,evidenceLog:[{source:"申报正文"}]}});
+  expect(row?.reason).toContain("缺少独立材料");
+});
+
+it("returns a verified first-round overclaim without accounting it and allows a manager to correct the decision",async()=>{
+  const {db,employee,reviewer,expense,period}=await fixture();
+  const organizationId=employee.organizationId;
+  await db.insert(reviewPolicies).values({organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",rollout:100,expense:true,returnOverclaim:true,expenseCategory:"交通",periodId:period.id,expenseLimit:"50"}});
+  const bill={invoice:"TR48280",date:"2026-09-08",total:"40.55",refund:"10.00",allocated:"0.55",currency:"CNY"};
+  const claim=await expense.create(employee,{title:"【交通】差旅",description:"现场办理",amount:"30.01",expenseDate:bill.date,currency:bill.currency});
+  await checkedDocument(db,employee,"reimbursement",claim.id,"发票号：TR48280；日期：2026-09-08；总额：40.55；退款：10.00；已分摊：0.55；币种：CNY");
+  const submitted=await expense.act(employee,claim.id,{action:"submit",expectedVersion:claim.version});
+  await new ReviewEngine(db,reviewConfig(),supported(async()=>{},bill),afterWindow).tick();
+  const [row]=await db.select().from(reviewCases);
+  expect(row).toMatchObject({state:"returned",decision:"returned",facts:{reconciliation:{balance:"30.00",difference:"0.01"}}});
+  expect(await db.select().from(payrollAdjustments)).toHaveLength(0);
+  const restored=await expense.act(reviewer,claim.id,{action:"restore",expectedVersion:submitted.version+1,note:"转交人工核验"});
+  expect(restored.status).toBe("pending");
+  expect(await db.select().from(payrollAdjustments)).toHaveLength(0);
 });

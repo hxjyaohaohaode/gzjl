@@ -29,6 +29,7 @@ import {
 } from "@workbench/db/schema";
 
 import { createExportJobRuntime } from "./export-jobs.js";
+import { ensureNotificationDefaults } from "./notification-defaults.js";
 import { createEmailCycle } from "./notification-email.js";
 import { createAiJobProcessor, recoverStaleAiJobs } from "./ai-jobs.js";
 import { createS3CompatibleClient } from "./s3-compatible-client.js";
@@ -61,6 +62,7 @@ const config = z.object({
   ZHIPU_MODEL: z.string().min(1).optional(),
   AI_ENABLED: z.stringbool().default(false),
   AI_CONFIG_ENCRYPTION_KEY: z.string().min(32).optional(),
+  AI_MAX_OUTPUT_TOKENS: z.coerce.number().pipe(z.int32().min(128)).optional(),
   AI_MAX_RETRIES: z.coerce.number().int().min(1).max(5).default(2),
   AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(300_000).default(60_000),
   VAPID_PUBLIC_KEY: z.string().min(1).optional(),
@@ -160,7 +162,7 @@ const defaultReminderRules = [
   { category: "approval_returned", name: "系统默认", severity: "warning" as const, cooldownSeconds: 86_400, conditions: { lookbackDays: 7 } },
   { category: "work_submission_overdue", name: "系统默认", severity: "warning" as const, cooldownSeconds: 86_400, conditions: { thresholdSeconds: 7_200 } },
   { category: "duration_baseline_change", name: "系统默认", severity: "info" as const, cooldownSeconds: 86_400, conditions: { lowerRatio: 0.5, upperRatio: 2, minimumBaselineSeconds: 7_200 } },
-  { category: "forgotten_work", name: "系统默认（按需启用）", severity: "info" as const, cooldownSeconds: 86_400, conditions: { inactivityHours: 72 }, enabled: false },
+  { category: "forgotten_work", name: "系统默认", severity: "info" as const, cooldownSeconds: 86_400, conditions: { inactivityHours: 72 }, enabled: true },
   { category: "payroll_cutoff_pending", name: "系统默认", severity: "warning" as const, cooldownSeconds: 86_400, conditions: { daysBeforeCutoff: 3 } },
 ];
 
@@ -170,7 +172,7 @@ async function ensureDefaultReminderRules(): Promise<void> {
     await database.db.insert(reminderRules).values(defaultReminderRules.map((rule) => ({
       organizationId: owner.organizationId,
       createdBy: owner.membershipId,
-      channels: ["in_app"],
+      channels: ["in_app", "web_push", "email"],
       ...rule,
     }))).onConflictDoNothing();
   }
@@ -310,13 +312,9 @@ async function evaluateReminders(): Promise<void> {
         }
       }
     }
-    if (rule.category === "approval_returned") {
-      const lookbackDays = typeof conditions.lookbackDays === "number" ? conditions.lookbackDays : 7;
-      const returned = await database.db.select().from(workSessions).where(and(eq(workSessions.organizationId, rule.organizationId), eq(workSessions.recordKind, "fact"), eq(workSessions.approvalStatus, "returned"), isNull(workSessions.deletedAt), gte(workSessions.updatedAt, new Date(now.getTime() - lookbackDays * 86_400_000))));
-      for (const session of returned) {
-        await createRuleNotification({ rule, recipientMembershipId: session.membershipId, title: "工作记录已退回", body: "记录需要补充或修正，请查看审核意见后重新提交。", actionUrl: `/work?session=${session.id}`, dedupeKey: `approval-returned:${session.id}:${session.version}` });
-      }
-    }
+    // Transactional review notices cover returns and reversals, including resubmissions.
+    if (rule.category === "approval_returned") continue;
+
     if (rule.category === "work_submission_overdue") {
       const threshold =
         typeof conditions.thresholdSeconds === "number"
@@ -330,7 +328,7 @@ async function evaluateReminders(): Promise<void> {
             eq(workSessions.organizationId, rule.organizationId),
             eq(workSessions.recordKind, "fact"),
             eq(workSessions.submissionStatus, "draft"),
-            inArray(workSessions.approvalStatus, ["not_requested", "returned"]),
+            eq(workSessions.approvalStatus, "not_requested"),
             isNull(workSessions.deletedAt),
             lt(workSessions.endAt, now),
             lt(workSessions.updatedAt, new Date(now.getTime() - threshold * 1_000)),
@@ -342,7 +340,7 @@ async function evaluateReminders(): Promise<void> {
           rule,
           recipientMembershipId: session.membershipId,
           title: "工作记录尚未提交审核",
-          body: `这条工作记录已超过 ${thresholdHours} 小时未提交；请补齐审核人可见的证据后提交，或继续修改草稿。`,
+          body: `这条工作记录已超过 ${thresholdHours} 小时未提交。请核对记录和相关材料，确认后提交或继续修改草稿。`,
           actionUrl: `/work#work-session-${session.id}`,
           dedupeKey: `work-submission-overdue:${session.id}:${session.version}`,
         });
@@ -418,6 +416,11 @@ async function schedulePushDeliveries(): Promise<void> {
       .where(
         and(
           inArray(notifications.recipientMembershipId, membershipIds),
+          or(
+            sql`${notifications.dedupeKey} not like 'review:%'`,
+            lte(notifications.digestAt, now),
+          ),
+          sql`not exists (select 1 from review_presence where membership_id=${notifications.recipientMembershipId} and expires > ${now.toISOString()}::timestamptz)`,
           isNull(notifications.readAt),
           isNull(notifications.handledAt),
           isNull(notifications.ignoredAt),
@@ -451,7 +454,9 @@ async function schedulePushDeliveries(): Promise<void> {
     ) {
       return [];
     }
-    return (subscriptionsByMember.get(notification.recipientMembershipId) ?? []).map(
+    return (subscriptionsByMember.get(notification.recipientMembershipId) ?? [])
+      .filter(subscription => subscription.createdAt <= notification.createdAt)
+      .map(
       (subscription) => ({
         notificationId: notification.id,
         pushSubscriptionId: subscription.id,
@@ -508,7 +513,10 @@ async function dispatchPushDeliveries(): Promise<void> {
     .limit(50);
 
   for (const candidate of candidates) {
-    const eligibility = await currentPushEligibility(database.db, candidate.notification.id, candidate.subscription.id);
+    const eligibility = await currentPushEligibility(
+      database.db, candidate.notification.id, candidate.subscription.id, now,
+      Boolean(runEmailCycle && config.SMTP_FROM?.toLowerCase() === "hjjj40361@jianxiaoh.cn"),
+    );
     if (eligibility.decision === "defer") {
       await database.db.update(notificationDeliveries).set({ nextAttemptAt: new Date(Date.now() + 60_000), updatedAt: new Date() })
         .where(and(eq(notificationDeliveries.id, candidate.delivery.id), eq(notificationDeliveries.status, candidate.delivery.status)));
@@ -562,10 +570,10 @@ async function dispatchPushDeliveries(): Promise<void> {
         },
         JSON.stringify({
           notificationId: candidate.notification.id,
-          title: candidate.notification.title,
-          body: candidate.notification.body,
+          title: candidate.notification.digestAt ? "时序 · 审核进展" : candidate.notification.title,
+          body: candidate.notification.digestAt ? "有待查看的审核更新，请登录工作台查看原单。" : candidate.notification.body,
           actionUrl: candidate.notification.actionUrl ?? "/",
-          tag: candidate.notification.dedupeKey,
+          tag: candidate.notification.digestAt ? "review-updates" : candidate.notification.category,
         }),
         {
           timeout: 30_000,
@@ -710,18 +718,19 @@ await boss.work<{ jobId: string }>("export-generate", { batchSize: 1 }, async (j
   for (const job of jobs) await exportRuntime.process(job.data.jobId);
 });
 await ensureDefaultReminderRules();
+await ensureNotificationDefaults(database.db);
 await Promise.all([
   dispatchAiJobs(),
   exportRuntime.dispatch(),
   exportRuntime.cleanupExpired(),
   evaluateReminders(),
   publishOutbox(),
-  runPushCycle(),
+  runPushCycle().catch(() => logger.error("Initial web push cycle failed, retrying on schedule")),
 ]);
 const dispatchTimer = setInterval(() => void dispatchAiJobs().catch((error) => logger.error({ error }, "AI dispatch failed")), 15_000);
 const exportDispatchTimer = setInterval(() => void exportRuntime.dispatch().catch((error) => logger.error({ error }, "export dispatch failed")), 15_000);
 const exportCleanupTimer = setInterval(() => void exportRuntime.cleanupExpired().catch((error) => logger.error({ error }, "expired export cleanup failed")), 60 * 60_000);
-const reminderTimer = setInterval(() => void evaluateReminders().catch((error) => logger.error({ error }, "reminder evaluation failed")), 60_000);
+const reminderTimer = setInterval(() => void ensureNotificationDefaults(database.db).then(() => evaluateReminders()).catch((error) => logger.error({ error }, "reminder evaluation failed")), 60_000);
 const outboxTimer = setInterval(() => void publishOutbox().catch((error) => logger.error({ error }, "outbox publishing failed")), 5_000);
 const runEmailCycle = createEmailCycle(database.db, config);
 const emailTimer = runEmailCycle ? setInterval(() => {

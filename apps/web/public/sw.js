@@ -1,29 +1,34 @@
-const CACHE_NAME = "workbench-shell-v5";
-const SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
+const CACHE_NAME = "workbench-shell-v6";
+const SHELL = ["/", "/manifest.webmanifest", "/icon.svg", "/icon-192.png"];
 const CACHEABLE_DESTINATIONS = new Set(["script", "style", "font", "image"]);
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) =>
-      Promise.all(
-        SHELL.map(async (url) => {
-          const response = await fetch(url, { cache: "reload" });
-          if (!response.ok) throw new Error(`Unable to cache app shell: ${url}`);
-          await cache.put(url, response);
-        }),
-      ),
-    ),
-  );
-  self.skipWaiting();
+  // The optional offline cache must never block Push registration when storage is
+  // restricted or a single icon times out. Only precache public resources.
+  event.waitUntil(Promise.all([
+    self.skipWaiting(),
+    (async () => {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const cache = await caches.open(CACHE_NAME);
+        await Promise.allSettled(SHELL.map(async (url) => {
+          const response = await fetch(url, { cache: "reload", signal: controller.signal });
+          if (response.ok && !response.redirected) await cache.put(url, response);
+        }));
+      } catch { /* Private mode and low disk space can prevent caching. */ }
+      finally { clearTimeout(timeout); }
+    })(),
+  ]));
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key.startsWith("workbench-shell-") && key !== CACHE_NAME).map((key) => caches.delete(key)))),
-  );
-  self.clients.claim();
+  event.waitUntil(Promise.allSettled([
+    self.clients.claim(),
+    caches.keys().then((keys) => Promise.all(keys
+      .filter((key) => key.startsWith("workbench-shell-") && key !== CACHE_NAME)
+      .map((key) => caches.delete(key)))),
+  ]));
 });
 
 self.addEventListener("message", (event) => {
@@ -57,7 +62,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
   event.respondWith(
-    caches.match(request).then((cached) => {
+    caches.match(request).catch(() => undefined).then((cached) => {
+      // Content-hashed bundles never change at the same URL.
+      if (cached && /^\/assets\/.+-[\w-]{8,}\.(js|css|woff2)$/.test(url.pathname)) return cached;
       const fromNetwork = fetch(request).then((response) => {
         if (response.ok) {
           event.waitUntil(
@@ -86,8 +93,8 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(payload.title || "工作智能工作台", {
       body: payload.body || "你有一条新通知",
       data: { url: payload.actionUrl || "/" },
-      icon: "/icon.svg",
-      badge: "/icon.svg",
+      icon: "/icon-192.png",
+      badge: "/icon-192.png",
       tag: payload.tag || payload.notificationId,
     }),
   );
@@ -113,9 +120,9 @@ self.addEventListener("notificationclick", (event) => {
 self.addEventListener("pushsubscriptionchange", (event) => {
   event.waitUntil(
     (async () => {
-      const applicationServerKey = event.oldSubscription?.options.applicationServerKey;
-      if (!applicationServerKey) return;
-      const subscription = await self.registration.pushManager.subscribe({
+      const applicationServerKey = event.oldSubscription?.options?.applicationServerKey;
+      if (!applicationServerKey || Notification.permission !== "granted") return;
+      const subscription = event.newSubscription ?? await self.registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey,
       });

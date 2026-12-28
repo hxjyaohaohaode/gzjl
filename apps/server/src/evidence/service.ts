@@ -20,12 +20,11 @@ import {
   attachmentVersions,
   attachments,
   auditLogs,
-  orgMemberships,
   outboxEvents,
-  workSessionProjectLinks,
   workSessions,
   reimbursementRequests,
 } from "@workbench/db/schema";
+import { libraryPage, visibleEvidence, type LibraryQuery } from "./library.js";
 import { hasPermission } from "@workbench/shared";
 
 import type { AuthContext } from "../auth/service.js";
@@ -417,83 +416,28 @@ export class EvidenceService {
       throw new EvidenceForbiddenError("报销凭证仅允许申请人在草稿阶段修改；提交后凭证冻结。");
   }
 
-  private async canViewProjectEvidence(actor: AuthContext, sessionId: string): Promise<boolean> {
-    if (
-      hasPermission(actor.grants, "work.view_project_public", {
-        scopeKind: "organization",
-      })
-    ) {
-      return true;
-    }
-    const links = await this.db
-      .select({ projectId: workSessionProjectLinks.projectId })
-      .from(workSessionProjectLinks)
-      .where(eq(workSessionProjectLinks.workSessionId, sessionId));
-    return links.some(({ projectId }) =>
-      hasPermission(actor.grants, "work.view_project_public", {
-        scopeKind: "project",
-        scopeId: projectId,
-      }),
-    );
-  }
-
-  private async canReviewSession(
-    actor: AuthContext,
-    sessionId: string,
-    membershipId: string,
-  ): Promise<boolean> {
-    const grants = actor.grants.filter((grant) => grant.permission === "work.review");
-    if (grants.some((grant) => grant.scopeKind === "organization")) return true;
-    const orgUnitGrants = grants.filter(
-      (grant) => grant.scopeKind === "org_unit" && grant.scopeId,
-    );
-    if (orgUnitGrants.length) {
-      const [membership] = await this.db
-        .select({ orgUnitId: orgMemberships.orgUnitId })
-        .from(orgMemberships)
-        .where(eq(orgMemberships.id, membershipId))
-        .limit(1);
-      if (
-        membership?.orgUnitId &&
-        orgUnitGrants.some((grant) => grant.scopeId === membership.orgUnitId)
-      ) {
-        return true;
-      }
-    }
-    const projectIds = grants
-      .filter((grant) => grant.scopeKind === "project" && grant.scopeId)
-      .map((grant) => grant.scopeId!);
-    if (!projectIds.length) return false;
-    const links = await this.db
-      .select({ projectId: workSessionProjectLinks.projectId })
-      .from(workSessionProjectLinks)
-      .where(eq(workSessionProjectLinks.workSessionId, sessionId));
-    return links.some((link) => projectIds.includes(link.projectId));
-  }
-
   private async assertVisible(actor: AuthContext, attachment: Attachment, sessionId: string) {
-    const session = await this.session(actor, sessionId);
-    if (session.membershipId === actor.membershipId) return;
-    if (session.entityType === "reimbursement") {
-      if (attachment.visibility !== "private" && session.approvalStatus !== "draft" &&
-          hasPermission(actor.grants, "payroll.settle", { scopeKind: "organization" })) return;
-      throw new EvidenceForbiddenError();
-    }
-    if (
-      attachment.visibility !== "private" &&
-      ["pending_review", "approved", "returned", "locked"].includes(session.approvalStatus) &&
-      (await this.canReviewSession(actor, sessionId, session.membershipId))
-    ) {
-      return;
-    }
-    if (attachment.visibility === "management_only" && this.canManage(actor)) return;
-    if (
-      attachment.visibility === "project_visible" &&
-      (await this.canViewProjectEvidence(actor, sessionId))
-    ) {
-      return;
-    }
-    throw new EvidenceForbiddenError();
+    const [hit] = await this.db.select({id:attachments.id}).from(attachments)
+      .innerJoin(attachmentLinks,eq(attachmentLinks.attachmentId,attachments.id))
+      .where(and(visibleEvidence(actor),eq(attachments.id,attachment.id),
+        eq(attachments.version,attachment.version),eq(attachmentLinks.entityId,sessionId))).limit(1);
+    if (!hit) throw new EvidenceForbiddenError();
+  }
+
+  library(actor:AuthContext,input:LibraryQuery) {
+    return libraryPage(this.db,actor,input);
+  }
+
+  async libraryItem(actor:AuthContext,id:string,version:number) {
+    const {attachment,link}=await this.linkedAttachment(actor,id);
+    await this.assertVisible(actor,attachment,link.entityId);
+    if (attachment.status!=="available" || attachment.version!==version)
+      throw new EvidenceValidationError("这份资料已更新，请刷新后查看。");
+    const {originalName,mimeType,kind,textContent,externalUrl,note,sizeBytes}=attachment;
+    return {id,kind,version,originalName,mimeType,note,sizeBytes,
+      previewMimeType:previewMimeType(mimeType,originalName),
+      ...(kind==="text"?{textContent}:{}),
+      ...(kind==="url" && externalUrl && /^https?:\/\//i.test(externalUrl)?{externalUrl}:{})};
   }
 
   async initiateFile(
@@ -899,28 +843,12 @@ export class EvidenceService {
   }
 
   async listForSession(actor: AuthContext, sessionId: string) {
-    await this.session(actor, sessionId);
-    const rows = await this.db
-      .select({ attachment: attachments })
-      .from(attachmentLinks)
-      .innerJoin(attachments, eq(attachments.id, attachmentLinks.attachmentId))
-      .where(
-        and(
-          inArray(attachmentLinks.entityType, ["work_session", "reimbursement"]),
-          eq(attachmentLinks.entityId, sessionId),
-          eq(attachments.organizationId, actor.organizationId),
-          isNull(attachments.deletedAt),
-        ),
-      );
-    const visible: Attachment[] = [];
-    for (const row of rows) {
-      try {
-        await this.assertVisible(actor, row.attachment, sessionId);
-        visible.push(row.attachment);
-      } catch (error) {
-        if (!(error instanceof EvidenceForbiddenError)) throw error;
-      }
-    }
+    const source=await this.session(actor,sessionId);
+    const rows=await this.db.select({attachment:attachments}).from(attachmentLinks)
+      .innerJoin(attachments,eq(attachments.id,attachmentLinks.attachmentId))
+      .where(and(eq(attachmentLinks.entityType,source.entityType),eq(attachmentLinks.entityId,sessionId),
+        visibleEvidence(actor)));
+    const visible=rows.map(row=>row.attachment);
     return visible.map((attachment) => ({
       id: attachment.id,
       organizationId: attachment.organizationId,

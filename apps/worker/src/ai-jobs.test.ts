@@ -191,3 +191,102 @@ it("saves a report from a newly selected Responses model without exposing interm
   expect(await readJob()).toMatchObject({ status: "completed", model: "any-model-v3", provider: "responses" });
   expect((await db.select().from(aiReports))[0]).toMatchObject({ title: "回应", summary: "已经整理。" });
 });
+
+it.each(["uncited", "invalid JSON", "filled outcome"])("replaces an %s focused answer with only the verified return reason without another paid call", async (format) => {
+  const { db, job, readJob } = await setup();
+  const entityId = crypto.randomUUID();
+  await db.update(aiJobs).set({
+    taskType: "assistant_chat",
+    promptTemplateVersion: "structured-work-intelligence-v6-provenance",
+    sourceSummary: {
+      scope: "self", focusOnly: true,
+      sources: [{ entityType: "work_session", entityId, entityVersion: "3", label: "本人单据" }],
+      pageContext: { entityId, review: { state: "returned", reason: "请说明未通过的测试项" } },
+    },
+  }).where(eq(aiJobs.id, job.id));
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(init?.body)).toContain("[source:" + entityId + "]");
+    return new Response(JSON.stringify({ choices: [{ message: { content: format === "invalid JSON" ? "{\"summary\":" : JSON.stringify({
+      title: "虚构", summary: format === "filled outcome" ? "【待本人填】类已通过 [source:" + entityId + "]" : "已全部通过。", suggestions: ["全部通过"],
+    }) } }] }));
+  });
+  await createAiJobProcessor(db, config, async () => false, fetcher)(job.id);
+  expect(await readJob()).toMatchObject({ status: "completed" });
+  const [report] = await db.select().from(aiReports);
+  expect(report?.summary).toContain("请说明未通过的测试项 [source:" + entityId + "]");
+  expect(JSON.stringify(report)).not.toContain("全部通过");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the entire long response and strips secrets from the outbound structured context",async()=>{
+  const {db,job,readJob}=await setup();
+  await db.update(organizationAiSettings).set({maxOutputTokens:258060});
+  const summary="按工作记录核实并跟进。".repeat(1800)+"最后一段";
+  await db.update(aiJobs).set({taskType:"assistant_chat",sourceSummary:{sources:[],
+    recentRecords:[{content:"https://docs.qq.com/doc/tenant?invite=abc，工时测试。",result:"me@example.test"}],
+    conversationHistory:[{summary:"Bearer should-not-leave"}],
+  }});
+  const fetcher:typeof fetch=async(_url,init)=>{
+    const body=JSON.parse(String(init?.body));
+    expect(body.max_completion_tokens).toBe(258060);
+    expect(body.stream).toBe(true);
+    expect(body.messages[1].content).toContain("工时测试");
+    expect(body.messages[1].content).not.toMatch(/docs\.qq\.com|example\.test|should-not-leave/);
+    return Response.json({id:"large-receipt",choices:[{message:{content:JSON.stringify({title:"完整结论",summary})}}]});
+  };
+  await createAiJobProcessor(db,config,async()=>false,fetcher)(job.id);
+  expect(await readJob()).toMatchObject({status:"completed"});
+  expect((await db.select().from(aiReports))[0]?.summary).toBe(summary);
+});
+
+it("discards uncited planning advice, keeps current meeting facts only, and accounts for the single paid call", async () => {
+  const { db, job, readJob } = await setup();
+  const id = crypto.randomUUID(), wrong = crypto.randomUUID();
+  const { reviewUsage } = await import("@workbench/db/schema");
+  const meeting = { id, version: 3, phase: "upcoming", today: true, conflict: false, start: "15:00", end: "15:15",
+    title: "样例评审", assigned: ["林言提交回归清单"] };
+  const snapshot = {
+    scope: "self", sources: [{ entityType: "assistant_meeting", entityId: id, entityVersion: "3", label: "会议" },
+      { entityType: "assistant_meeting", entityId: wrong, entityVersion: "4", label: "更新" }],
+    calendar: { zone:"Asia/Shanghai", at:"14:00", meetings: [meeting, {...meeting, id:wrong, title:"过期会议"}] },
+  };
+  await db.update(aiJobs).set({taskType:"assistant_chat",promptTemplateVersion:"structured-work-intelligence-v6-provenance",
+    sourceSummary:snapshot}).where(eq(aiJobs.id, job.id));
+  const fetcher = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+    expect(String(init?.body)).toContain("[source:" + id + "]");
+    return Response.json({ choices:[{ message:{content: JSON.stringify({
+      title:"虚构",summary:"已完成多数任务",highlights:["虚构事项"],suggestions:["已替你添加了会议"],
+    })}}],usage:{prompt_tokens:42,completion_tokens:19} });
+  });
+  await createAiJobProcessor(db, config, async () => false, fetcher)(job.id);
+  expect(await readJob()).toMatchObject({status:"completed",inputTokens:42,outputTokens:19});
+  const [report] = await db.select().from(aiReports);
+  expect(report?.summary).toContain("林言提交回归清单 [source:" + id + "]");
+  expect(JSON.stringify(report)).not.toMatch(/虚构|替你添加|已完成多数|过期会议/);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  expect(await db.select().from(reviewUsage)).toMatchObject([{status:"received", input:42, output:19}]);
+  const {verifiedReply}=await import("./return-reply.js");
+  expect(verifiedReply("assistant_chat",{...snapshot,scope:"team"})).toBeUndefined();
+  expect(verifiedReply("assistant_chat",{...snapshot,sources:[]})).toBeUndefined();
+  expect(verifiedReply("monthly_report",snapshot)).toBeUndefined();
+});
+
+it("sends the selected chat effort and stores provider subcounts without adding them to the totals", async()=>{
+  const {db, job, readJob}=await setup();
+  await db.update(organizationAiSettings).set({model:"deepseek-v4.1-flash-1214",maxOutputTokens:262144,
+    generationOptions:{protocol:"openai_compatible",extraBody:{reasoning_effort:"max",thinking:{type:"enabled"}}}});
+  await db.update(aiJobs).set({taskType:"assistant_chat",scope:{chatMode:"regular",question:"接下来做什么？"},
+    sourceSummary:{sources:[],sourceManifest:[{entityId:job.id,entityType:"work_session",label:"not for transmission"}]}});
+  const fetcher=vi.fn(async(_url: RequestInfo|URL,init?:RequestInit)=>{
+    const body=JSON.parse(String(init?.body));
+    expect(body).toMatchObject({thinking:{type:"disabled"},stream:true,max_tokens:8192});
+    expect(body).not.toHaveProperty("reasoning_effort");
+    expect(body.messages[1].content).not.toContain("not for transmission");
+    return new Response(JSON.stringify({choices:[{message:{content:JSON.stringify({title:"计划",summary:"请先复查变更。"})}}],
+      usage:{prompt_tokens:1220,completion_tokens:189,prompt_cache_hit_tokens:820,completion_tokens_details:{reasoning_tokens:0}}}));
+  });
+  await createAiJobProcessor(db,config,async()=>false,fetcher)(job.id);
+  expect(await readJob()).toMatchObject({status:"completed",inputTokens:1220,outputTokens:189,
+    scope:{question:"接下来做什么？",usageDetails:{effort:"off",cachedInputTokens:820,reasoningTokens:0}}});
+  expect(fetcher).toHaveBeenCalledOnce();
+});

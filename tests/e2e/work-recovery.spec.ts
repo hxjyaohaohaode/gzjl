@@ -175,5 +175,5 @@ test("approving overlapping work requires an explicit review note", async ({ pag
   expect(posted).toBeUndefined();
   await page.getByLabel("重叠核对说明 / 退回原因", { exact: true }).fill("已核对为同一会议，重叠时间只计一次");
   await approve.click();
-  await expect.poll(() => posted).toEqual({ decision: "approved", reason: "已核对为同一会议，重叠时间只计一次" });
+  await expect.poll(() => posted).toEqual({ decision: "approved", expectedVersion: 2, reason: "已核对为同一会议，重叠时间只计一次" });
 });

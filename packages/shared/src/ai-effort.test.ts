@@ -26,3 +26,24 @@ it("uses the native parameter without mutating defaults, losing siblings or send
   expect(() => withChatEffort(model("unrecognized", "responses"), "low")).toThrow("不支持");
   expect(aiEffortSchema.safeParse({ effort: "high" }).success).toBe(false);
 });
+
+it("keeps V4 chat responsive and honors organization and per-message reasoning settings", () => {
+  const flash = model("deepseek-v4-flash", "openai_compatible");
+  expect(buildAiChatBody(withChatEffort(flash), [])).toMatchObject({ thinking: { type: "disabled" } });
+  expect(buildAiChatBody(withChatEffort(flash, "high"), [])).toMatchObject({ reasoning_effort: "high" });
+  expect(buildAiChatBody(withChatEffort(flash, "max"), [])).not.toHaveProperty("thinking");
+  expect(flash.generationOptions.extraBody).toEqual({});
+  for (const overrides of [{ thinking: { type: "enabled" } }, { reasoning_effort: "max" }, { enable_thinking: true }]) {
+    const selected = model("deepseek-v4-pro", "openai_compatible", overrides);
+    expect(withChatEffort(selected)).toBe(selected);
+  }
+});
+
+it("recognizes the dated DeepSeek V4.1 Flash identifier and keeps explicit organization reasoning", () => {
+  const provider = model("deepseek-v4.1-flash-1214", "openai_compatible",
+    { thinking: { type: "enabled" }, reasoning_effort: "max" });
+  expect(chatEfforts(provider)).toEqual(["low", "high", "max"]);
+  expect(withChatEffort(provider)).toBe(provider);
+  expect(buildAiChatBody(withChatEffort(provider, "low"), [])).toMatchObject({ reasoning_effort: "low" });
+  expect(chatEfforts(model("deepseek-v4.1-flash-copy", "openai_compatible"))).toEqual([]);
+});

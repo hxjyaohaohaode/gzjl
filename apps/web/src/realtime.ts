@@ -1,3 +1,4 @@
+import { api } from "./api.js";
 import { useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 
@@ -37,6 +38,20 @@ export function startRealtimeSync(
     try { localStorage.setItem(REALTIME_TAB_STORAGE_KEY, value); } catch { /* Storage can be unavailable. */ }
   };
   let readyTimer:number|undefined;
+  let syncing=false, dirty=false;
+  const reconcile=()=>{
+    if(disposed)return;
+    if(syncing){dirty=true;return;}
+    const complete=()=>{
+      syncing=false;
+      if(dirty&&!disposed){dirty=false;invalidate();}
+    };
+    syncing=true;
+    // A burst during a slow read should schedule one follow-up pass, not
+    // repeatedly cancel the in-flight HTTP request in the other session.
+    const result=queryClient.invalidateQueries({type:"all",refetchType:"active"});
+    if(result)void result.then(complete,complete);else complete();
+  };
   const invalidate = (broadcast = false) => {
     if(readyTimer!==undefined){window.clearTimeout(readyTimer);readyTimer=undefined;}
     if (disposed) return;
@@ -44,7 +59,7 @@ export function startRealtimeSync(
     if (broadcast) publishToOtherTabs();
     invalidateTimer = window.setTimeout(() => {
       invalidateTimer = undefined;
-      if (!disposed) void queryClient.invalidateQueries({ type: "all", refetchType: "active" });
+      reconcile();
     }, 180);
   };
   const clearReconnect = () => {
@@ -173,12 +188,38 @@ export function startRealtimeSync(
   };
 }
 
-export function useRealtimeSync(membershipId: string | undefined): RealtimeSyncStatus {
+export function useRealtimeSync(membershipId: string | undefined,presence=false): RealtimeSyncStatus {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<RealtimeSyncStatus>("connecting");
   useEffect(() => {
     if (!membershipId) return;
-    return startRealtimeSync(queryClient, setStatus);
-  }, [membershipId, queryClient]);
+    const stop=startRealtimeSync(queryClient,setStatus);
+    if(!presence)return stop;
+    const device=crypto.randomUUID();
+    // Renew a short lease only while visible. A pagehide/visibilitychange
+    // write on unload races the next document in WebKit and can also
+    // arrive after the tab was restored. Expiry is shorter than any digest.
+    let pending = false;
+    const beat = () => {
+      if (pending || document.visibilityState !== "visible" || !navigator.onLine) return;
+      pending = true;
+      void api("/api/review/presence", {
+        method: "POST", body: { device, visible: true }, keepalive: true, timeoutMs: 12000,
+      }).catch(() => undefined).finally(() => { pending = false; });
+    };
+    const timer = window.setInterval(beat, 30000);
+    const first = window.setTimeout(beat, 100);
+    document.addEventListener("visibilitychange", beat);
+    window.addEventListener("online", beat);
+    window.addEventListener("pageshow", beat);
+    return () => {
+      window.clearInterval(timer);
+      window.clearTimeout(first);
+      document.removeEventListener("visibilitychange", beat);
+      window.removeEventListener("online", beat);
+      window.removeEventListener("pageshow", beat);
+      stop();
+    };
+  }, [membershipId, queryClient,presence]);
   return membershipId ? status : "offline";
 }

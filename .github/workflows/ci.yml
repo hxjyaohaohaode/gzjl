@@ -74,7 +74,7 @@ jobs:
       - name: Run all quality gates
         run: |
           pnpm exec turbo run lint typecheck test build --concurrency=4
-          pnpm exec eslint tests/e2e tests/live tests/upgrades tests/payroll apps/server/test playwright*.config.ts --max-warnings=0
+          pnpm exec eslint tests/e2e tests/live tests/upgrades tests/review tests/payroll apps/server/test playwright*.config.ts --max-warnings=0
           pnpm exec tsc --project tsconfig.acceptance.json
           node --test scripts/render-entry.test.mjs
 
@@ -131,6 +131,8 @@ jobs:
             command: pnpm exec playwright test -c playwright.accounts.config.ts
           - suite: upgrades
             command: pnpm exec playwright test -c playwright.upgrades.config.ts
+          - suite: review
+            command: pnpm exec playwright test -c playwright.review.config.ts
           - suite: payroll
             command: pnpm exec playwright test -c playwright.money.config.ts
     env:

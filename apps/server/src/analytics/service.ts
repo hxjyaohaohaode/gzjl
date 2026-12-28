@@ -1,3 +1,5 @@
+import { acceptedForHistory, reviewTime } from "@workbench/shared";
+import { policyFor } from "../review/lifecycle.js";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 
 import { and, desc, eq, gt, ilike, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
@@ -281,6 +283,7 @@ export class AnalyticsService {
           primaryProjectNodeId: workSessions.primaryProjectNodeId,
           approvalStatus: workSessions.approvalStatus,
           submissionStatus: workSessions.submissionStatus,
+          netSeconds: workSessions.netSeconds,
           billableSeconds: workSessions.billableSeconds,
           source: workSessions.source,
           anomalyFlags: workSessions.anomalyFlags,
@@ -590,7 +593,36 @@ export class AnalyticsService {
       if (row.workTypeId) availableWorkTypes.set(row.workTypeId, row.workTypeName ?? "未分类");
       if (row.orgUnitId) availableOrgUnits.set(row.orgUnitId, row.orgUnitName ?? "未命名组织单元");
     }
+    const {policy}=await policyFor(this.db,actor.organizationId);
+    const byPerson=new Map<string,typeof rows>();
+    for(const row of rows)if(row.session.submissionStatus==="submitted"){
+      const list=byPerson.get(row.session.membershipId)??[];list.push(row);byPerson.set(row.session.membershipId,list);
+    }
+    const localDay = new Intl.DateTimeFormat("sv-SE", { timeZone: timezone });
+    const load=[...byPerson.entries()].map(([membershipId,list])=>{
+      const r=reviewTime(list.map(({session})=>({...session,breaks:breaksBySession.get(session.id)??[]})),timezone,undefined,policy,{startAt:from,endAt:to});
+      const invalid = new Set(r.discrepancies);
+      // Keep partial boundary sessions in the totals. Use complete, verified
+      // sessions only when describing the employee's typical shift.
+      const accepted = list.map(row => row.session).filter(s =>
+        acceptedForHistory(s) && s.startAt >= from && s.endAt <= to && !invalid.has(s.id)
+      );
+      const lengths = accepted.map(s => s.netSeconds).sort((a,b) => a-b);
+      const n = lengths.length;
+      const habits = n ? {
+        accepted: n,
+        average: Math.round(lengths.reduce((sum, seconds) => sum + seconds, 0) / n),
+        median: (lengths[Math.floor((n-1)/2)]! + lengths[Math.floor(n/2)]!) / 2,
+        p90: lengths[Math.ceil(0.9*n)-1]!,
+        overnight: accepted.filter(s => localDay.format(s.startAt) !== localDay.format(+s.endAt - 1)).length,
+        withBreaks: accepted.filter(s => breaksBySession.get(s.id)?.length).length,
+        sufficient: n >= 20 && new Set(accepted.map(s => localDay.format(s.startAt))).size >= 10,
+      } : null;
+      return {membershipId,habits,displayName:list[0]!.displayName,coverage:r.coverage,activeDays:r.days.length,flags:r.flags,continuous:r.continuous,rolling:r.rolling,
+        longDays:r.days.filter(d=>d.high||d.overlap),meanSeconds:r.days.length?Math.round(r.days.reduce((s,d)=>s+d.seconds,0)/r.days.length):null};
+    });
     return {
+      workload:{members:load,dailyHours:policy.dailyHours,memberDays:load.reduce((s,r)=>s+r.activeDays,0),checked:load.reduce((s,r)=>s+r.coverage,0)},
       range: { from, to, timezone },
       totals: {
         sessionCount: includedSessionIds.size,

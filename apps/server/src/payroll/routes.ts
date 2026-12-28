@@ -133,10 +133,17 @@ export async function registerPayrollRoutes(
         currency: z.string().regex(/^[A-Z]{3}$/).default("CNY") }).parse(request.body);
       return reply.code(201).send({ request: await reimbursements.create(request.auth!, input) });
     });
+    app.put("/api/reimbursements/:id", { preHandler: [app.csrfProtection,authenticate,ownPermission] }, async (request,reply)=>{
+      const {id}=z.object({id:z.uuid()}).parse(request.params);
+      const {expectedVersion,resubmit,...values}=z.object({expectedVersion:z.number().int().positive(),resubmit:z.boolean().default(false),title:z.string().trim().min(2).max(120),
+        description:z.string().trim().min(2).max(4000),expenseDate:z.iso.date(),amount:money.refine(v=>Number(v)>0),currency:z.string().regex(/^[A-Z]{3}$/)}).parse(request.body);
+      try{return {request:await reimbursements.revise(request.auth!,id,expectedVersion,values,resubmit)};}
+      catch(error){if(error instanceof PayrollConflictError)return reply.code(409).send({error:"conflict",message:error.message});throw error;}
+    });
     app.post("/api/reimbursements/:id/actions", { preHandler: [app.csrfProtection, authenticate] }, async (request, reply) => {
       try {
         const { id } = z.object({ id: z.uuid() }).parse(request.params);
-        const input = z.object({ action: z.enum(["submit", "cancel", "approve", "reject"]), expectedVersion: z.number().int().positive(),
+        const input = z.object({ action: z.enum(["submit", "cancel", "approve", "reject","return","restore","overturn"]), expectedVersion: z.number().int().positive(),
           note: z.string().trim().max(2000).optional(), payPeriodId: z.uuid().optional() })
           .refine((value) => value.action !== "reject" || Boolean(value.note), "驳回时请填写原因。").parse(request.body);
         return { request: await reimbursements.act(request.auth!, id, input) };

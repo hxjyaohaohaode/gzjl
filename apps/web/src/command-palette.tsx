@@ -1,5 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ArrowUpRight, Clock3, CornerDownLeft, Plus, Search, Settings2, X, type LucideIcon } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  CircleX,
+  CornerDownLeft,
+  FileSearch,
+  Hourglass,
+  MoveUpRight,
+  Plus,
+  Settings2,
+  TextSearch,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "@workbench/ui";
@@ -45,7 +57,7 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
   const open = (href: string) => { onClose(); navigate(href); };
   const pageCommand = (item: PageItem, recent = false): Command => ({
     id: `${recent ? "recent" : "page"}:${item.to}`, label: item.label,
-    detail: recent ? "最近访问" : sectionNames[item.section], icon: recent ? Clock3 : item.icon, run: () => open(item.to),
+    detail: recent ? "最近访问" : sectionNames[item.section], icon: recent ? Hourglass : item.icon, run: () => open(item.to),
   });
   const recent = term ? [] : recentPaths.flatMap((path) => {
     const item = items.find((candidate) => candidate.to === path);
@@ -60,7 +72,7 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
     { label: "最近访问", entries: recent },
     { label: "快速前往", entries: items.filter((item) => match(`${item.label} ${item.shortLabel} ${item.to}`) && !recent.some((entry) => entry.id === `recent:${item.to}`)).map((item) => pageCommand(item)) },
     { label: "快捷操作", entries: actions.filter((action) => match(`${action.label} ${action.detail}`)) },
-    { label: "业务结果", entries: normalizedQuery.length >= 2 && businessReady && !search.isError ? (search.data?.items ?? []).map((item): Command => ({ id: `${item.kind}:${item.id}`, label: item.title, detail: `${kindNames[item.kind]}${item.subtitle ? ` · ${item.subtitle}` : ""}`, icon: Search, run: () => open(item.href) })) : [] },
+    { label: "业务结果", entries: normalizedQuery.length >= 2 && businessReady && !search.isError ? (search.data?.items ?? []).map((item): Command => ({ id: `${item.kind}:${item.id}`, label: item.title, detail: `${kindNames[item.kind]}${item.subtitle ? ` · ${item.subtitle}` : ""}`, icon: FileSearch, run: () => open(item.href) })) : [] },
   ];
   const entries = groups.flatMap((group) => group.entries);
   const selected = entries.find((entry) => entry.id === activeId) ?? entries[0];
@@ -75,7 +87,7 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
         animate={{ y: 0, scale: 1 }} exit={{ y: -12, scale: .96, transition: reduced ? { duration: 0 } : paneExit }}
         transition={reduced ? { duration: 0 } : paneSpring}>
         <div className="app-command-search">
-          <Search size={20} aria-hidden="true" />
+          <TextSearch size={20} aria-hidden="true" />
           <input aria-label="搜索工作台" aria-controls="workbench-command-results" aria-expanded="true" aria-autocomplete="list" aria-activedescendant={selected ? `command-${encodeURIComponent(selected.id)}` : undefined} role="combobox" className="app-command-input" placeholder="搜索页面、工作、项目、成员…" value={query}
             onChange={(event) => { setQuery(event.target.value); setActiveId(null); }}
             onKeyDown={(event) => {
@@ -85,7 +97,7 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
                 setActiveId(entries[(index + (event.key === "ArrowDown" ? 1 : -1) + entries.length) % entries.length]!.id);
               } else if (event.key === "Enter" && selected && !event.nativeEvent.isComposing) { event.preventDefault(); selected.run(); }
             }} />
-          <Button aria-label="关闭搜索" onClick={onClose} size="icon" variant="ghost"><X size={18} /></Button>
+          <Button aria-label="关闭搜索" onClick={onClose} size="icon" variant="ghost"><CircleX size={18} /></Button>
         </div>
         <div className="app-command-results" id="workbench-command-results" role="listbox" aria-label="导航与搜索结果">
           {groups.filter((group) => group.entries.length).map((group) => (
@@ -96,7 +108,7 @@ export function CommandPalette({ items, membershipId, currentPath, onAppearance,
                 return <button key={entry.id} id={`command-${encodeURIComponent(entry.id)}`} data-command-id={entry.id} type="button" role="option" aria-selected={entry.id === selected?.id} tabIndex={-1} className="app-command-option" onPointerMove={() => setActiveId(entry.id)} onClick={entry.run}>
                   <span className="app-command-icon"><Icon size={17} /></span>
                   <span className="min-w-0 flex-1"><strong className="block truncate text-sm">{entry.label}</strong><span className="mt-0.5 block truncate text-xs text-[var(--text-muted)]">{entry.detail}</span></span>
-                  <ArrowUpRight size={15} className="text-[var(--text-subtle)]" />
+                  <MoveUpRight size={15} className="text-[var(--text-subtle)]" />
                 </button>;
               })}
             </div>

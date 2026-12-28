@@ -16,10 +16,10 @@
   isolation: isolate;
   gap: 2px;
   padding: 3px;
-  border: 1px solid color-mix(in srgb,var(--border) 74%,transparent);
+  border: 0;
   border-radius: 999px;
   background: linear-gradient(165deg,color-mix(in srgb,var(--surface) 62%,transparent),transparent 80%),var(--pane-tint);
-  box-shadow: var(--pane-shadow);
+  box-shadow: 0 4px 14px rgb(20 40 62 / 6%);
   backdrop-filter: blur(17px) saturate(1.25);
 }
 .glass-rail {
@@ -29,8 +29,6 @@
   flex-wrap: nowrap;
   touch-action: pan-y pinch-zoom;
   user-select: none;
-  translate: var(--pull, 0 0);
-  scale: var(--swell, 1 1);
   transition: box-shadow .25s;
 }
 .glass-rail:not([data-overflow]) { overflow: clip; overflow-clip-margin: 12px; }
@@ -49,8 +47,7 @@
   height: var(--lens-h,0px);
   transform: translate3d(var(--lens-x,0px),var(--lens-y,0px),0);
   background: linear-gradient(172deg,var(--surface-raised),color-mix(in srgb,var(--accent) 12%,var(--surface)));
-  box-shadow: inset 0 1px 1px var(--glass-edge), inset 0 -1px 1px var(--pane-edge),
-    0 0 0 1px color-mix(in srgb,var(--accent) 14%,transparent),0 2px 5px rgb(20 44 78 / 10%);
+  box-shadow: none;
   transition: opacity .16s;
 }
 /* The glint and refraction travel with the glass, not the destination tab. */
@@ -62,21 +59,17 @@
     radial-gradient(ellipse 60px 16px at calc(var(--light-x,50%) - var(--lens-x,0px)) 1px, #fff9, transparent),
     linear-gradient(140deg,var(--glass-edge),transparent 30% 64%,var(--pane-edge)),
     color-mix(in srgb,var(--accent) 10%,transparent);
-  box-shadow: inset 1px 1px 2px #fffe, inset -1px -1px 2px var(--pane-edge),
-    inset 0 0 6px color-mix(in srgb,var(--accent) 18%,transparent),
-    0 1px 1px #17365317,0 5px 12px #102d5026;
+  box-shadow: none;
   opacity: var(--lift,0);
 }
 .glass-rail[data-lens]::before { opacity: 1; }
 .glass-rail[data-refract]::after {
-  z-index: 2;
-  backdrop-filter: var(--optics) saturate(1.16);
+  z-index: 0;
+  backdrop-filter: none;
   background:
     radial-gradient(ellipse 40px 8px at calc(var(--light-x,50%) - var(--lens-x)) 1px,#fff9,transparent),
     linear-gradient(155deg,#ffffff36,transparent 25% 77%,#ffffff28);
-  box-shadow: inset 1px 1px 1px #ffffffbe, inset -1px -1px 2px var(--pane-edge),
-    inset 0 -2px 4px color-mix(in srgb,var(--accent) 14%,transparent),
-    0 0 0 1px color-mix(in srgb,var(--text) 8%,transparent),0 4px 11px #122e4919;
+  box-shadow: none;
 }
 .glass-rail:not([data-lens])::after { opacity: 0; }
 .glass-rail:not(.app-mobile-nav) > :is(a,button) {
@@ -90,7 +83,7 @@
   padding: .3rem .85rem;
   font-size: .8rem;
   line-height: 1.35;
-  font-weight: 550;
+  font-weight: 600;
   white-space: nowrap;
   overflow-wrap: normal;
   background: transparent;
@@ -104,13 +97,10 @@
   z-index: 1;
   border-radius: 999px;
   transition: color .14s, background-color .18s;
-  scale: var(--zoom,1);
-  translate: var(--bend,0) 0;
   touch-action: inherit;
 }
-.glass-rail > :is(a,button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .glass-rail:not([data-lifted]) > :is(a,button):is([aria-current=page],[aria-selected=true],[aria-pressed=true]),
-.glass-rail > :is(a,button)[data-preview] { color: var(--accent-strong); font-weight: 700; }
+.glass-rail > :is(a,button)[data-preview] { color: var(--accent-strong); }
 .glass-rail > :is(a,button) svg { flex: none; }
 .workspace-section-nav.glass-rail { display: flex; margin: 0 0 1rem; }
 .app-page-actions .workspace-section-nav.glass-rail { margin: 0 auto 0 0; }
@@ -166,7 +156,7 @@
   width: min(calc(100% - 1.5rem),27.5rem);
   padding: 4px;
   background: linear-gradient(120deg,var(--pane-edge),transparent 65%), color-mix(in srgb,var(--surface) 82%,transparent);
-  box-shadow: var(--pane-shadow),0 6px 22px rgb(10 28 54 / 14%);
+  box-shadow: 0 6px 22px rgb(10 28 54 / 10%);
 }
 .glass-rail.app-mobile-nav > a { min-height: 49px; color: var(--text-muted); }
 .glass-rail.app-mobile-nav > a[aria-current=page] { color: var(--accent-strong); }
@@ -354,8 +344,6 @@
   .app-shell [data-ui=button][data-variant=primary]:not(:disabled,.glass-rail > button):hover { box-shadow: inset 0 1px rgb(255 255 255 / 26%),var(--shadow-primary-action-hover) !important; }
   .app-shell [data-ui=button][data-variant=secondary]:not(:disabled,.glass-rail > button):hover { border-color: var(--border-strong); box-shadow: var(--pane-shadow); }
   .app-shell :is(.app-field,.fx-notification-filters,.review-draft) :is(input,select,textarea):not(:disabled,:focus):hover { border-color: var(--border-strong); }
-  .app-nav-link > svg, .home-shortcuts svg, .fx-pagination button svg { transition: translate .25s var(--spring-out); }
-  .app-nav-link:hover > svg, .home-shortcuts a:hover svg, .fx-pagination button:hover svg { translate: 2px 0; }
   .app-main tbody tr:hover { background-color: color-mix(in srgb,var(--accent) 4%,var(--surface)); }
   .app-main tbody tr:hover > td:first-child { box-shadow: inset 2px 0 color-mix(in srgb,var(--accent) 52%,transparent); }
 }

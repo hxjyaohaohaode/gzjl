@@ -6,35 +6,59 @@ import { ProjectMemberContributions } from "./project-member-contributions.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
-  AlertCircle,
-  ArrowLeft,
+  ArrowBigUp,
+  ArrowDownWideNarrow,
+  ChartGantt,
   CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock3,
-  ExternalLink,
+  ChevronLast,
+  CircleMinus,
+  ClockArrowUp,
+  ClockFading,
+  Combine,
+  Contact,
+  CopyCheck,
+  CornerUpRight,
+  DatabaseBackup,
+  Delete,
+  DiamondPlus,
+  Eraser,
+  FileArchive,
   FilePenLine,
-  FileText,
-  FolderKanban,
-  FolderTree,
-  GitBranch,
+  FileStack,
+  FolderRoot,
+  FolderSymlink,
+  Fullscreen,
+  GitBranchPlus,
+  GitFork,
+  GitGraph,
   GitMerge,
-  GripVertical,
-  Layers3,
-  Link2,
+  GitPullRequest,
+  GripHorizontal,
+  Kanban,
+  ListCollapse,
   ListTree,
-  Maximize2,
-  Minimize2,
-  Paperclip,
-  Plus,
-  RotateCcw,
-  Save,
+  Merge,
+  MessageCircleWarning,
+  MoveLeft,
+  PackagePlus,
+  PanelsLeftBottom,
+  PanelsTopLeft,
   PencilLine,
-  Trash2,
+  Repeat2,
+  RotateCw,
+  Route,
+  Shrink,
+  Split,
+  SquareArrowOutUpLeft,
+  Trash,
+  Undo,
   Unlink,
+  UserCheck,
   UserMinus,
-  UserPlus,
-  UsersRound,
+  UserRoundCheck,
+  UserRoundCog,
+  Waypoints,
+  Workflow,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -50,7 +74,7 @@ import { api, type Me } from "./api.js";
 import { getOrganizationTimezone, toZonedInputValue, zonedInputToDate } from "./timezone.js";
 import { useVersionedDraft } from "./versioned-draft.js";
 import { EmptyState, ErrorMessage, Field, LoadingBlock, PageHeader } from "./workspace-primitives.js";
-import { fieldClass, textAreaClass } from "./pages.js";
+import { fieldClass, textAreaClass } from "./entry-access.js";
 
 const ProjectCanvas = lazy(() => import("./project-canvas.js"));
 
@@ -644,7 +668,7 @@ function Timeline({
             <section className="project-timeline-branch" key={branch.id}>
               <div className="project-timeline-branch-head" style={{ paddingLeft: `${0.8 + Math.min(depth, 5) * 1.15}rem` }}>
                 <span>
-                  <GitBranch size={14} />
+                  <GitBranchPlus size={14} />
                   <strong>{branch.name}</strong>
                   {branch.isDefault ? <em>主线</em> : null}
                 </span>
@@ -787,10 +811,10 @@ function TreeList({
                 })}
                 type="button"
               >
-                {childCount && expanded.has(node.id) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                {childCount && expanded.has(node.id) ? <ArrowDownWideNarrow size={15} /> : <CornerUpRight size={15} />}
               </button>
               <button className="project-tree-node-main" onClick={() => onSelect(node.id)} type="button">
-                <span className="project-tree-kind"><FolderTree size={14} /></span>
+                <span className="project-tree-kind"><FolderRoot size={14} /></span>
                 <span className="min-w-0 text-left">
                   <strong>{node.title}</strong>
                   <small>{nodeTypeLabel(node.type)} · v{node.version} · {childCount} 个子节点 · {formatDate(node.startAt)} – {formatDate(node.dueAt)}</small>
@@ -803,7 +827,7 @@ function TreeList({
                   onClick={() => onAddChild?.(node)}
                   title="新建子节点"
                   type="button"
-                ><Plus size={14} /></button>
+                ><DiamondPlus size={14} /></button>
               ) : null}
             </span>
             <span className="project-tree-owner-cell">
@@ -862,7 +886,7 @@ function ProjectOverview({
     <section className="project-overview" aria-label="项目总览">
       <div className="project-overview-identity">
         <span className="project-overview-icon" style={{ background: project.color }}>
-          <FolderKanban size={24} />
+          <Kanban size={24} />
         </span>
         <div className="project-overview-copy">
           <small>{project.key} · {project.status === "active" ? "执行中" : project.status}</small>
@@ -886,10 +910,10 @@ function ProjectOverview({
         </small>
       </div>
       <dl className="project-overview-stats">
-        <div><dt><GitBranch size={14} />活跃分支</dt><dd>{branches.length}</dd></div>
-        <div><dt><FolderTree size={14} />工作节点</dt><dd>{nodes.length}</dd></div>
-        <div><dt><UsersRound size={14} />参与成员</dt><dd>{contributors}</dd></div>
-        <div><dt><Clock3 size={14} />分摊工时</dt><dd>{formatProjectWorkDuration(allocatedSeconds)}</dd></div>
+        <div><dt><GitFork size={14} />活跃分支</dt><dd>{branches.length}</dd></div>
+        <div><dt><FolderSymlink size={14} />工作节点</dt><dd>{nodes.length}</dd></div>
+        <div><dt><UserRoundCheck size={14} />参与成员</dt><dd>{contributors}</dd></div>
+        <div><dt><ClockFading size={14} />分摊工时</dt><dd>{formatProjectWorkDuration(allocatedSeconds)}</dd></div>
         <div className={blocked ? "has-risk" : undefined}><dt><CheckCircle2 size={14} />完成 / 受阻</dt><dd>{completed} / {blocked}</dd></div>
       </dl>
     </section>
@@ -915,7 +939,7 @@ function ProjectBranchRail({
         onClick={() => onSelect("all")}
         type="button"
       >
-        <span className="project-branch-card-icon"><Layers3 size={17} /></span>
+        <span className="project-branch-card-icon"><PanelsTopLeft size={17} /></span>
         <span><strong>全部结构</strong><small>{branches.length} 条分支并行</small></span>
         <em>{summarizeProgress(nodes)}%</em>
       </button>
@@ -933,7 +957,7 @@ function ProjectBranchRail({
             style={{ marginLeft: `${Math.min(depth, 5) * 0.48}rem` }}
             type="button"
           >
-            <span className="project-branch-card-icon"><GitBranch size={17} /></span>
+            <span className="project-branch-card-icon"><GitGraph size={17} /></span>
             <span>
               <strong>{branch.name}{branch.isDefault ? <i>主线</i> : null}</strong>
               <small>
@@ -964,9 +988,9 @@ function WorkSessionEvidence({ sessionId }: { sessionId: string }) {
   return (
     <details className="project-work-evidence" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>
-        <Paperclip size={13} />
+        <FileArchive size={13} />
         <span>{open && evidence.data ? `${evidence.data.items.length} 项工作证据` : "查看工作证据"}</span>
-        <ChevronRight size={13} />
+        <ChevronLast size={13} />
       </summary>
       <div className="project-work-evidence-list">
         {evidence.isPending ? (
@@ -974,16 +998,16 @@ function WorkSessionEvidence({ sessionId }: { sessionId: string }) {
         ) : evidence.data?.items.length ? (
           evidence.data.items.map((item) => (
             <article key={item.id}>
-              <FileText size={14} />
+              <FileStack size={14} />
               <span>
                 <strong>{item.originalName || item.note || (item.kind === "url" ? "外部链接" : "文字证据")}</strong>
                 <small>{item.kind === "file" ? item.mimeType || "文件" : item.kind === "url" ? "链接证据" : "文字证据"} · {formatProjectWorkTime(item.uploadedAt)}</small>
                 {item.kind === "text" && item.textContent ? <em>{item.textContent}</em> : null}
               </span>
               {item.kind === "file" && item.status === "available" ? (
-                <a href={`/api/attachments/${encodeURIComponent(item.id)}/open?mode=preview`} rel="noopener noreferrer" target="_blank"><ExternalLink size={13} />打开</a>
+                <a href={`/api/attachments/${encodeURIComponent(item.id)}/open?mode=preview`} rel="noopener noreferrer" target="_blank"><SquareArrowOutUpLeft size={13} />打开</a>
               ) : item.kind === "url" && item.externalUrl ? (
-                <a href={item.externalUrl} rel="noopener noreferrer" target="_blank"><ExternalLink size={13} />访问</a>
+                <a href={item.externalUrl} rel="noopener noreferrer" target="_blank"><ArrowBigUp size={13} />访问</a>
               ) : null}
             </article>
           ))
@@ -1252,7 +1276,7 @@ function ProjectTeamPanel({
             size="compact"
             type="submit"
           >
-            <UserPlus size={15} />
+            <UserRoundCog size={15} />
             {saveMember.isPending ? "正在加入…" : "加入项目"}
           </Button>
         </form> : null}
@@ -1588,7 +1612,7 @@ function NodeInspectorContent({
               size="compact"
               variant="secondary"
             >
-              <GitBranch size={14} />
+              <Split size={14} />
               派生
             </Button>
           ) : null}
@@ -1599,7 +1623,7 @@ function NodeInspectorContent({
               size="compact"
               variant="ghost"
             >
-              <Trash2 size={14} />
+              <Trash size={14} />
               回收站
             </Button>
           ) : null}
@@ -1647,7 +1671,7 @@ function NodeInspectorContent({
               <>
                 <p>此节点尚无负责人，项目成员可以主动认领。</p>
                 <Button disabled={claim.isPending} onClick={() => claim.mutate()} type="button">
-                  <UserPlus size={16} />{claim.isPending ? "正在认领…" : "认领此节点"}
+                  <UserCheck size={16} />{claim.isPending ? "正在认领…" : "认领此节点"}
                 </Button>
               </>
             )}
@@ -1751,7 +1775,7 @@ function NodeInspectorContent({
                 size="compact"
                 variant="secondary"
               >
-                <Save size={14} />
+                <CopyCheck size={14} />
                 {updateAssignees.isPending ? "正在保存…" : "保存负责人分配"}
               </Button>
             </div>
@@ -1959,7 +1983,7 @@ function NodeInspectorContent({
                   type="submit"
                   variant="secondary"
                 >
-                  <Save size={16} />
+                  <DatabaseBackup size={16} />
                   保存节点版本
                 </Button>
               </form>
@@ -2021,7 +2045,7 @@ function NodeInspectorContent({
                   size="compact"
                   variant="secondary"
                 >
-                  <Link2 size={15} />
+                  <Waypoints size={15} />
                   {createRelation.isPending
                     ? "正在创建…"
                     : relation.targetNodeIds.length
@@ -2110,7 +2134,7 @@ function NodeInspectorContent({
                             size="compact"
                             variant="ghost"
                           >
-                            <RotateCcw size={14} />
+                            <Undo size={14} />
                             回滚
                           </Button>
                         )}
@@ -2164,7 +2188,7 @@ function NodeInspectorContent({
                   size="compact"
                   variant="secondary"
                 >
-                  <GripVertical size={15} />
+                  <GripHorizontal size={15} />
                   移动节点
                 </Button>
               </div>
@@ -2184,7 +2208,7 @@ function NodeInspectorContent({
                 size="compact"
                 variant="ghost"
               >
-                <Trash2 size={15} />
+                <Delete size={15} />
                 移入回收站
               </Button>
             </section>
@@ -2666,7 +2690,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
       <Card>
         <EmptyState
           description={tree.error?.message ?? "项目不存在或没有访问权限。"}
-          icon={<AlertCircle />}
+          icon={<MessageCircleWarning />}
           title="无法打开项目"
           action={<Button disabled={tree.isFetching} onClick={() => void tree.refetch()} variant="secondary">重新加载项目</Button>}
         />
@@ -2681,7 +2705,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
           <div className="flex flex-wrap gap-2">
             <Link to="/projects">
               <Button size="compact" variant="secondary">
-                <ArrowLeft size={15} />
+                <MoveLeft size={15} />
                 项目列表
               </Button>
             </Link>
@@ -2691,7 +2715,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
               size="compact"
               variant="secondary"
             >
-              <UsersRound size={15} />
+              <Contact size={15} />
               团队成员
             </Button>
             {canManage ? (
@@ -2705,7 +2729,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                   size="compact"
                   variant="secondary"
                 >
-                  <Trash2 size={15} />
+                  <Eraser size={15} />
                   回收站
                 </Button>
                 <Button
@@ -2715,7 +2739,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                   }}
                   size="compact"
                 >
-                  <Plus size={16} />
+                  <PackagePlus size={16} />
                   {selected ? selected.title.length > 24 ? "在选中节点下新建子节点" : `在“${selected.title}”下新建子节点` : "新建根节点"}
                 </Button>
               </>
@@ -2743,9 +2767,9 @@ export function ProjectDetailPage({ me }: { me: Me }) {
               <GlassRail role="group" aria-label="项目视图">
               {(
                 [
-                  ["canvas", "结构画布", Layers3],
-                  ["timeline", "时间轴", Clock3],
-                  ["list", "列表", ListTree],
+                  ["canvas", "结构画布", PanelsLeftBottom],
+                  ["timeline", "时间轴", ClockArrowUp],
+                  ["list", "列表", ListCollapse],
                 ] as const
               ).map(([value, label, Icon]) => (
                 <Button
@@ -2767,7 +2791,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                 size="compact"
                 variant="secondary"
               >
-                {mobileFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                {mobileFullscreen ? <Shrink size={15} /> : <Fullscreen size={15} />}
                 {mobileFullscreen ? "退出" : "全屏"}
               </Button>
             </div>
@@ -2816,7 +2840,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                     size="compact"
                     variant="secondary"
                   >
-                    <GitBranch size={15} />
+                    <Route size={15} />
                     {selected ? "派生工作线" : "先选择节点再派生"}
                   </Button>
                 </>
@@ -3108,7 +3132,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                       />
                     </Field>
                     <Button disabled={createQuickRelation.isPending || !quickRelation.targetNodeIds.length} type="submit">
-                      <Link2 size={15} />
+                      <Workflow size={15} />
                       {createQuickRelation.isPending
                         ? "正在连接…"
                         : quickRelation.targetNodeIds.length
@@ -3128,7 +3152,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
           </WorkspaceDialog>
           {showBranch && canManage ? (
             <div className="project-branch-form">
-              <GitBranch size={16} />
+              <GitPullRequest size={16} />
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -3257,7 +3281,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                             size="compact"
                             variant="secondary"
                           >
-                            <GitMerge size={14} />
+                            <Merge size={14} />
                             合并
                           </Button>
                         ) : null}
@@ -3428,7 +3452,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                               size="compact"
                               type="submit"
                             >
-                              <GitMerge size={15} />
+                              <Combine size={15} />
                               {mergeBranch.isPending ? "正在合并…" : "确认合并"}
                             </Button>
                             <Button
@@ -3465,7 +3489,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                             size="compact"
                             variant="secondary"
                           >
-                            <RotateCcw size={14} />
+                            <RotateCw size={14} />
                             恢复
                           </Button>
                         ) : (
@@ -3538,7 +3562,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                             size="compact"
                             variant="secondary"
                           >
-                            <RotateCcw size={15} />
+                            <Repeat2 size={15} />
                             恢复
                           </Button>
                         </div>
@@ -3548,7 +3572,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                 ) : (
                   <EmptyState
                     description="当前项目没有仍在可恢复期限内的已删除节点。"
-                    icon={<Trash2 />}
+                    icon={<CircleMinus />}
                     title="回收站为空"
                   />
                 )}
@@ -3612,7 +3636,7 @@ export function ProjectDetailPage({ me }: { me: Me }) {
                     ? "没有匹配节点。尝试更换关键词或切换分支。"
                     : "从第一个节点开始，建立阶段、任务、里程碑和交付物的可追溯结构。"
                 }
-                icon={<FolderKanban />}
+                icon={<ChartGantt />}
                 title={search ? "没有搜索结果" : "项目结构为空"}
               />
             )}

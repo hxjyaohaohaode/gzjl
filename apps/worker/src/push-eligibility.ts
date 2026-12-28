@@ -1,11 +1,11 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, desc, inArray, gt, lte } from "drizzle-orm";
 import type { Database } from "@workbench/db";
-import { notificationPreferences, notifications, orgMemberships, pushSubscriptions } from "@workbench/db/schema";
+import { notificationEmails, reviewPolicies, reviewPresence, userCredentials, notificationPreferences, notifications, orgMemberships, pushSubscriptions } from "@workbench/db/schema";
 
 import { isWithinQuietHours } from "./push.js";
 
 /** A queue row records intent, not a lasting permission to notify a browser. */
-export async function currentPushEligibility(db: Database, notificationId: string, subscriptionId: string, now = new Date()) {
+export async function currentPushEligibility(db: Database, notificationId: string, subscriptionId: string, now = new Date(), reviewMailConfigured = false) {
   const [current] = await db.select({ notification: notifications, subscription: pushSubscriptions, member: orgMemberships })
     .from(notifications)
     .innerJoin(orgMemberships, eq(orgMemberships.id, notifications.recipientMembershipId))
@@ -27,6 +27,32 @@ export async function currentPushEligibility(db: Database, notificationId: strin
   if (!preference?.pushEnabled) return { decision: "cancel" as const };
   if ((preference.mutedUntil && preference.mutedUntil > now) || isWithinQuietHours(preference.quietHours, now)) {
     return { decision: "defer" as const };
+  }
+  const review = current.notification.dedupeKey.startsWith("review:");
+  const delay = review ? (current.notification.dedupeKey.endsWith(":due") ? 300000 : 900000) : 0;
+  const [active] = await db.select({device:reviewPresence.device}).from(reviewPresence).where(and(
+    eq(reviewPresence.membershipId, current.member.id),
+    gt(reviewPresence.expires, new Date(+now - delay)),
+  )).limit(1);
+  if (active) return { decision: "defer" as const };
+  if (review && (!current.notification.digestAt || current.notification.digestAt > now)) return { decision: "defer" as const };
+  if (review || reviewMailConfigured) {
+    const [receipt] = await db.select().from(notificationEmails).where(and(
+      eq(notificationEmails.notificationId, notificationId),
+      inArray(notificationEmails.status, ["running", "completed"]),
+    )).limit(1);
+    if (receipt) return { decision: "cancel" as const };
+    // An offline review should use one external channel. Prefer the merged email if deliverable.
+    if (reviewMailConfigured && preference.emailEnabled && preference.emailEnabledAt && preference.emailCredentialId &&
+      preference.emailEnabledAt <= current.notification.createdAt) {
+      const [verified] = await db.select({id: userCredentials.id}).from(userCredentials).where(and(
+        eq(userCredentials.id, preference.emailCredentialId), eq(userCredentials.userId, current.member.userId),
+        eq(userCredentials.kind, "email"), lte(userCredentials.verifiedAt, preference.emailEnabledAt),
+      )).limit(1);
+      const [latest] = await db.select().from(reviewPolicies).where(eq(reviewPolicies.organizationId, current.member.organizationId))
+        .orderBy(desc(reviewPolicies.generation)).limit(1);
+      if (verified && (!review || (latest?.policy as {emails?:boolean})?.emails !== false)) return { decision: "cancel" as const };
+    }
   }
   return { decision: "send" as const, ...current };
 }

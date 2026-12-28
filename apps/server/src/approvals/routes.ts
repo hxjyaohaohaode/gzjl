@@ -10,7 +10,8 @@ import {
 const listSchema = z.object({ sort: z.enum(["export", "waiting", "anomaly"]).default("export"), limit: z.coerce.number().int().min(1).max(100).default(50), offset: z.coerce.number().int().min(0).max(1_000_000).default(0) });
 const paramsSchema = z.object({ requestId: z.uuid() });
 const decisionSchema = z.object({
-  decision: z.enum(["approved", "returned"]),
+  decision: z.enum(["approved", "returned","restore","overturn"]),
+  expectedVersion:z.number().int().positive().optional(),
   reason: z.string().trim().max(2_000).optional(),
 });
 const correctionSchema = z
@@ -53,7 +54,9 @@ export async function registerApprovalRoutes(
     const { requestId } = paramsSchema.parse(request.params);
     const input = decisionSchema.parse(request.body);
     try {
-      return await service.decide(request.auth!, requestId, input.decision, input.reason);
+      const resume=input.decision==="restore";
+      return await service.decide(request.auth!, requestId, input.decision==="returned"?"returned":"approved", input.reason,
+        {restore:resume||input.decision==="overturn",resume,expectedVersion:input.expectedVersion});
     } catch (error) {
       if (error instanceof ApprovalNotFoundError) {
         return reply.code(404).send({ error: "approval_not_found", message: error.message });

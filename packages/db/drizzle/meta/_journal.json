@@ -141,6 +141,34 @@
       "when": 1798280000000,
       "tag": "0019_yearbook",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798426943104,
+      "tag": "0020_review_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798434137946,
+      "tag": "0021_review_window_and_stream",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1798437888797,
+      "tag": "0022_ai_output_capacity",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1798438457294,
+      "tag": "0023_notification_defaults",
+      "breakpoints": true
     }
   ]
 }

@@ -96,3 +96,63 @@ describe("provider protocols", () => {
     expect(JSON.parse(String(init!.body))).toEqual({ model: provider.model, messages, max_tokens: 4096, system: "Only JSON", stream: false });
   });
 });
+
+describe("provider response streaming",()=>{
+  const stream=(data:string)=>new Response(new ReadableStream({
+    start(controller) {
+      const bytes=new TextEncoder().encode(data);
+      for(let i=0;i<bytes.length;i+=2)controller.enqueue(bytes.slice(i,i+2));
+      controller.close();
+    }
+  }),{headers:{"content-type":"text/event-stream;charset=utf-8"}});
+  const chunk=(event:unknown)=>"data: "+JSON.stringify(event)+"\r\n\r\n";
+  it("emits content as packets arrive, never reasoning, and keeps trailing usage",async()=>{
+    const received:string[]=[];
+    const response=await requestAiChatCompletion(provider,messages,async (_input,init)=>{
+      expect(JSON.parse(String(init?.body))).toMatchObject({stream:true,stream_options:{include_usage:true}});
+      return stream(": ping\r\n\r\n"+chunk({id:"example",choices:[{delta:{reasoning_content:"strictly internal"}}]})+
+        chunk({choices:[{delta:{content:"完整"}}]})+chunk({choices:[{delta:{content:"答复"},finish_reason:"stop"}]})+
+        chunk({choices:[],usage:{prompt_tokens:543,completion_tokens:12}})+"data: [DONE]\r\n\r\n");
+    },async text=>{received.push(text)});
+    expect(received).toEqual(["完整","完整答复"]);
+    expect(response).toMatchObject({content:"完整答复",usage:{prompt_tokens:543,completion_tokens:12}});
+  });
+  it("uses final aggregate usage and treats cache and reasoning as subsets, not extra tokens",async()=>{
+    const response=await requestAiChatCompletion(provider,messages,async()=>stream(
+      chunk({choices:[{delta:{content:"收到。"}}],usage:{prompt_tokens:0,completion_tokens:0}})+
+      chunk({choices:[{delta:{},finish_reason:"stop"}]})+
+      chunk({choices:[],usage:{prompt_tokens:25711,completion_tokens:2285,prompt_cache_hit_tokens:22300,completion_tokens_details:{reasoning_tokens:2000}}})+
+      "data: [DONE]\r\n\r\n"),async()=>{});
+    expect(response).toMatchObject({usage:{prompt_tokens:25711,completion_tokens:2285},reasoningTokens:2000,cachedInputTokens:22300});
+    const bad=await requestAiChatCompletion(provider,messages,async()=>new Response(JSON.stringify({
+      choices:[{message:{content:"答案"}}], usage:{prompt_tokens:122,completion_tokens:83,prompt_cache_hit_tokens:123,
+        completion_tokens_details:{reasoning_tokens:500}},
+    })));
+    expect(bad.reasoningTokens).toBeUndefined();
+    expect(bad.cachedInputTokens).toBeUndefined();
+  });
+  it("fails closed on an interrupted stream and accepts JSON-only gateways",async()=>{
+    const one=chunk({choices:[{delta:{content:"看似完整"},finish_reason:"stop"}]});
+    await expect(requestAiChatCompletion(provider,messages,async()=>stream(one),async()=>{})).rejects.toThrow();
+    const published=vi.fn();
+    const result=await requestAiChatCompletion(provider,messages,async()=>Response.json({choices:[{message:{content:"完整"}}]}),published);
+    expect(result.content).toBe("完整");
+    expect(published).not.toHaveBeenCalled();
+  });
+  it("reads Responses and Anthropic usage without revealing thinking events",async()=>{
+    const text:string[]=[];
+    for(const protocol of ["responses","anthropic"] as const){
+      const raw=protocol==="responses"?
+        chunk({type:"response.output_text.delta",delta:"正文"})+
+        chunk({type:"response.completed",response:{status:"completed",output:[{type:"message",content:[{type:"output_text",text:"正文"}]}],usage:{input_tokens:40,output_tokens:4}}})
+        :chunk({type:"message_start",message:{id:"a",usage:{input_tokens:40}}})+
+        chunk({type:"content_block_delta",delta:{type:"thinking_delta",thinking:"private"}})+
+        chunk({type:"content_block_delta",delta:{type:"text_delta",text:"正文"}})+
+        chunk({type:"message_delta",delta:{stop_reason:"end_turn"},usage:{output_tokens:4}})+chunk({type:"message_stop"});
+      const response=await requestAiChatCompletion({...provider,generationOptions:{...provider.generationOptions,protocol}},
+        messages,async()=>stream(raw),async value=>{text.push(value)});
+      expect(response).toMatchObject({content:"正文",usage:{prompt_tokens:40,completion_tokens:4}});
+    }
+    expect(text).toEqual(["正文","正文"]);
+  });
+});

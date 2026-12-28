@@ -27,7 +27,67 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
       : element.matches(surfaceSelector) ? "surface" : "action";
     if (fresh && element.matches(surfaceSelector) && !element.closest(".fx-dialog,.fx-disclosure,.fx-region-host,.react-flow")) element.dataset.surfaceArrival = "true";
   };
+  // Repeated rows can instantiate the same pictogram many times. Keep the
+  // first one, preserve alignment and the actual text of every other action.
+  // An unlabelled control is never hidden. ResizeObserver handles closed
+  // disclosures and responsive rails without forcing layout on scroll.
+  const families=new Map<string,Set<SVGSVGElement>>();
+  const displayed=new WeakSet<SVGSVGElement>();
+  const revise=(name:string)=>{
+    const group=families.get(name);
+    if(!group)return;
+    let claimed=false;
+    // A translated off-canvas desktop rail still has layout dimensions on a phone.
+    // Give the active bottom navigation priority when it is mounted.
+    const nav=group.size>1?[...group].find(svg=>displayed.has(svg)&&svg.closest(".app-mobile-nav")):undefined;
+    const ordered=nav?[nav,...[...group].filter(svg=>svg!==nav)]:group;
+    for(const svg of ordered){
+      if(!displayed.has(svg))continue;
+      const button=svg.closest<HTMLElement>("button,a,[role=button]");
+      const label=button?.getAttribute("aria-label")||button?.title||"";
+      const text = button?.textContent?.trim();
+      const iconOnly=!!button&&(!text||button.querySelector(".sr-only")?.textContent?.trim()===text);
+      const replace=claimed&&(!iconOnly||!!label);
+      svg.toggleAttribute("data-label-only",replace);
+      if(button&&iconOnly){
+        if(replace)button.dataset.glyphLabel=Array.from(label).slice(0,2).join("");
+        else delete button.dataset.glyphLabel;
+      }
+      claimed=true;
+    }
+  };
+  const glyphName=(svg:SVGSVGElement)=>[...svg.classList].find(c=>c.startsWith("lucide-"))??"";
+  const size=typeof ResizeObserver==="undefined"?null:new ResizeObserver(entries=>{
+    const dirty=new Set<string>();
+    for(const e of entries){
+      const svg=e.target as SVGSVGElement;
+      if(e.contentRect.width>0&&e.contentRect.height>0)displayed.add(svg);else displayed.delete(svg);
+      dirty.add(glyphName(svg));
+    }
+    dirty.forEach(revise);
+  });
+  const indexGlyphs=(node:Node,remove=false)=>{
+    if(!(node instanceof Element)||!size)return;
+    const visit=(svg:SVGSVGElement)=>{
+      const name=glyphName(svg);if(!name || svg.closest(".app-nav-link,.app-mobile-nav,.app-topbar,.workspace-section-nav"))return;
+      if(remove){
+        size.unobserve(svg);
+        displayed.delete(svg);
+        const group=families.get(name);
+        group?.delete(svg);
+        if(!group?.size)families.delete(name);else revise(name);
+      }else{
+        let group=families.get(name);
+        if(!group){group=new Set();families.set(name,group);}
+        group.add(svg);
+        size.observe(svg);
+      }
+    };
+    if(node.matches("svg.lucide"))visit(node as SVGSVGElement);
+    else node.querySelectorAll<SVGSVGElement>("svg.lucide").forEach(visit);
+  };
   const scan = (node: Node, fresh = false) => {
+    indexGlyphs(node);
     if (!(node instanceof HTMLElement)) return;
     if (node.matches(trackedSelector)) register(node, fresh);
     node.querySelectorAll<HTMLElement>(trackedSelector).forEach((element) => register(element, fresh));
@@ -35,6 +95,7 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
   scan(root);
   const observer = new MutationObserver((records) => {
     for (const record of records) {
+      record.removedNodes.forEach(node=>indexGlyphs(node,true));
       record.addedNodes.forEach((node) => scan(node, true));
       const parent = record.target instanceof HTMLElement ? record.target : record.target.parentElement;
       const metric = parent?.closest<HTMLElement>("[data-ui=metric],[data-ui=badge]");
@@ -84,8 +145,16 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
     pointer = event;
     if (!frame) frame = requestAnimationFrame(light);
   };
+  const markKeyboard = (event: KeyboardEvent) => {
+    if (!event.altKey && !event.ctrlKey && !event.metaKey &&
+        ["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      root.dataset.navigationKeyboard = "true";
+    }
+  };
   const press = (event: PointerEvent) => {
+    delete root.dataset.navigationKeyboard;
     const element = locate(event.target);
+    if (element?.closest(".glass-rail, .glass-sidebar, .utility-buttons")) return;
     if (!element || element.matches(":disabled,[aria-disabled=true],input,textarea,select") || element.closest("fieldset:disabled")) return;
     if (event.button !== 0 || !event.isPrimary) return;
     if (element.matches("[data-ui=button], .fx-ai-actions button, .fx-pagination button, .app-nav-link, .cycle-state-grid a, .fx-disclosure-head, .effort-trigger, .organization-tree-node") && !element.closest(".glass-rail") && !reducedMotion()) {
@@ -113,6 +182,7 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
   };
   root.addEventListener("click", capture, true);
   root.addEventListener("submit", capture, true);
+  root.addEventListener("keydown", markKeyboard, true);
   root.addEventListener("pointerdown", press, true);
   root.addEventListener("pointermove", follow, { passive: true });
   root.addEventListener("invalid", invalid, true);
@@ -157,12 +227,16 @@ export function createInteractionController(root: HTMLElement, client: QueryClie
   return () => {
     cancelAnimationFrame(frame);
     root.removeEventListener("pointermove", follow);
-    observer.disconnect(); unsubscribe(); clearTimeout(statusTimer);
+    observer.disconnect(); size?.disconnect(); families.clear();
+    root.querySelectorAll("[data-label-only]").forEach(el=>el.removeAttribute("data-label-only"));
+    root.querySelectorAll("[data-glyph-label]").forEach(el=>el.removeAttribute("data-glyph-label")); unsubscribe(); clearTimeout(statusTimer);
     timers.forEach(clearTimeout); timers.clear(); operations.clear();
     updates.forEach(clearTimeout); updates.clear();
     releasePresses();
     window.removeEventListener("pointerup", releasePresses); window.removeEventListener("pointercancel", releasePresses);
     root.removeEventListener("click", capture, true); root.removeEventListener("submit", capture, true);
+    root.removeEventListener("keydown", markKeyboard, true);
+    delete root.dataset.navigationKeyboard;
     root.removeEventListener("pointerdown", press, true); root.removeEventListener("invalid", invalid, true); root.removeEventListener("input", input, true);
     root.querySelectorAll<HTMLElement>("[data-interaction-id]").forEach((element) => {
       delete element.dataset.interactionId; delete element.dataset.interactionKind; delete element.dataset.operationState;

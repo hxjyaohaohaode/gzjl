@@ -1,9 +1,29 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+import { brotliCompressSync, constants, gzipSync } from "node:zlib";
+
+function compressedAssets(): Plugin {
+  return {
+    name: "precompress-static-assets",
+    apply: "build",
+    enforce: "post",
+    generateBundle(_, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (!/^assets\/.+\.(js|css|svg)$/.test(item.fileName)) continue;
+        const bytes = Buffer.from(item.type === "chunk" ? item.code : item.source);
+        if (bytes.length < 1024) continue;
+        this.emitFile({ type: "asset", fileName: item.fileName + ".br", source: brotliCompressSync(bytes, {
+          params: { [constants.BROTLI_PARAM_QUALITY]: 7 },
+        }) });
+        this.emitFile({ type: "asset", fileName: item.fileName + ".gz", source: gzipSync(bytes, { level: 9 }) });
+      }
+    },
+  };
+}
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), compressedAssets()],
   // The project canvas is lazy-loaded well into the E2E suite. Pre-bundle its
   // runtime so Vite does not invalidate already-open browser modules when the
   // first canvas is visited.

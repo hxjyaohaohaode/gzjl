@@ -248,8 +248,8 @@ export const workSessionVersions = pgTable(
     version: integer("version").notNull(),
     snapshot: jsonb("snapshot").notNull(),
     changeReason: text("change_reason"),
+    automationCaseId: uuid("automation_case_id"),
     changedBy: uuid("changed_by")
-      .notNull()
       .references(() => orgMemberships.id, { onDelete: "restrict" }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },

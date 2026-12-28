@@ -95,8 +95,8 @@ export const approvalActions = pgTable(
     approvalRequestId: uuid("approval_request_id")
       .notNull()
       .references(() => approvalRequests.id, { onDelete: "restrict" }),
+    automationCaseId: uuid("automation_case_id"),
     actorMembershipId: uuid("actor_membership_id")
-      .notNull()
       .references(() => orgMemberships.id, { onDelete: "restrict" }),
     action: approvalActionEnum("action").notNull(),
     reason: text("reason"),

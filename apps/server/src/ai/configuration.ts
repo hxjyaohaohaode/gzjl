@@ -264,7 +264,7 @@ export class AiConfigurationService {
         settings?.dailyRequestLimit ?? defaultDailyRequestLimit,
       monthlyRequestLimit:
         settings?.monthlyRequestLimit ?? defaultMonthlyRequestLimit,
-      maxOutputTokens: settings?.maxOutputTokens ?? defaultMaxOutputTokens,
+      maxOutputTokens: settings?.maxOutputTokens ?? this.config.AI_MAX_OUTPUT_TOKENS ?? defaultMaxOutputTokens,
       generationOptions: effective?.generationOptions ?? aiGenerationOptionsSchema.parse(settings?.generationOptions ?? {
         protocol: this.config.AI_API_PROTOCOL ?? aiEndpointProtocol(deployment.baseUrl ?? ""),
       }),
@@ -519,6 +519,7 @@ export class AiConfigurationService {
         and(
           eq(aiJobs.organizationId, organizationId),
           gte(aiJobs.queuedAt, since),
+          sql`${aiJobs.provider} <> 'local'`,
         ),
       );
     const [retries] = await executor.select({ value: count() }).from(auditLogs).where(and(

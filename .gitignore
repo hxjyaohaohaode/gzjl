@@ -2,6 +2,7 @@ node_modules/
 .pnpm-store/
 .turbo/
 dist/
+apps/web/dist-speed/
 coverage/
 playwright-report/
 test-results/

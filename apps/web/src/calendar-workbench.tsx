@@ -1,18 +1,25 @@
+import { Planner } from "./assistant.js";
 import { GlassRail } from "./glass-rail.js";
 import { CollectionPager } from "./reference-primitives.js";
 import { pageSlice } from "./work-visualization-model.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  CalendarDays,
+  CalendarCheck,
+  CalendarRange,
+  CalendarSearch,
+  CalendarX,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock3,
+  Clock4,
   Flag,
+  FlagTriangleRight,
+  Grip,
   GripVertical,
   List,
   Rows3,
   Table2,
+  Timer,
 } from "lucide-react";
 import { useEffect, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
@@ -511,7 +518,7 @@ export function CalendarPage() {
               [
                 ["day", "日", Rows3],
                 ["week", "周", Table2],
-                ["month", "月", CalendarDays],
+                ["month", "月", CalendarRange],
                 ["list", "列表", List],
               ] as const
             ).map(([value, label, Icon]) => (
@@ -530,6 +537,7 @@ export function CalendarPage() {
           </div>
         }
       />
+      <Planner calendar/>
       {work.isPending ? (
         <Card>
           <LoadingBlock />
@@ -539,7 +547,7 @@ export function CalendarPage() {
       ) : (
         <div className="calendar-workbench">
           <button className="calendar-index-toggle" type="button" aria-expanded={filtersOpen} aria-controls="calendar-side-index" onClick={() => setFiltersOpen(!filtersOpen)}>
-            <CalendarDays size={17} aria-hidden="true" />
+            <CalendarCheck size={17} aria-hidden="true" />
             <span>日期与筛选{statusFilter !== "all" || showMilestones ? "（已筛选）" : ""}</span>
             <ChevronDown size={16} aria-hidden="true" />
           </button>
@@ -605,7 +613,7 @@ export function CalendarPage() {
                   type="button"
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Flag size={14} />
+                    <FlagTriangleRight size={14} />
                     显示项目里程碑
                   </span>
                   <small>
@@ -615,7 +623,7 @@ export function CalendarPage() {
               </div>
             </div>
             <div className="calendar-side-section calendar-drag-hint">
-              <GripVertical size={16} />
+              <Grip size={16} />
               <p>
                 <strong>拖拽改期</strong>
                 <span>
@@ -624,7 +632,7 @@ export function CalendarPage() {
               </p>
             </div>
             <div className="calendar-side-section calendar-almanac-note">
-              <CalendarDays size={16} />
+              <CalendarSearch size={16} />
               <p>
                 <strong>历法说明</strong>
                 <span>已载入 2026 年国务院放假与调休安排；农历、传统节日和二十四节气可持续计算，未公布年份不预造调休。</span>
@@ -834,7 +842,7 @@ export function CalendarPage() {
                           </details>
                         );
                       })}
-                      {!daySessions.length ? <EmptyState title="当天没有记录" description="可切换日期或筛选范围，查看已有工作与计划。" icon={<Clock3 />} /> : null}
+                      {!daySessions.length ? <EmptyState title="当天没有记录" description="可切换日期或筛选范围，查看已有工作与计划。" icon={<Clock4 />} /> : null}
                     </div>
                   </div>
                 </>
@@ -903,7 +911,7 @@ export function CalendarPage() {
                   ) : !periodMilestones.length ? (
                     <EmptyState
                       description="当前筛选条件下没有工作记录。"
-                      icon={<CalendarDays />}
+                      icon={<CalendarX />}
                   title="没有可显示的日历记录"
                     />
                   ) : null}
@@ -967,7 +975,7 @@ export function CalendarPage() {
                 ) : (
                   <EmptyState
                     description="当前时间范围和筛选条件下没有工作记录或云端计划。"
-                    icon={<Clock3 />}
+                    icon={<Timer />}
                     title="没有可对账的记录"
                   />
                 )}

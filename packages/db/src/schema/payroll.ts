@@ -280,6 +280,7 @@ export const payrollAdjustments = pgTable(
     createdBy: uuid("created_by")
       .notNull()
       .references(() => orgMemberships.id, { onDelete: "restrict" }),
+    automationCaseId: uuid("automation_case_id"),
     approvedBy: uuid("approved_by").references(() => orgMemberships.id, {
       onDelete: "set null",
     }),
@@ -352,7 +353,7 @@ export const reimbursementRequests = pgTable("reimbursement_requests", {
   expenseDate: text("expense_date").notNull(),
   amount: numeric("amount", { precision: 20, scale: 6 }).notNull(),
   currency: text("currency").notNull().default("CNY"),
-  status: text("status").$type<"draft" | "pending" | "approved" | "rejected" | "cancelled">().notNull().default("draft"),
+  status: text("status").$type<"draft" | "pending" | "approved" | "rejected" | "returned" | "cancelled">().notNull().default("draft"),
   version: integer("version").notNull().default(1),
   payPeriodId: uuid("pay_period_id").references(() => payPeriods.id),
   reviewedBy: uuid("reviewed_by").references(() => orgMemberships.id),
@@ -364,5 +365,5 @@ export const reimbursementRequests = pgTable("reimbursement_requests", {
 }, (table) => [
   index("reimbursement_org_member_status_idx").on(table.organizationId, table.membershipId, table.status),
   check("reimbursement_positive_amount", sql`${table.amount} > 0`),
-  check("reimbursement_valid_status", sql`${table.status} in ('draft', 'pending', 'approved', 'rejected', 'cancelled')`),
+  check("reimbursement_valid_status", sql`${table.status} in ('draft', 'pending', 'approved', 'rejected', 'returned', 'cancelled')`),
 ]);

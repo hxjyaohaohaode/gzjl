@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
@@ -245,7 +245,7 @@ export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
     },
     [key, client, seasonal],
   );
-  const timer = useQuery<{ timer: unknown }>({ queryKey: ["timer"], enabled: false });
+  const timer = useQuery<{ timer: unknown }>({ queryKey: ["timer"], queryFn: skipToken });
   const inviteKey = invitationKey(me, year);
   const busy = !home || !!timer.data?.timer || !timer.isSuccess;
   const [shown, setShown] = useState(false);

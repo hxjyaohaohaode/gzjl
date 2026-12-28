@@ -1,5 +1,4 @@
 /* The input and the page assistant share a single composing surface. */
-.ai-chat-card::before { display: none; }
 .ai-chat-input-surface {
   position: relative; min-width: 0; padding: .48rem .55rem .5rem;
   background: var(--surface); border: 1px solid var(--border); border-radius: 1.2rem;
@@ -244,19 +243,19 @@
 :is(.ai-chat-answer,.fx-copilot-transcript) a.fact-citation:hover { text-decoration: underline; text-underline-offset: .16rem; }
 .ai-chat-answer > .fact-citation { display: inline-block; margin-top: .25rem; font-size: .76rem; font-weight: 600; padding: 0 .6rem; border-radius: .55rem; }
 .fx-copilot-body .prompt-hint { display: none; }
-.ai-chat-card .ai-chat-compose .fx-ai-actions { gap: .36rem; }
-.ai-chat-card .ai-chat-compose .fx-ai-actions button { min-height: 29px; padding: .22rem .65rem; font-size: .735rem; }
+.ai-chat-viewport .ai-chat-compose .fx-ai-actions { gap: .36rem; }
+.ai-chat-viewport .ai-chat-compose .fx-ai-actions button { min-height: 29px; padding: .22rem .65rem; font-size: .735rem; }
 @media (max-width: 640px), (pointer:coarse) {
   .app-shell .ai-chat-input-surface textarea { font-size: 16px; }
   .effort-stops { min-height: 40px; margin-block: .2rem; }
-  .ai-chat-card .ai-chat-compose .fx-ai-actions button { min-height: 38px; }
+  .ai-chat-viewport .ai-chat-compose .fx-ai-actions button { min-height: 38px; }
 }
 @container (max-width: 32rem) {
   .effort + .prompt-hint { display: none; }
   .app-shell .ai-chat-input-surface { padding: .45rem; }
   .app-shell .ai-chat-input-surface textarea { min-height: 1.95rem; }
   .ai-chat-viewport .ai-chat-compose .fx-ai-actions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: thin; }
-  .ai-chat-card .ai-chat-compose .fx-ai-actions button { flex: none; white-space: nowrap; }
+  .ai-chat-viewport .ai-chat-compose .fx-ai-actions button { flex: none; white-space: nowrap; }
   .chat-activity button { gap: .25rem; padding-inline: .35rem; }
 }
 @media (max-height: 560px) {
@@ -268,3 +267,6 @@
   .fx-copilot-body > .fx-copilot-transcript { min-height: 5rem; }
 }
 @media (forced-colors:active) { .effort-stops input { appearance: auto; opacity: 1; } .thought-working { color: CanvasText; } }
+
+.chat-token-note { font-size: .71rem; flex: 1 0 100%; line-height: 1.55; text-wrap: pretty; }
+.chat-ack { display: inline-block; margin-inline-end: .7rem; color: var(--text-muted); font-size: .72rem; font-weight: 500; }

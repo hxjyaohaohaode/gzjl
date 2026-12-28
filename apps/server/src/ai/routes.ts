@@ -1,3 +1,5 @@
+import { Readable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyInstance, preHandlerHookHandler } from "fastify";
 import { z } from "zod";
 import { aiEffortSchema, aiGenerationOptionsSchema, AiProviderResponseError, chatEfforts } from "@workbench/shared";
@@ -29,7 +31,7 @@ const requestSchema = z
     scope: z.enum(["self", "team"]).default("self"),
     from: z.iso.datetime({ offset: true }),
     to: z.iso.datetime({ offset: true }),
-    question: z.string().trim().min(2).max(2_000).optional(),
+    question: z.string().trim().min(1).optional(),
     effort: aiEffortSchema.optional(),
     conversationId: z.string().trim().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional(),
     pageContext: z
@@ -76,7 +78,7 @@ const settingsSchema = z
     model: z.string().trim().min(1).max(160),
     dailyRequestLimit: z.number().int().min(1).max(10_000),
     monthlyRequestLimit: z.number().int().min(1).max(300_000),
-    maxOutputTokens: z.number().int().min(128).max(16_000),
+    maxOutputTokens: z.number().pipe(z.int32().min(128)),
     generationOptions: aiGenerationOptionsSchema.optional(),
     apiKey: z.string().trim().min(8).max(2_000).optional(),
     clearApiKey: z.boolean().default(false),
@@ -141,15 +143,65 @@ export async function registerAiRoutes(
   authService: AuthService,
   authenticate: preHandlerHookHandler,
 ): Promise<void> {
+  app.get("/api/ai/work-history", { preHandler: authenticate }, async (request, reply) => {
+    const {scope,q}=z.object({scope:z.enum(["self","team"]).default("self"),
+      q:z.string().trim().max(120).default("")}).strict().parse(request.query);
+    const actor=request.auth!;
+    reply.header("cache-control","private, no-store");
+    if (scope==="team" && !isAuthorized(actor.grants,"ai.team_analysis",{scopeKind:"organization"})) {
+      return reply.code(403).send({error:"forbidden",message:"没有团队工作记忆权限。"});
+    }
+    return service.workingMemory(actor,scope,actor.timezone,q);
+  });
+
   // A member may see the available choices without reading owner-only settings.
   app.get("/api/ai/chat-capabilities", { preHandler: authenticate }, async (request) => {
     const provider = await configuration.resolveEffective(request.auth!.organizationId);
     return { efforts: provider ? chatEfforts(provider) : [] };
   });
+  // Short leases renew authentication and current scope on reconnect. Provider
+  // credentials and raw provider chunks always stay inside the worker.
+  app.get("/api/ai/jobs/:id/stream", {preHandler: authenticate}, async (request,reply)=>{
+    const {id}=z.object({id:z.uuid()}).parse(request.params);
+    const actor=request.auth!;
+    const first = await service.preview(actor,id);
+    if (!first) return reply.code(404).send({message:"会话不可用"});
+    const deltas = (request.query as {format?:string}).format === "delta";
+    async function* events(current: NonNullable<typeof first>) {
+      let previous: NonNullable<typeof first>|undefined;
+      const until = Date.now()+12000;
+      yield "retry: 350\n\n";
+      while (!reply.raw.destroyed && Date.now()<until) {
+        if (previous?.status !== current.status || previous?.attempt !== current.attempt || previous?.text !== current.text) {
+          // Reconnecting clients get a full snapshot. Only send a suffix if
+          // the same attempt grew monotonically, never across a retry.
+          const base = previous?.text;
+          const payload = deltas && base && current.text?.startsWith(base) &&
+            previous?.attempt === current.attempt && current.status === "running"
+            ? {status:current.status,attempt:current.attempt,offset:base.length,delta:current.text.slice(base.length)}
+            : current;
+          yield "data: "+JSON.stringify(payload)+"\n\n";
+        }
+        if (current.status !== "queued" && current.status !== "running") return;
+        previous = current;
+        await sleep(current.status === "queued" ? 460 : 180);
+        if (reply.raw.destroyed) return;
+        const next = await service.preview(actor,id);
+        if (!next) return;
+        current = next;
+      }
+    }
+    return reply.header("Content-Type","text/event-stream; charset=utf-8")
+      .header("Cache-Control","private, no-store, no-transform").header("X-Accel-Buffering","no")
+      .send(Readable.from(events(first)));
+  });
   app.get(
     "/api/ai/reports",
     { preHandler: authenticate },
-    async (request) => ({ items: await service.list(request.auth!) }),
+    async (request) => {
+      const q=z.object({conversation:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/).optional(),scope:z.enum(["self","team"]).optional(),offset:z.coerce.number().int().nonnegative().default(0)}).parse(request.query);
+      return {items:await service.list(request.auth!,q.conversation,q.scope,q.offset)};
+    },
   );
   app.get(
     "/api/ai/reports/:reportId",

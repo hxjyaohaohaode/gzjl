@@ -3,7 +3,7 @@ import { isAuthorized } from "../auth/authorization.js";
 
 export function aiPermissionSnapshot(actor: AnalyticsActor, scope: "self" | "team") {
   return scope === "team" ? actor.grants.filter((grant) =>
-    ["work.view_full_scope", "analytics.view_team"].includes(grant.permission),
+    ["work.view_full_scope", "analytics.view_team", "project.view_all"].includes(grant.permission),
   ) : [];
 }
 

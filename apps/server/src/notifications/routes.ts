@@ -1,6 +1,7 @@
+import { defaultNotificationCategories as notificationCategories } from "@workbench/shared";
 import { createHash } from "node:crypto";
 
-import { and, desc, eq, gt, gte, ilike, isNull, isNotNull, lt, or } from "drizzle-orm";
+import { and, desc, eq, gt, gte, ilike, isNull, isNotNull, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance, preHandlerHookHandler } from "fastify";
 import { z } from "zod";
 import type { Database } from "@workbench/db";
@@ -18,25 +19,7 @@ import type { ServerConfig } from "../config.js";
 
 const notificationParams = z.object({ notificationId: z.uuid() });
 const notificationFilter = z.object({ q: z.string().trim().max(200).optional(), from: z.iso.datetime({ offset: true }).optional(), to: z.iso.datetime({ offset: true }).optional(), read: z.enum(["read", "unread"]).optional() }).refine((value) => !value.from || !value.to || Date.parse(value.to) > Date.parse(value.from), "结束时间须晚于开始时间");
-const notificationCategories = [
-  "forgotten_work",
-  "timer_long_running",
-  "work_overlap",
-  "continuous_work_long",
-  "duration_baseline_change",
-  "short_break",
-  "project_due_soon",
-  "blocked_node_aging",
-  "approval_returned",
-  "work_submission_overdue",
-  "payroll_cutoff_pending",
-  "identity_request_result",
-  "reimbursement_result",
-  "export_ready",
-  "export_failed",
-  "ai_report_ready",
-  "ai_report_failed",
-] as const;
+
 
 const timeOfDay = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const quietHoursSchema = z.union([
@@ -71,13 +54,14 @@ const quietHoursSchema = z.union([
 export const notificationPreferenceSchema = z
   .object({
     category: z.enum(notificationCategories),
-    inAppEnabled: z.boolean(),
+    inAppEnabled: z.boolean().optional(),
     pushEnabled: z.boolean().optional(),
     emailEnabled: z.boolean().optional(),
-    quietHours: quietHoursSchema.default({}),
+    quietHours: quietHoursSchema.optional(),
     mutedUntil: z.coerce.date().nullable().optional(),
   })
   .superRefine((value, context) => {
+    if (Object.keys(value).length < 2) context.addIssue({code:"custom", message:"请选择要修改的通知偏好。"});
     if (
       value.mutedUntil &&
       (value.mutedUntil <= new Date() ||
@@ -387,20 +371,46 @@ export async function registerNotificationRoutes(
   app.get(
     "/api/notification-preferences",
     { preHandler: authenticate },
-    async (request) => ({
-      emailConfigured,
-      emailVerified: emailConfigured && Boolean(await emailCredential(request.auth!.userId)),
-      items: await db
-        .select()
-        .from(notificationPreferences)
-        .where(
-          eq(
-            notificationPreferences.membershipId,
-            request.auth!.membershipId,
-          ),
-        ),
-    }),
+    async (request) => {
+      const actor = request.auth!;
+      const [stored, credential] = await Promise.all([
+        db.select().from(notificationPreferences).where(eq(notificationPreferences.membershipId, actor.membershipId)),
+        emailCredential(actor.userId),
+      ]);
+      const defaults = { start: "02:00", end: "05:00", timeZone: actor.timezone };
+      return {
+        emailConfigured,
+        emailVerified: Boolean(credential),
+        items: notificationCategories.map(category => stored.find(item => item.category === category) ?? {
+          category, inAppEnabled: true, pushEnabled: true, emailEnabled: true, mutedUntil: null, quietHours: defaults,
+        }),
+      };
+    },
   );
+
+  app.put("/api/notification-preferences/enable-all", {
+    preHandler: [app.csrfProtection, authenticate],
+  }, async request => {
+    const actor = request.auth!;
+    const credential = await emailCredential(actor.userId);
+    const updatedAt = new Date();
+    await db.insert(notificationPreferences).values(notificationCategories.map(category => ({
+      membershipId: actor.membershipId, category,
+      quietHours: { start:"02:00", end:"05:00", timeZone:actor.timezone },
+      emailCredentialId: credential?.id ?? null,
+      emailEnabledAt: credential ? updatedAt : null, updatedAt,
+    }))).onConflictDoUpdate({
+      target:[notificationPreferences.membershipId, notificationPreferences.category],
+      set:{
+        inAppEnabled:true, pushEnabled:true, emailEnabled:true, updatedAt,
+        emailCredentialId:credential?.id ?? null,
+        emailEnabledAt:sql`CASE WHEN notification_preferences.email_enabled
+          AND notification_preferences.email_credential_id = excluded.email_credential_id
+          THEN coalesce(notification_preferences.email_enabled_at, excluded.email_enabled_at) ELSE excluded.email_enabled_at END`,
+      },
+    });
+    return {categoryCount:notificationCategories.length};
+  });
 
   app.put(
     "/api/notification-preferences/quiet-hours",
@@ -409,6 +419,7 @@ export async function registerNotificationRoutes(
       const { quietHours } = z
         .object({ quietHours: quietHoursSchema })
         .parse(request.body);
+      const credential = await emailCredential(request.auth!.userId);
       const updatedAt = new Date();
       await db
         .insert(notificationPreferences)
@@ -417,6 +428,8 @@ export async function registerNotificationRoutes(
             membershipId: request.auth!.membershipId,
             category,
             quietHours,
+            emailCredentialId: credential?.id ?? null,
+            emailEnabledAt: credential ? updatedAt : null,
             updatedAt,
           })),
         )
@@ -434,55 +447,22 @@ export async function registerNotificationRoutes(
   app.put(
     "/api/notification-preferences",
     { preHandler: [app.csrfProtection, authenticate] },
-    async (request, reply) => {
+    async (request) => {
       const input = notificationPreferenceSchema.parse(request.body);
-      const credential = input.emailEnabled && emailConfigured ? await emailCredential(request.auth!.userId) : null;
-      if (input.emailEnabled && !credential) {
-        return reply.code(409).send({
-          error: emailConfigured ? "email_verification_required" : "email_not_configured",
-          message: emailConfigured ? "请先在账号安全中验证邮箱。" : "邮件提醒尚未配置。",
-        });
-      }
-      // Other channel changes must not reset the opt-in timestamp or silently enable email.
-      const mail = input.emailEnabled === undefined ? {} : {
-        emailEnabled: input.emailEnabled,
-        emailEnabledAt: input.emailEnabled ? new Date() : null,
+      const actor = request.auth!;
+      // Store channel intent even before a device or sender is available. Delivery rechecks both.
+      const credential = input.emailEnabled === false ? undefined : await emailCredential(actor.userId);
+      const mail = {
+        emailEnabled: input.emailEnabled ?? true,
+        emailEnabledAt: credential ? new Date() : null,
         emailCredentialId: credential?.id ?? null,
       };
-      if (input.pushEnabled) {
-        if (!pushConfigured(config)) {
-          return reply.code(409).send({
-            error: "push_not_configured",
-            message: "组织尚未配置浏览器推送服务。",
-          });
-        }
-        const [subscription] = await db
-          .select({ id: pushSubscriptions.id })
-          .from(pushSubscriptions)
-          .where(
-            and(
-              eq(
-                pushSubscriptions.membershipId,
-                request.auth!.membershipId,
-              ),
-              isNull(pushSubscriptions.disabledAt),
-              or(
-                isNull(pushSubscriptions.expiresAt),
-                gt(pushSubscriptions.expiresAt, new Date()),
-              ),
-            ),
-          )
-          .limit(1);
-        if (!subscription) {
-          return reply.code(409).send({
-            error: "push_subscription_required",
-            message: "请先在当前浏览器启用推送，再开启分类推送。",
-          });
-        }
-      }
       const [preference] = await db
         .insert(notificationPreferences)
-        .values({ membershipId: request.auth!.membershipId, ...input, ...mail })
+        .values({
+          membershipId: actor.membershipId, ...input, ...mail,
+          quietHours: input.quietHours ?? { start: "02:00", end: "05:00", timeZone: actor.timezone },
+        })
         .onConflictDoUpdate({
           target: [
             notificationPreferences.membershipId,
@@ -491,9 +471,9 @@ export async function registerNotificationRoutes(
           set: {
             inAppEnabled: input.inAppEnabled,
             ...(input.pushEnabled !== undefined ? { pushEnabled: input.pushEnabled } : {}),
-            ...mail,
+            ...(input.emailEnabled !== undefined ? mail : {}),
             quietHours: input.quietHours,
-            mutedUntil: input.mutedUntil ?? null,
+            mutedUntil: input.mutedUntil,
             updatedAt: new Date(),
           },
         })
@@ -509,6 +489,7 @@ export async function registerNotificationRoutes(
       const active = await db
         .select({
           id: pushSubscriptions.id,
+          endpointHash: pushSubscriptions.endpointHash,
           createdAt: pushSubscriptions.createdAt,
           lastSuccessAt: pushSubscriptions.lastSuccessAt,
           userAgent: pushSubscriptions.userAgent,

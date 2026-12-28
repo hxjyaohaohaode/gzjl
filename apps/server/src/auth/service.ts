@@ -291,7 +291,11 @@ export class AuthService {
   }
 
   async issueEmailResetCode(email: string) {
-    const identifier = normalizeLoginIdentifier(email);
+    return this.issueResetCode(email, "email");
+  }
+
+  async issueResetCode(input: string, kind: "email" | "phone") {
+    const identifier = normalizeLoginIdentifier(input);
     return this.db.transaction(async (tx) => {
       // Serialize issuance for one verified address, also across server processes.
       const [account] = await tx.select({
@@ -299,7 +303,7 @@ export class AuthService {
         userId: users.id, membershipId: orgMemberships.id, organizationId: orgMemberships.organizationId,
       }).from(userCredentials).innerJoin(users, eq(users.id, userCredentials.userId))
         .innerJoin(orgMemberships, eq(orgMemberships.userId, users.id))
-        .where(and(eq(userCredentials.kind, "email"), isNotNull(userCredentials.verifiedAt),
+        .where(and(eq(userCredentials.kind, kind), isNotNull(userCredentials.verifiedAt),
           eq(userCredentials.normalizedIdentifier, identifier), eq(users.status, "active"), eq(orgMemberships.status, "active")))
         .for("update").limit(1);
       if (!account) return null;
@@ -330,7 +334,7 @@ export class AuthService {
       eq(verificationTokens.id, id), eq(verificationTokens.purpose, "password_reset_code"), isNull(verificationTokens.consumedAt)));
   }
 
-  async resetPassword(proof: string | { email: string; code: string }, password: string) {
+  async resetPassword(proof: string | { email: string; code: string } | { phone: string; code: string }, password: string) {
     const byCode = typeof proof !== "string";
     const result = await this.db.transaction(async (tx) => {
       const [record] = await tx.select({ token: verificationTokens, credential: userCredentials, membership: orgMemberships })
@@ -338,7 +342,8 @@ export class AuthService {
         .innerJoin(users, eq(users.id, userCredentials.userId))
         .innerJoin(orgMemberships, eq(orgMemberships.userId, userCredentials.userId))
         .where(and(
-          byCode ? and(eq(userCredentials.kind, "email"), eq(userCredentials.normalizedIdentifier, normalizeLoginIdentifier(proof.email)))
+          byCode ? and(eq(userCredentials.kind, "phone" in proof ? "phone" : "email"),
+            eq(userCredentials.normalizedIdentifier, normalizeLoginIdentifier("phone" in proof ? proof.phone : proof.email)))
             : eq(verificationTokens.tokenHash, hashOpaqueToken(proof)),
           eq(verificationTokens.purpose, byCode ? "password_reset_code" : "password_reset"),
           isNull(verificationTokens.consumedAt), gt(verificationTokens.expiresAt, new Date()),

@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { wizardStep } from "./workspace-flows.js";
 
+// A controlling worker bypasses Playwright API fixtures on WebKit. Exercise it separately below.
+test.use({ serviceWorkers: "block" });
+
 const memberId = "00000000-0000-4000-8000-000000000002";
 const roleId = "00000000-0000-4000-8000-000000000004";
 const record = (index: number) => ({ id: `00000000-0000-4000-8000-${String(index + 10).padStart(12, "0")}`, content: `界面对比工作 ${index}`, result: `已完成第 ${index} 项核对`, startAt: "2026-10-12T09:00:00+08:00", endAt: "2026-10-12T10:00:00+08:00", netSeconds: 3600, timezone: "Asia/Shanghai", source: "manual", recordKind: "fact", submissionStatus: "draft", approvalStatus: "not_requested", version: 1, visibility: "management_only", blockers: "", nextStep: "", breaks: [], projectLinks: [], primaryProjectNodeId: null, parallelWork: false });
@@ -122,14 +125,22 @@ test("AI shortcuts send directly, stay available while typing and report routes 
     submitted = route.request().postDataJSON(); await route.fulfill({ status: 202, json: { job: { id: "job" } } });
   });
   await page.goto("/ai"); const input = page.getByRole("textbox", { name: "向 AI 提问" });
-  const shortcut = page.getByRole("button", { name: "总结今日", exact: true });
-  await expect(shortcut).toBeVisible();
-  const composerHeight = await input.evaluate((element) => element.closest("form")!.clientHeight);
-  await input.fill("先整理一段新问题"); await expect(shortcut).toBeVisible();
-  expect(await input.evaluate((element) => element.closest("form")!.clientHeight)).toBe(composerHeight);
-  await input.fill(""); await page.getByRole("button", { name: "总结今日", exact: true }).click();
+  const mobile=page.viewportSize()!.width<=760;
+  const menu=page.getByRole("button",{name:"更多",exact:true});
+  const shortcut=page.getByRole("button",{name:"总结今日",exact:true});
+  const composerHeight=await input.evaluate(element=>element.closest("form")!.clientHeight);
+  await expect(mobile?menu:shortcut).toBeVisible();
+  await input.fill("先整理一段新问题");
+  await expect(mobile?menu:shortcut).toBeVisible();
+  expect(await input.evaluate(element=>element.closest("form")!.clientHeight)).toBe(composerHeight);
+  await input.fill("");
+  if(mobile)await menu.click();
+  await shortcut.click();
   await expect.poll(() => submitted).toMatchObject({ taskType: "assistant_chat", scope: "self", question: expect.stringContaining("总结今日") });
-  await page.getByRole("navigation", { name: "AI 工作区导航" }).getByRole("link", { name: "报告历史" }).click();
+  if(mobile){
+    await menu.click();
+    await page.getByRole("dialog").getByRole("link",{name:"报告历史",exact:true}).click();
+  }else await page.getByRole("navigation", { name: "AI 工作区导航" }).getByRole("link", { name: "报告历史" }).click();
   await expect(page.getByRole("heading", { name: report.title })).toBeVisible();
   await page.goto("/ai/reports/00000000-0000-4000-8000-000000000999");
   await expect(page.getByRole("heading", { name: "当前报告不可用" })).toBeVisible();
@@ -151,24 +162,31 @@ test("AI navigation retains its frame and draft while only the panel changes and
   await workspace(page);
   await page.route("**/api/ai/reports", (route) => route.request().method() === "POST" ? route.fulfill({ status: 400, json: { message: "请先配置并启用组织 AI 模型" } }) : route.fallback());
   await page.goto("/ai?conversation=retained_topic");
-  const title = await page.getByRole("heading", { name: "AI 工作洞察", exact: true }).elementHandle();
-  const nav = page.getByRole("navigation", { name: "AI 工作区导航" }), navigation = await nav.elementHandle();
+  const narrow = page.viewportSize()!.width < 1024;
+  const title = await (narrow ? page.locator(".app-topbar") : page.getByRole("heading", { name: "AI 工作洞察", exact: true })).elementHandle();
+  const nav = page.getByRole("navigation", { name: "AI 工作区导航",includeHidden:true }), navigation = await (narrow ? page.locator("#chat-toolbar-host") : nav).elementHandle();
   const frame = await page.locator(".fx-page-content").elementHandle();
   await page.getByLabel("向 AI 提问", { exact: true }).fill("切换页面仍需保留的完整提问");
-  await nav.getByRole("link", { name: "报告历史" }).click();
+  const viaMenu=async(name:string)=>{
+    if(page.viewportSize()!.width<=760 && await page.locator(".ai-chat-viewport").isVisible()){
+      await page.getByRole("button",{name:"更多",exact:true}).click();
+      await page.getByRole("dialog").getByRole("link",{name,exact:true}).click();
+    }else await nav.getByRole("link",{name,exact:true}).click();
+  };
+  await viaMenu("报告历史");
   await expect(page).toHaveURL(/conversation=retained_topic/);
   await expect(page.getByRole("heading", { name: report.title })).toBeVisible();
   expect(await title!.evaluate((element) => element.isConnected)).toBe(true);
   expect(await navigation!.evaluate((element) => element.isConnected)).toBe(true);
   expect(await frame!.evaluate((element) => element.isConnected && !element.hasAttribute("inert"))).toBe(true);
-  await nav.getByRole("link", { name: "新建分析" }).click();
+  await viaMenu("新建分析");
   await page.getByRole("button", { name: "月度回顾", exact: true }).click();
   await expect(page.locator(".fx-ai-selection")).toContainText("月度回顾");
   await page.getByRole("button", { name: "生成所选洞察" }).click();
   await expect(page.locator(".ai-compose-card").getByRole("alert")).toContainText("请先配置并启用");
   await nav.getByRole("link", { name: "对话", exact: true }).click();
   await expect(page.getByLabel("向 AI 提问", { exact: true })).toHaveValue("切换页面仍需保留的完整提问");
-  await nav.getByRole("link", { name: "新建分析" }).click();
+  await viaMenu("新建分析");
   await expect(page.getByRole("button", { name: "月度回顾", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
@@ -400,7 +418,12 @@ test("compact headers, unobstructed shortcuts and sticky browser settings at the
   await expect(page.locator(".app-topbar")).not.toHaveClass(/is-auto-hidden/);
   await page.screenshot({ path: info.outputPath("notifications.png"), scale: "css", animations: "disabled" });
   await page.goto("/ai");
-  await expect(page.locator(".app-page-actions .workspace-section-link")).toHaveCount(3);
+  if (page.viewportSize()!.width < 1024) {
+    await expect(page.locator(".app-topbar .chat-toolbar button")).toHaveCount(3);
+    await expect(page.locator(".app-page-header")).toHaveCount(0);
+  } else {
+    await expect(page.locator(".app-page-actions .workspace-section-link")).toHaveCount(3);
+  }
   await expect(page.getByLabel("向 AI 提问", { exact: true })).toBeInViewport();
   await expect(page.locator(".ai-chat-card [data-ui=card-header]")).toHaveCount(0);
   const transcript = page.locator(".ai-chat-transcript");
@@ -438,20 +461,27 @@ test("chat effort, measured usage, queue clock, folded submit and retry use actu
   const mobile = info.project.name.startsWith("mobile");
   await page.setViewportSize(mobile ? { width: 360, height: 800 } : { width: 1227, height: 889 });
   await page.route("**/api/ai/chat-capabilities", route => route.fulfill({ json: { efforts: ["low", "medium", "high", "xhigh"] } }));
-  const scope = { question: "汇总本月的投入与项目进展", conversationId: "primary", scope: "self", effort: "high" };
-  const job = { id: reportId, taskType: "assistant_chat", status: "completed", queuedAt: "2026-10-12T11:58:00+08:00", startedAt: "2026-10-12T11:58:01+08:00", completedAt: "2026-10-12T11:58:04+08:00", scope, inputTokens: 1236, outputTokens: 364, sourceSummary: { conversationHistory: [{}, {}], sources: [{}] } };
+  const scope = { question: "汇总本月的投入与项目进展", conversationId: "primary", scope: "self", effort: "high", historyPool:37,windowTokens:1000000, usageDetails:{cachedInputTokens:1010,reasoningTokens:91} };
+  const job = { id: reportId, taskType: "assistant_chat", status: "completed", queuedAt: "2026-10-12T11:58:00+08:00", startedAt: "2026-10-12T11:58:01+08:00", completedAt: "2026-10-12T11:58:04+08:00", scope, inputTokens: 1236, outputTokens: 364, sourceSummary: { historyCount:2, sourceCount:9,coverage:{computed:47,details:8} } };
   const running = { ...job, id: "active", status: "running", scope: { ...scope, question: "哪些事项还需要跟进？" }, queuedAt: "2026-10-12T11:59:59+08:00", startedAt: "2026-10-12T12:00:00+08:00", completedAt: null, inputTokens: null, outputTokens: null };
   const requests: Array<Record<string,unknown>> = [];
-  await page.route("**/api/ai/reports", route => {
+  await page.route("**/api/ai/reports**", route => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { items: [{ job: running, report: null }, { job, report: { ...report, summary: "本月已核对 3 个项目，目前有 2 项工作等待确认。" } }] } });
     requests.push(route.request().postDataJSON());
     return requests.length === 1 ? route.fulfill({ status: 400, json: { message: "发送失败，请重试" } }) : route.fulfill({ status: 202, json: { job: { id: "accepted" } } });
   });
-  await page.goto("/ai");
+  await page.goto("/ai?conversation=primary");
   await expect(page.locator(".lattice i")).toHaveCount(9);
   await page.locator(".chat-meter button").click();
   await expect(page.locator(".chat-breakdown")).toContainText("引用历史 2 轮");
   await expect(page.locator(".chat-breakdown")).toContainText(/1,?236/);
+  await expect(page.locator(".chat-meter button")).toContainText(/1,?600/);
+  await expect(page.locator(".chat-breakdown")).toContainText(/输入中缓存命中 1,?010/);
+  await expect(page.locator(".chat-breakdown")).toContainText("输出中推理 91");
+  await expect(page.locator(".chat-breakdown")).toContainText("核算 47 条 · 附明细 8 条");
+  await expect(page.locator(".chat-breakdown")).toContainText("引用历史 2 轮 / 可选 37 轮");
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  await page.screenshot({path:info.outputPath("token-receipt.png"),scale:"css",animations:"disabled"});
   const input = page.getByRole("textbox", { name: "向 AI 提问" });
   const initial = (await input.boundingBox())!.height;
   expect(initial).toBeLessThan(45);
@@ -482,7 +512,7 @@ test("chat effort, measured usage, queue clock, folded submit and retry use actu
   await expect(page.locator(".fold-send")).toHaveAttribute("data-stage", "done");
   expect(requests).toHaveLength(2);
   expect(requests[1]).toMatchObject({ effort: "high", question: "请列出下一步的任务" });
-  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("button", { name: "新建对话", exact: true }).click();
   await expect(page.getByRole("button", { name: "思考强度，默认" })).toBeVisible();
 });
 
@@ -537,19 +567,20 @@ test("glass rail commits one drag destination and leaves normal link clicks inta
   await expect(from).toHaveAttribute("aria-current", "page");
 });
 
-test("a press raises and magnifies the lens then settles, including a short tap and reduced motion", async ({ page }, info) => {
+test("a press raises the lens without moving link targets, including a short tap and reduced motion", async ({ page }, info) => {
   await workspace(page);
   await page.setViewportSize({ width: info.project.name.startsWith("mobile") ? 390 : 1227, height: 889 });
-  await page.goto("/ai");
+  const mobile=info.project.name.startsWith("mobile");
+  await page.goto(mobile?"/ai/reports":"/ai");
   const rail = page.getByRole("navigation", { name: "AI 工作区导航" });
-  const link = rail.getByRole("link").first();
+  const link = rail.getByRole("link",{name:mobile?"报告历史":"对话",exact:true});
   await expect(link).toBeVisible();
   const rect = (await link.boundingBox())!;
   const lift = () => rail.evaluate(node => Number(node.style.getPropertyValue("--lift")));
   await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
   await page.mouse.down();
   await expect.poll(lift).toBeGreaterThan(.82);
-  expect(await link.evaluate(node => parseFloat(getComputedStyle(node).scale))).toBeGreaterThan(1.08);
+  expect(await link.boundingBox()).toEqual(rect);
   expect(await rail.evaluate(node => parseFloat(node.style.getPropertyValue("--lens-h")))).toBeGreaterThan(rect.height + 8);
   await page.mouse.up();
   await expect.poll(lift).toBe(0);
@@ -592,4 +623,240 @@ test("manual entry opens with a visible spring and closes without an interactive
     const matrix = new DOMMatrixReadOnly(getComputedStyle(el).transform);
     return [matrix.a, matrix.f];
   })).toEqual([1, 0]);
+});
+
+test("chat uses the full mobile typing width, top tools, readable navigation and live usage graphics", async ({page})=>{
+  await workspace(page);
+  const stats={count:4,chats:2,unknown:0,input:300,output:100,favorite:"assistant_chat",
+    bins:[{label:0,input:200,output:80,count:3},{label:1,input:100,output:20,count:1}]};
+  await page.route("**/api/assistant/usage",route=>route.fulfill({json:{today:stats,month:{...stats,input:400},year:stats}}));
+  await page.setViewportSize({width:422,height:889});
+  await page.goto("/ai");
+  const field=page.getByLabel("向 AI 提问",{exact:true});
+  await expect(field).toBeVisible();
+  await expect(page.locator(".app-page-header")).toHaveCount(0);
+  const longQuestion="根据我的日历，列出需要核对的问题。".repeat(135);
+  await field.fill(longQuestion);
+  await expect(field).toHaveValue(longQuestion);
+  await field.fill("核对这条记录还有哪些问题，列出下一步安排。".repeat(6));
+  for(const width of [320,360,390,422,768]){
+    await page.setViewportSize({width,height:889});
+    const frame=(await page.locator(".ai-chat-input-surface").boundingBox())!;
+    const input=(await field.boundingBox())!;
+    const controls=(await page.locator(".ai-chat-compose-footer").boundingBox())!;
+    expect(input.width/frame.width).toBeGreaterThan(.90);
+    expect(input.y+input.height).toBeLessThanOrEqual(controls.y+1);
+    expect(controls.y+controls.height).toBeLessThanOrEqual((await page.locator(".app-mobile-nav").boundingBox())!.y+1);
+  }
+  await page.setViewportSize({width:422,height:889});
+  await page.getByRole("button",{name:"更多",exact:true}).click();
+  const tools = page.getByRole("dialog",{name:"更多工具"});
+  await expect(tools).toBeVisible();
+  await expect.poll(async()=>(await tools.boundingBox())?.y).toBeLessThan(80);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"对话记录",exact:true}).click();
+  await page.getByText("我的 AI 用量",{exact:false}).click();
+  await expect(page.getByRole("img",{name:"输入 400，输出 100"})).toBeVisible();
+  await page.getByRole("button",{name:"今天",exact:true}).click();
+  await expect(page.getByRole("img",{name:"输入 300，输出 100"})).toBeVisible();
+  const trend=page.getByRole("slider",{name:"查看用量趋势"});
+  await expect(trend).toHaveAttribute("aria-valuetext","1时 · 1 次 · 120 tokens");
+  await trend.press("ArrowLeft");
+  await expect(trend).toHaveAttribute("aria-valuetext","0时 · 3 次 · 280 tokens");
+  await page.keyboard.press("Escape");
+  const rail=page.getByRole("navigation",{name:"移动端主导航"});
+  await rail.getByRole("link",{name:"项目",exact:true}).click();
+  await expect(page).toHaveURL(/projects/);
+  const tab=rail.getByRole("link",{name:"今日",exact:true});
+  await tab.click();
+  await expect(page.locator(".fx-page-content")).toHaveCSS("opacity","1");
+  await expect(page.locator(".fx-page-content")).toHaveCSS("filter","none");
+  expect(await rail.locator("a svg").count()).toBe(await rail.locator("a").count());
+  expect(await rail.locator("[data-label-only]").count()).toBe(0);
+  await page.getByRole("button",{name:"打开导航",exact:true}).click();
+  await expect(page.locator(".app-nav-link svg").first()).toBeVisible();
+  expect(await page.locator(".app-nav-link [data-label-only]").count()).toBe(0);
+});
+
+test("glass chat keeps first and last messages readable across scroll, keyboard and draft changes", async ({ page }, info) => {
+  await workspace(page);
+  const conversationId = "chat_verify_scroll";
+  const turns = Array.from({length: 9}, (_, n) => ({
+    job: { id: "test-" + n, taskType:"assistant_chat", status:"succeeded", queuedAt:report.generatedAt,
+      scope: {scope:"self",conversationId,question: "第 " + (9-n) + " 轮 · 这个月的交付与之前有什么联系？"} },
+    report: {...report, summary:("先对照上次的交付记录，再检查这次修改的内容和测试结果。涉及同一模块，可以是后续维护。\n\n").repeat(6)+"第 "+(9-n)+" 轮结束。"},
+  }));
+  await page.route("**/api/ai/reports**", route => route.fulfill({json:{items:turns}}));
+  await page.goto("/ai?conversation="+conversationId);
+  const feed = page.getByRole("region", {name:"对话内容"});
+  const field = page.getByLabel("向 AI 提问",{exact:true});
+  const dock = page.locator(".ai-chat-dock");
+  await expect(feed.locator(".ai-chat-answer")).toHaveCount(turns.length);
+  const position = () => feed.evaluate(el => {
+    const box = (selector:string) => document.querySelector(selector)!.getBoundingClientRect();
+    const head = box(".app-topbar"), header = document.querySelector(".app-page-header")?.getBoundingClientRect();
+    const last = box(".ai-chat-thread > :last-child"), first = box(".ai-chat-thread > :first-child");
+    const input = box(".ai-chat-dock"), bar = box(".app-mobile-nav");
+    return {
+      top:Math.round(el.getBoundingClientRect().top),
+      bottom:Math.round(el.getBoundingClientRect().bottom),
+      screen: Math.round((visualViewport?.height ?? innerHeight)+(visualViewport?.offsetTop ?? 0)),
+      headGap:first.top-Math.max(head.bottom,header?.bottom??0),
+      footGap:input.top-last.bottom,
+      dockGap:(bar.height?bar.top:innerHeight)-input.bottom,
+      distance: el.scrollHeight-el.clientHeight-el.scrollTop,
+      pageOverflow: document.documentElement.scrollWidth-document.documentElement.clientWidth,
+    };
+  });
+  await expect.poll(async () => Math.abs((await position()).distance)).toBeLessThan(3);
+  await expect.poll(async () => (await position()).footGap).toBeGreaterThan(5);
+  const end = await position();
+  expect(Math.abs(end.top)).toBeLessThanOrEqual(2);
+  expect(Math.abs(end.bottom-end.screen)).toBeLessThanOrEqual(2);
+  expect(end.pageOverflow).toBeLessThanOrEqual(0);
+  expect(end.dockGap).toBeGreaterThan(2);
+  const baseline = (await dock.boundingBox())!;
+  await page.screenshot({path:info.outputPath("reading-end.png"),scale:"css",animations:"disabled"});
+  await feed.evaluate(el=>{el.scrollTop=0;});
+  const jump=page.getByRole("button",{name:"回到最新消息"});
+  await expect(jump).toBeVisible();
+  await expect.poll(async () => (await position()).headGap).toBeGreaterThan(3);
+  expect(Math.abs((await dock.boundingBox())!.y-baseline.y)).toBeLessThan(2);
+  await page.screenshot({path:info.outputPath("reading-start.png"),scale:"css",animations:"disabled"});
+  await field.fill("对照本月的工时和上个月已完成的功能，说明这次返修新增的工作。\n".repeat(8));
+  await expect.poll(async () => (await position()).headGap).toBeGreaterThan(3);
+  await jump.click();
+  await expect.poll(async () => Math.abs((await position()).distance)).toBeLessThan(3);
+  await expect.poll(async () => (await position()).footGap).toBeGreaterThan(5);
+  if (page.viewportSize()!.width < 1024) {
+    const original = page.viewportSize()!;
+    await field.focus();
+    await page.setViewportSize({width:original.width,height:390});
+    await expect(page.locator(".app-mobile-nav")).toBeHidden();
+    await expect.poll(async () => (await position()).footGap).toBeGreaterThan(3);
+    await expect.poll(async () => (await position()).dockGap).toBeGreaterThan(0);
+    await page.screenshot({path:info.outputPath("short-screen.png"),scale:"css",animations:"disabled"});
+    await page.setViewportSize(original);
+    await field.blur();
+    await expect(page.locator(".app-mobile-nav")).toBeVisible();
+    await expect.poll(async () => (await position()).footGap).toBeGreaterThan(3);
+  }
+});
+
+test("device push distinguishes vendor failure, retry and subscription state from category preferences", async ({page}, info) => {
+  await workspace(page);
+  const endpoint = "https://push.example.test/only-this-device";
+  await page.addInitScript(({endpoint})=>{
+    let allowed=false;
+    let registered=false;
+    let attempts=0;
+    const sub = { endpoint, unsubscribe:async()=>{registered=false;return true;},
+      toJSON:()=>({endpoint,keys:{p256dh:"p256dh",auth:"auth"}}) };
+    const registration = { active:{},pushManager:{
+      getSubscription:async()=>registered?sub:null,
+      subscribe:async()=>{
+        attempts++;
+        if(attempts<=2) throw new DOMException("Registration failed - push service error","AbortError");
+        registered=true;return sub;
+      },
+    }};
+    Object.defineProperty(navigator,"serviceWorker",{configurable:true,value:{
+      register:async()=>registration,ready:Promise.resolve(registration),getRegistration:async()=>registration,
+    }});
+    Object.defineProperty(window,"PushManager",{configurable:true,value:class{}});
+    Object.defineProperty(window,"Notification",{configurable:true,value:{
+      get permission(){return allowed?"granted":"default";},
+      requestPermission:async()=>{allowed=true; return "granted";},
+    }});
+  },{endpoint});
+  let active=false;
+  let preferenceWrites=0;
+  const calls:string[]=[];
+  const { createHash } = await import("node:crypto");
+  const hash=createHash("sha256").update(endpoint).digest("hex");
+  await page.route("**/api/notification-preferences**",route=>{
+    if(route.request().method()!=="GET")preferenceWrites++;
+    return route.fulfill({json:{items:[],emailConfigured:true,emailVerified:true}});
+  });
+  await page.route("**/api/push/configuration",route=>route.fulfill({json:{
+    available:true, publicKey:Buffer.from([4,...Array(64).fill(1)]).toString("base64url"),
+    activeSubscriptions: active?[{endpointHash:hash}]:[{endpointHash:"different-browser"}],
+  }}));
+  await page.route("**/api/push/subscriptions",route=>{
+    expect(route.request().postDataJSON().endpoint).toBe(endpoint);
+    calls.push(route.request().method());
+    active=route.request().method()==="POST";return route.fulfill({json:{}});
+  });
+  await page.goto("/notification-preferences");
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  await button("启用本设备推送").click();
+  await expect(page.getByText(/无法连接浏览器的推送服务/)).toBeVisible();
+  await expect(page.getByText(/Registration failed/i)).toHaveCount(0);
+  await expect(button("关闭本设备推送")).toHaveCount(0);
+  expect(calls).toEqual([]);
+  await page.screenshot({path:info.outputPath("push-retry.png"),scale:"css",animations:"disabled"});
+  await button("重试连接").click();
+  await expect(button("关闭本设备推送")).toBeEnabled();
+  await expect(page.getByText(/无法连接浏览器的推送服务/)).toHaveCount(0);
+  expect(calls).toEqual(["POST"]);
+  await button("关闭本设备推送").click();
+  await expect(button("启用本设备推送")).toBeEnabled();
+  expect(calls).toEqual(["POST","DELETE"]);
+  expect(preferenceWrites).toBe(0);
+});
+
+test("long team topics stay inside their columns and can be opened at every width", async({page},info)=>{
+  await workspace(page);
+  await page.route("**/api/me",async route=>{
+    await route.fulfill({json:{user:{id:"owner",membershipId:memberId,organizationId:"org",displayName:"测试负责人",timezone:"Asia/Shanghai",isOwner:true},
+      permissions:["work.view_own","work.view_full_scope","ai.team_analysis","analytics.view_team"].map(permission=>({permission,scopeKind:"organization",scopeId:null}))}});
+  });
+  const title="跨月份的原有模块交付与返修记录".repeat(13)+"_branch_"+"ABC".repeat(41);
+  const latest={id:reportId,version:1,content:title,project:"数据平台",node:"导出",date:"2026-12-26"};
+  const usual={records:15,sufficient:false,medianSeconds:6000,overnight:1,lagSeconds:50};
+  await page.route("**/api/ai/work-history**",route=>route.fulfill({json:{
+    assignments:[],records:15,windowDays:180,through:"2026-12-27",zone:"Asia/Shanghai",months:[],
+    people:[{id:"m1",name:"样例同事",recentTopics:[{name:title,count:15}],earlierTopics:[],
+      related:[],latest,from:"2026-11-15",to:latest.date,daily:{active:10,medianSeconds:10000,medianRecords:1},
+      startsByHour:Array(24).fill(1),usual,recent:usual,months:[],locked:10}],
+  }}));
+  await page.goto("/ai/memory/team");
+  const preview=page.locator(".ws-members button span");
+  await expect(preview).toContainText(title);
+  const fits=async()=>expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  for(const width of [1153,1024,390,320]){
+    await page.setViewportSize({width,height:844});
+    await fits();
+    const row=await preview.boundingBox();
+    expect(row!.height).toBeLessThan(60);
+    expect(row!.width).toBeLessThan(width);
+  }
+  await page.screenshot({path:info.outputPath("team-narrow.png"),scale:"css",animations:"disabled"});
+  await page.getByRole("button",{name:/样例同事/}).click();
+  await expect(page.locator(".ws-current .ws-ref a")).toContainText(title);
+  await fits();
+});
+
+test.describe("service worker", () => {
+  test.use({ serviceWorkers: "allow" });
+  test("installed shell activates a real worker and provides usable home screen assets", async ({page})=>{
+    const manifest=await (await page.request.get("/manifest.webmanifest")).json();
+    expect(manifest.display).toBe("standalone");
+    for(const size of [192,512]){
+      const icon=manifest.icons.find((i:{sizes:string})=>i.sizes===size+"x"+size);
+      const image=await page.request.get(icon.src);
+      expect(image.headers()["content-type"]).toContain("image/png");
+      const buffer=await image.body();
+      expect([buffer.readUInt32BE(16),buffer.readUInt32BE(20)]).toEqual([size,size]);
+    }
+    await page.goto("/login");
+    await expect(page.locator("link[rel=apple-touch-icon]")).toHaveCount(1);
+    await page.evaluate(async()=>{
+      await navigator.serviceWorker.register("/sw.js",{scope:"/"});
+    });
+    await expect.poll(()=>page.evaluate(async()=>{
+      const reg=await navigator.serviceWorker.getRegistration("/");
+      return [reg?.active?.state,reg && new URL(reg.scope).pathname];
+    })).toEqual(["activated","/"]);
+  });
 });

@@ -1,7 +1,9 @@
+import { WorkloadPanel,type Workload } from "./review-center.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Badge, Button, Card, CardContent, CardHeader } from "@workbench/ui";
+import { answerParagraphs, canonicalMarkers } from "./answer-markers.js";
 import { addDecimalAmounts, formatMoney, roundMoney, sourceHref, type FactSource } from "@workbench/shared";
 import { api } from "./api.js";
 import { getOrganizationTimezone } from "./timezone.js";
@@ -63,10 +65,10 @@ export function WorkFactContext({ id, expectedVersion, children }: { id: string;
   if (!query.data?.session || !query.data.evidenceSummary || !Array.isArray(query.data.links) || !Array.isArray(query.data.history) || !Array.isArray(query.data.neighbors) || !Array.isArray(query.data.reasons)) return <QueryFailure error={new Error("记录核对响应不完整，请重新读取；原有记录操作仍可使用。")} retry={() => void query.refetch()} />;
   const data = query.data;
   return <section className="work-fact-context" aria-label="记录核对与修复路径">
-    {data.submitter ? <div className="review-member-state"><strong>提交人：{data.submitter.displayName}</strong><small>成员唯一编号：{data.submitter.membershipId} · {data.submitter.status === "active" ? "在组织中" : "成员状态：" + data.submitter.status}</small>{data.memberWorkState ? <><p>当前计时状态：{data.memberWorkState.activeTimers.length ? data.memberWorkState.activeTimers.map((t) => ({ running: "工作计时中", paused: "已暂停", on_break: "休息中" })[t]).join("、") : "无进行中的可见计时"}</p><p>记录所属月（当前权限可见）：{Object.entries(data.memberWorkState.counts).map(([state, count]) => `${workStateLabels[state] ?? state} ${count} 条`).join("；") || "无记录"}</p></> : null}</div> : null}
-    <div className="flex flex-wrap gap-2"><Badge>{workStateLabels[data.session.approvalStatus] ?? data.session.approvalStatus}</Badge><Badge>当前 v{data.session.version}</Badge><Badge>{data.evidenceSummary.exempt ? "管理员补录 · 免证据" : `已核验证据 ${data.evidenceSummary.verified}/${data.evidenceSummary.total}`}</Badge></div>
+    {data.submitter ? <div className="review-member-state"><strong>提交人：{data.submitter.displayName}</strong><small>{data.submitter.status === "active" ? "在组织中" : "成员状态：" + data.submitter.status}</small><details><summary>成员编号</summary><small>{data.submitter.membershipId}</small></details>{data.memberWorkState ? <><p>当前计时状态：{data.memberWorkState.activeTimers.length ? data.memberWorkState.activeTimers.map((t) => ({ running: "工作计时中", paused: "已暂停", on_break: "休息中" })[t]).join("、") : "无进行中的可见计时"}</p><p>记录所属月（当前权限可见）：{Object.entries(data.memberWorkState.counts).map(([state, count]) => `${workStateLabels[state] ?? state} ${count} 条`).join("；") || "无记录"}</p></> : null}</div> : null}
+    <div className="flex flex-wrap gap-2"><Badge>{workStateLabels[data.session.approvalStatus] ?? data.session.approvalStatus}</Badge><Badge>当前 v{data.session.version}</Badge><Badge>{data.evidenceSummary.exempt ? "管理员补录 · 免证据" : `已接收材料 ${data.evidenceSummary.verified}/${data.evidenceSummary.total}`}</Badge></div>
     {expectedVersion && String(data.session.version) !== expectedVersion ? <p className="lifecycle-warning" role="alert">引用的是 v{expectedVersion}，当前已是 v{data.session.version}，请重新核对结论与记录历史。</p> : null}
-    {data.reasons.length ? <ul className="readiness-reasons">{data.reasons.map((r) => <li key={r}>{r}</li>)}</ul> : <p className="lifecycle-caption">{data.evidenceSummary.exempt ? "此记录由管理员补录并确认，无需补交证据。" : "当前证据条件已满足。审核决定仍由授权审核人依据事实作出。"}</p>}
+    {data.reasons.length ? <ul className="readiness-reasons">{data.reasons.map((r) => <li key={r}>{r}</li>)}</ul> : <p className="lifecycle-caption">{data.evidenceSummary.exempt ? "此记录由管理员补录并确认，无需补交证据。" : "这里只统计已接收的材料。链接能否打开、内容是否吻合，请查看审核轨迹。"}</p>}
     <dl className="fact-description"><div><dt>工作内容</dt><dd>{data.session.content}</dd></div><div><dt>结果</dt><dd>{data.session.result || "尚未填写"}</dd></div><div><dt>阻塞</dt><dd>{data.session.blockers || "尚未填写"}</dd></div><div><dt>下一步 / 待决定事项</dt><dd>{data.session.nextStep || "尚未填写"}</dd></div></dl>
     {data.links.length ? <div className="fact-project-links">{data.links.map((n) => <Link key={n.nodeId} to={`/projects/${n.projectId}?node=${n.nodeId}`}>{n.title} · 当前 {n.progress}% · v{n.version}{n.reportedProgress !== null ? ` · 本条报告 ${n.reportedProgress}%` : ""}</Link>)}</div> : null}
     <details><summary>相邻与重叠时段（前后一天，最多 100 条）</summary><ul className="fact-neighbors">{data.neighbors.map((n) => <li key={n.id}><Link to={`/work?record=${n.id}`}>{n.content}</Link><p>{dateLabel(n.startAt)} – {dateLabel(n.endAt)} · {workStateLabels[n.approvalStatus]}</p>{new Date(n.startAt) < new Date(data.session.endAt) && new Date(n.endAt) > new Date(data.session.startAt) ? <Badge tone="warning">时段重叠，需核对实际有效工作时间</Badge> : null}</li>)}{!data.neighbors.length ? <li>当前范围内没有相邻时段。</li> : null}</ul></details>
@@ -76,8 +78,8 @@ export function WorkFactContext({ id, expectedVersion, children }: { id: string;
   </section>;
 }
 
-export function CitedText({ text, sources = [] }: { text: string; sources?: Array<FactSource & { stale?: boolean }> | undefined }) {
-  const parts = text.split(/(\[source:[a-f0-9-]{36}\])/gi);
+export function CitedText({ text, sources = [], compact = false }: { text: string; compact?:boolean; sources?: Array<FactSource & { stale?: boolean }> | undefined }) {
+  const parts = canonicalMarkers(text).split(/(\[source:[a-f0-9-]{36}\])/gi);
   return <>{parts.map((part, index) => {
     const id = /^\[source:([a-f0-9-]{36})\]$/i.exec(part)?.[1];
     if (!id) return <span key={index}>{part}</span>;
@@ -85,16 +87,28 @@ export function CitedText({ text, sources = [] }: { text: string; sources?: Arra
     if (!source) return <span className="citation-unresolved" key={index}>［来源待核对］</span>;
     const href = sourceHref(source);
     const label = `［${source.label}${source.entityVersion ? ` · v${source.entityVersion}` : ""}${source.stale ? " · 已变化" : ""}］`;
+    if (compact) {
+      const marker = sources.indexOf(source)+1;
+      return href ? <Link key={index} className="answer-ref" to={href} title={label} aria-label={"来源 "+marker+" "+label}>{marker}{source.stale?"*":""}</Link>
+        : <span key={index} className="answer-ref" title={label}>{marker}</span>;
+    }
     return href ? <Link className="fact-citation" key={index} to={href}>{label}</Link> : <span className="fact-citation" key={index}>{label}</span>;
   })}</>;
 }
 
 export function AiFactAnswer({ reportId, text, conversationId, scope }: { reportId: string; text: string; conversationId?: string | undefined; scope?: "self" | "team" | undefined }) {
-  const query = useQuery({ queryKey: ["ai-report-detail", reportId], queryFn: () => api<{ report?: { structuredOutput?: { highlights?: string[]; risks?: string[]; suggestions?: string[] } }; stale?: boolean; sources: Array<FactSource & { stale?: boolean }> }>(`/api/ai/reports/${reportId}`) });
+  const query = useQuery({ queryKey: ["ai-report-detail", reportId], queryFn: () => api<{ job?:{sourceSummary?:{question?:string;inputTruncated?:boolean;coverage?:{computed:number;details:number;attachmentsRead:number};workload?:Workload}};report?: { structuredOutput?: { highlights?: string[]; risks?: string[]; suggestions?: string[] } }; stale?: boolean; sources: Array<FactSource & { stale?: boolean }> }>(`/api/ai/reports/${reportId}`) });
   const output = query.data?.report?.structuredOutput;
+  const scan=query.data?.job?.sourceSummary;
   const params = new URLSearchParams(); if (conversationId) params.set("conversation", conversationId); if (scope === "team") params.set("scope", "team");
-  return <><div className="fx-ai-answer-copy"><CitedText text={text} sources={query.data?.sources} /></div>
-    {output && <div className="fx-ai-answer-sections">{([["highlights", "工作事实"], ["risks", "需要留意"], ["suggestions", "下一步"]] as const).map(([key, label]) => output[key]?.length ? <section key={key}><h3>{label}</h3><ul>{output[key]!.map((line, index) => <li key={index}><CitedText text={line} sources={query.data?.sources} /></li>)}</ul></section> : null)}</div>}
+  return <><div className="fx-ai-answer-copy">
+    {answerParagraphs(text).map((line,i)=><p key={i}><CitedText compact text={line} sources={query.data?.sources} /></p>)}
+  </div>
+    {output && (!!output.highlights?.length || !!output.risks?.length || !!output.suggestions?.length) && <details className="rv rv-report"><summary>展开工作事实、待核对项与下一步</summary><div className="fx-ai-answer-sections">{([["highlights", "工作事实"], ["risks", "需要留意"], ["suggestions", "下一步"]] as const).map(([key, label]) => output[key]?.length ? <section key={key}><h3>{label}</h3><ul>{output[key]!.map((line, index) => <li key={index}><CitedText text={line} sources={query.data?.sources} /></li>)}</ul></section> : null)}</div></details>}
+    {scan?.coverage&&scan.coverage.computed>0&&<p className="lifecycle-caption">参考 {scan.coverage.details} / {scan.coverage.computed} 条明细
+      {scan.coverage.attachmentsRead>0 ? " · 文字证据 "+scan.coverage.attachmentsRead+" 份" : ""}
+      {scan.coverage.details<scan.coverage.computed ? " · 仅覆盖部分明细" : scan.inputTruncated ? " · 上下文有省略" : ""}</p>}
+    {scan?.workload&&/工时|工作量|工作时间|时长|休息|频率|作息|异常|节奏|重叠|跨天|午夜|熬夜|多久/.test(scan.question??"")&&<WorkloadPanel value={scan.workload}/>}
     {query.data?.stale ? <p className="lifecycle-warning">来源版本已变化，请重新生成并核对。</p> : null}{query.isError ? <p className="lifecycle-caption">来源暂时无法核对，请重试或打开报告查看。</p> : null}<Link className="fact-citation" to={`/ai/reports/${encodeURIComponent(reportId)}${params.size ? `?${params}` : ""}`}>查看完整来源与报告</Link></>;
 }
 

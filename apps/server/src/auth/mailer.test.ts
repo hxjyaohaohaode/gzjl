@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ServerConfig } from "../config.js";
 import { AuthDeliveryUnavailableError, AuthMailer } from "./mailer.js";
@@ -106,4 +106,26 @@ describe("credential-delivery configuration", () => {
       }).isDeliveryConfigured("email"),
     ).toBe(true);
   });
+});
+
+it("uses the scoped Aliyun PNVS reset template, rejects provider failures and never sends a link through PNVS", async () => {
+  const mailer = new AuthMailer({ ...baseConfig, SMS_PROVIDER: "aliyun", ALIYUN_SMS_ACCESS_KEY_ID: "test-id-only",
+    ALIYUN_SMS_ACCESS_KEY_SECRET: "fictional-secret-only", ALIYUN_SMS_SIGN_NAME: "测试签名" });
+  expect(mailer.canSendRecoveryCode("phone")).toBe(true);
+  expect(mailer.isDeliveryConfigured("phone")).toBe(false);
+  const mock = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ Code: "OK", Success: true }))
+    .mockResolvedValueOnce(Response.json({ Code: "Denied", Success: false }));
+  vi.stubGlobal("fetch", mock);
+  try {
+    const request = { identifier: "+8613812345678", code: "005678", expiresAt: new Date(Date.now() + 300000) };
+    await mailer.sendPasswordResetCode(request);
+    const [url, options] = mock.mock.calls[0]!;
+    expect(url).toBe("https://dypnsapi.aliyuncs.com/");
+    const body = new URLSearchParams(String(options?.body));
+    expect(body.get("TemplateCode")).toBe("100003");
+    expect(body.get("PhoneNumber")).toBe("13812345678");
+    expect(JSON.parse(body.get("TemplateParam")!)).toEqual({ code: request.code, min: "5" });
+    expect(new Headers(options?.headers).get("authorization")).toMatch(/^ACS3-HMAC-SHA256 /);
+    await expect(mailer.sendPasswordResetCode(request)).rejects.toThrow("SMS delivery not accepted");
+  } finally { vi.unstubAllGlobals(); }
 });

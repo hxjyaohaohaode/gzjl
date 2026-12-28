@@ -1,7 +1,16 @@
 import { reducedMotion } from "./motion-preference.js";
 import { GlassRail } from "./glass-rail.js";
 import { AnimatePresence, motion, useIsPresent, type HTMLMotionProps } from "motion/react";
-import { ArrowUpRight, ChevronLeft, Pause, Play, RotateCcw, Search } from "lucide-react";
+import {
+  ArrowLeftToLine,
+  ArrowUpFromDot,
+  CircleChevronLeft,
+  CirclePause,
+  Clapperboard,
+  SearchCode,
+  Send,
+  TrendingUpDown,
+} from "lucide-react";
 import { forwardRef, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@workbench/ui";
@@ -94,7 +103,7 @@ export function PulseTrend({ points, previous, label = "净工时", onSelect }: 
         </g>)}
         {cursor && pts[cursor.index] && <g className="fx-pulse-cursor"><line x1={pts[cursor.index]!.x} x2={pts[cursor.index]!.x} y1="18" y2="170" stroke="var(--accent)" strokeDasharray="3 5" opacity=".4" /><line x1="44" x2="666" y1={pts[cursor.index]!.y} y2={pts[cursor.index]!.y} stroke="var(--accent)" strokeDasharray="3 5" opacity=".2" /></g>}
       </svg>
-      <figcaption aria-live="polite">{point ? <><span>{point.date} · {visualDuration(point.seconds)}</span>{onSelect && <button type="button" onClick={() => onSelect(point.date)}>查看当日记录<ArrowUpRight size={13} /></button>}</> : "所选范围暂无工作事实"}</figcaption>
+      <figcaption aria-live="polite">{point ? <><span>{point.date} · {visualDuration(point.seconds)}</span>{onSelect && <button type="button" onClick={() => onSelect(point.date)}>查看当日记录<Send size={13} /></button>}</> : "所选范围暂无工作事实"}</figcaption>
     </figure>
     {cursor && points[cursor.index] && <FloatingReadout id={`${uid}-readout`} anchor={cursor}><strong>{points[cursor.index]!.date}</strong><p><i />{label}<b>{visualDuration(points[cursor.index]!.seconds)}</b></p><small>左右方向键逐项查看 · 回车打开对应记录</small></FloatingReadout>}
   </div>;
@@ -134,11 +143,11 @@ export function WorkHeatmap({ records, lastDay = visualDate(new Date(), getOrgan
           onKeyDown={(event) => { keyboardControl.current = true; setActive(row * 24 + column); setTooltip(null); const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -24, ArrowDown: 24 }; const delta = moves[event.key]; if (delta !== undefined) { event.preventDefault(); const next = Math.max(0, Math.min(167, row * 24 + column + delta)); event.currentTarget.closest(".fx-heat")?.querySelector<HTMLButtonElement>(`[data-cell-index="${next}"]`)?.focus(); } if (event.key === "Escape") setFixed(null); }} />)}
       </div>)}
     </div></div>}
-    <div className="fx-heat-detail"><div className="fx-heat-readout" aria-live="polite"><div><strong>{selected ? `${selected.date} · ${String(selected.hour).padStart(2, "0")}:00` : "暂无工作事实"}</strong><span>{selected?.count ?? 0} 条记录覆盖此时段 · 全天覆盖 {selectedDayRows.length} 条工作 · {selectedDayRows.filter((row) => row.result?.trim()).length} 条填写结果</span><span>悬停或方向键预览 · 点击固定 · 查看全天记录</span></div><button type="button" onClick={() => setDayDetail(selected?.date ?? lastDay)}>查看全天<ArrowUpRight size={14} /></button></div>
+    <div className="fx-heat-detail"><div className="fx-heat-readout" aria-live="polite"><div><strong>{selected ? `${selected.date} · ${String(selected.hour).padStart(2, "0")}:00` : "暂无工作事实"}</strong><span>{selected?.count ?? 0} 条记录覆盖此时段 · 全天覆盖 {selectedDayRows.length} 条工作 · {selectedDayRows.filter((row) => row.result?.trim()).length} 条填写结果</span><span>悬停或方向键预览 · 点击固定 · 查看全天记录</span></div><button type="button" onClick={() => setDayDetail(selected?.date ?? lastDay)}>查看全天<ArrowUpFromDot size={14} /></button></div>
     {selected?.records.length ? <ul className="fx-heat-records">{selected.records.slice(0, 3).map((row) => <li key={row.id}><button type="button" onClick={() => onSelect?.(row)}><span>{row.displayName ? `${row.displayName} · ` : ""}{row.content}</span><small>{row.netSeconds != null ? `整条记录 ${visualDuration(row.netSeconds)}` : "具体工时未公开"}</small></button></li>)}</ul> : <p className="fx-chart-empty">此时段没有已记录的工作。点击日期可查看当天其他时段。</p>}
     </div>
     <WorkspaceDialog open={Boolean(dayDetail)} title={`${dayDetail ?? ""} · 全天工作记录`} description="按已授权记录查看完整内容；未来计划不会计入热力。" onClose={() => setDayDetail(null)}>
-      {dayRows.length ? dayRows.map((row) => <button className="fx-day-record" type="button" key={row.id} onClick={() => { setDayDetail(null); onSelect?.(row); }}><strong>{row.content}</strong><span>{row.displayName ?? "本人记录"} · {row.netSeconds != null ? `整条记录 ${visualDuration(row.netSeconds)}` : "时长未公开"}</span><ArrowUpRight size={15} /></button>) : <p className="fx-chart-empty">当天暂无已授权的工作记录。</p>}
+      {dayRows.length ? dayRows.map((row) => <button className="fx-day-record" type="button" key={row.id} onClick={() => { setDayDetail(null); onSelect?.(row); }}><strong>{row.content}</strong><span>{row.displayName ?? "本人记录"} · {row.netSeconds != null ? `整条记录 ${visualDuration(row.netSeconds)}` : "时长未公开"}</span><TrendingUpDown size={15} /></button>) : <p className="fx-chart-empty">当天暂无已授权的工作记录。</p>}
     </WorkspaceDialog>
     {hoverCell && tooltip && mode === "heat" && !dayDetail && createPortal(<div className="fx-heat-tooltip" aria-hidden="true" style={{ left: tooltip.x, top: tooltip.y }}><strong>{hoverCell.date} · {String(hoverCell.hour).padStart(2, "0")}:00</strong><p>此时段 {hoverCell.count} 条 · 全天覆盖 {hoverDayRows.length} 条工作</p>{hoverCell.records.slice(0, 2).map((record) => <span key={record.id}>{record.content}</span>)}<small>点击格子固定读数 · 点击日期查看全天</small></div>, document.body)}
   </section>;
@@ -318,7 +327,7 @@ export function OrbitExplorer({ title, groups, placeholder = "搜索名称、成
   const centerCount = query.trim() ? matches.length : group?.count ?? rootCount ?? groups.reduce((sum, item) => sum + item.count, 0);
   const positions = items.map((item, index) => { const angle = -Math.PI / 2 + index * Math.PI * 2 / Math.max(1, items.length); return { ...item, x: 350 + Math.cos(angle) * 250, y: 235 + Math.sin(angle) * 145 }; });
   return <section className="fx-orbit-surface fx-chart-surface" data-paused={paused || reduced} aria-label={title}>
-    <header className="fx-surface-heading"><div><h2>{title}</h2><p>{help ?? "点击展开层级 · 悬停聚焦关系 · Esc 返回"}</p></div><div className="fx-chart-actions"><button type="button" onClick={() => { setPaused(false); setHover(null); setReplay((value) => value + 1); }}><RotateCcw size={13} />重播</button><button type="button" aria-pressed={paused} onClick={() => setPaused((value) => !value)}>{paused ? <Play size={13} /> : <Pause size={13} />}{paused ? "继续" : "暂停"}</button></div></header>
+    <header className="fx-surface-heading"><div><h2>{title}</h2><p>{help ?? "点击展开层级 · 悬停聚焦关系 · Esc 返回"}</p></div><div className="fx-chart-actions"><button type="button" onClick={() => { setPaused(false); setHover(null); setReplay((value) => value + 1); }}><ArrowLeftToLine size={13} />重播</button><button type="button" aria-pressed={paused} onClick={() => setPaused((value) => !value)}>{paused ? <Clapperboard size={13} /> : <CirclePause size={13} />}{paused ? "继续" : "暂停"}</button></div></header>
     <div className="fx-orbit-stage" tabIndex={0} aria-label={`${title}关系图，方向键切换节点，Esc 返回全景`} onKeyDown={(event) => {
       if (event.key === "Escape" && (group || query)) { event.preventDefault(); setHover(null); setGroupId(null); setQuery(""); setPage(1); }
       if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) {
@@ -355,7 +364,7 @@ export function OrbitExplorer({ title, groups, placeholder = "搜索名称、成
       </OrbitButton>)}</AnimatePresence>
       {!items.length && <p className="fx-orbit-no-match">没有匹配的数据，可换一个姓名、角色或关键词。</p>}
     </div>
-    <div className="fx-orbit-query"><Search size={15} /><input aria-label={`${title}查询`} type="search" value={query} placeholder={placeholder} onChange={(event) => { setHover(null); setQuery(event.target.value); setPage(1); }} /><button type="button" onClick={() => { setHover(null); setQuery(""); setGroupId(null); setPage(1); }}>重置</button></div>
-    {(group || query.trim()) && <><div className="fx-orbit-back"><Button variant="ghost" size="compact" onClick={() => { setHover(null); setGroupId(null); setQuery(""); setPage(1); }}><ChevronLeft size={14} />返回全景</Button><span>{details.length} 项真实数据</span></div><CollectionPager total={details.length} page={currentPage} onChange={(value) => { setHover(null); setPage(value); }} size={pageSize} label={`${title}结果分页`} /></>}
+    <div className="fx-orbit-query"><SearchCode size={15} /><input aria-label={`${title}查询`} type="search" value={query} placeholder={placeholder} onChange={(event) => { setHover(null); setQuery(event.target.value); setPage(1); }} /><button type="button" onClick={() => { setHover(null); setQuery(""); setGroupId(null); setPage(1); }}>重置</button></div>
+    {(group || query.trim()) && <><div className="fx-orbit-back"><Button variant="ghost" size="compact" onClick={() => { setHover(null); setGroupId(null); setQuery(""); setPage(1); }}><CircleChevronLeft size={14} />返回全景</Button><span>{details.length} 项真实数据</span></div><CollectionPager total={details.length} page={currentPage} onChange={(value) => { setHover(null); setPage(value); }} size={pageSize} label={`${title}结果分页`} /></>}
   </section>;
 }

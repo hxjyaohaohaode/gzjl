@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -86,6 +87,9 @@ describe("service probes", () => {
     writeFileSync(join(webRoot, "sw.js"), "self.addEventListener('fetch', () => undefined);");
     mkdirSync(join(webRoot, "assets"));
     writeFileSync(join(webRoot, "assets", "app-ABC123.js"), "console.log('hashed');");
+    const asset = Buffer.from("console.log('hashed');");
+    writeFileSync(join(webRoot, "assets", "app-ABC123.js.br"), brotliCompressSync(asset));
+    writeFileSync(join(webRoot, "assets", "app-ABC123.js.gz"), gzipSync(asset));
     const app = await buildApp({
       config: {
         ...config,
@@ -139,6 +143,14 @@ describe("service probes", () => {
         headers: { accept: "text/html" },
       });
 
+      for (const encoding of ["br", "gzip"]) {
+        const compressed = await app.inject({ method: "GET", url: "/assets/app-ABC123.js", headers: { "accept-encoding": encoding } });
+        expect(compressed.headers["content-encoding"]).toBe(encoding);
+        expect(compressed.headers["vary"]).toMatch(/accept-encoding/i);
+        expect(compressed.headers["content-type"]).toContain("javascript");
+        expect(compressed.rawPayload).toEqual(encoding === "br" ? brotliCompressSync(asset) : gzipSync(asset));
+      }
+      expect(hashedAsset.rawPayload).toEqual(asset);
       expect(root.statusCode).toBe(200);
       expect(setup.statusCode).toBe(200);
       expect(verifyContact.statusCode).toBe(200);

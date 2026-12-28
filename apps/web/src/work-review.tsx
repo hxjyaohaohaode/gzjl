@@ -1,4 +1,6 @@
-import { FilePenLine } from "lucide-react";
+import {
+  FilePen,
+} from "lucide-react";
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Button } from "@workbench/ui";
@@ -20,7 +22,7 @@ export function WorkReviewDraft({ from, to }: { from: string | null; to: string 
   return <>
     <div className="work-review-action">
       <div>
-        <h3><FilePenLine size={15} />本人工作回顾</h3>
+        <h3><FilePen size={15} />本人工作回顾</h3>
         <p>{from || to ? "按所选日期" : "按本月"}生成，保留状态与来源。</p>
       </div>
       <Button variant="secondary" size="compact" disabled={review.isPending} onClick={() => review.mutate()}>{review.isPending ? "生成中…" : "生成本人可校对回顾"}</Button>

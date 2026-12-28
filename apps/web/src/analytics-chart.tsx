@@ -11,7 +11,12 @@ import { CalendarComponent, DataZoomComponent, GridComponent, LegendComponent, T
 import * as echarts from "echarts/core";
 import type { EChartsCoreOption } from "echarts/core";
 import { CanvasRenderer } from "echarts/renderers";
-import { Download, Maximize2, Minimize2, RotateCcw } from "lucide-react";
+import {
+  Download,
+  Maximize2,
+  Minimize2,
+  RefreshCcw,
+} from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { chartDataRows, responsiveChartOption } from "./chart-options.js";
@@ -256,7 +261,7 @@ export default function AnalyticsChart({
       <div className="analytics-chart-tools">
         <button className="analytics-chart-tool" type="button" aria-label={`重置${ariaLabel}视图`} title="重置缩放与图例"
           onClick={() => chartRef.current?.setOption(responsiveOption(optionRef.current, container.current?.clientWidth ?? 640), { notMerge: true })}>
-          <RotateCcw aria-hidden="true" size={14} />
+          <RefreshCcw aria-hidden="true" size={14} />
         </button>
         <button
           aria-label={`下载${ariaLabel}图片`}

@@ -1,9 +1,12 @@
+import { StreamingReply } from "./streaming-reply.js";
+import { HouseHeart, Clock11, FolderGit, ChartLine, WalletMinimal, BadgeDollarSign } from "lucide-react";
+import { chatRange } from "./chat-range.js";
 import { ChatActivity, PromptBar } from "./chat-controls.js";
 import { useChatEffort } from "./use-chat-effort.js";
 import type { AiEffort } from "@workbench/shared";
 import { AnimatePresence } from "motion/react";
 import { FloatingPanel, SidePanel } from "./motion-surfaces.js";
-import { GlassRail } from "./glass-rail.js";
+import { GlassRail, GlassSidebar } from "./glass-rail.js";
 import { AiFactAnswer } from "./lifecycle-workbench.js";
 import { workspacePage } from "./workspace-pages.js";
 import { WorkspaceTransition } from "./workspace-transition.js";
@@ -13,9 +16,12 @@ import { pageSlice, shiftVisualDay } from "./work-visualization-model.js";
 import { getOrganizationTimezone, zonedInputToDate } from "./timezone.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlarmClockCheck,
   ArrowUpRight,
   Bell,
+  BellDot,
   Bot,
+  BrainCircuit,
   BriefcaseBusiness,
   CalendarDays,
   ChartNoAxesCombined,
@@ -23,20 +29,28 @@ import {
   Clock3,
   Crown,
   FileCheck2,
+  FileInput,
   FolderKanban,
+  GalleryVerticalEnd,
+  Gem,
   Home,
   LayoutGrid,
   LogOut,
   Menu,
+  MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
-  RotateCcw,
+  PanelRightClose,
+  PenLine,
   ReceiptText,
-  Search,
+  RotateCcw,
+  ScanSearch,
+  SearchCheck,
   Settings,
   ShieldCheck,
+  Sparkles,
   Users,
+  Wallet,
   X,
   Zap,
 } from "lucide-react";
@@ -131,6 +145,7 @@ interface CopilotReportRecord {
     outputTokens?: number | null;
     sourceSummary?: { conversationHistory?: unknown[]; inputTruncated?: boolean; sources?: unknown[] };
     scope: {
+      chatMode?: string;
       effort?: AiEffort;
       scope: "self" | "team";
       question?: string;
@@ -314,6 +329,13 @@ const navigation: NavigationItem[] = [
     section: "workspace",
   },
   {
+    label: "资料空间",
+    shortLabel: "资料",
+    to: "/library",
+    icon: GalleryVerticalEnd,
+    section: "workspace",
+  },
+  {
     label: "数据分析",
     shortLabel: "分析",
     to: "/analytics",
@@ -347,7 +369,7 @@ const navigation: NavigationItem[] = [
     label: "工时提交规则",
     shortLabel: "提交规则",
     to: "/organization/work-policy",
-    icon: Settings,
+    icon: AlarmClockCheck,
     section: "management",
     ownerOnly: true,
   },
@@ -355,7 +377,7 @@ const navigation: NavigationItem[] = [
     label: "AI 模型配置",
     shortLabel: "模型配置",
     to: "/ai/settings",
-    icon: Bot,
+    icon: BrainCircuit,
     section: "management",
     ownerOnly: true,
   },
@@ -371,7 +393,7 @@ const navigation: NavigationItem[] = [
     label: "导入工时",
     shortLabel: "导入",
     to: "/imports",
-    icon: FileCheck2,
+    icon: FileInput,
     section: "management",
     organizationPermission: "import.scope",
   },
@@ -379,7 +401,7 @@ const navigation: NavigationItem[] = [
     label: "我的薪资",
     shortLabel: "薪资",
     to: "/payroll",
-    icon: CircleDollarSign,
+    icon: Wallet,
     section: "personal",
     permission: "payroll.view_own",
   },
@@ -402,7 +424,7 @@ const navigation: NavigationItem[] = [
     label: "通知设置",
     shortLabel: "通知",
     to: "/notification-preferences",
-    icon: Bell,
+    icon: BellDot,
     section: "personal",
   },
 ];
@@ -535,6 +557,10 @@ export function AppShell({
       ),
     [me],
   );
+  const mobileGlyphs = new Map([
+    ["/", HouseHeart], ["/work", Clock11], ["/projects", FolderGit],
+    ["/analytics", ChartLine], ["/payroll", WalletMinimal], ["/payroll-management", BadgeDollarSign],
+  ]);
   const mobileNavigation = ["/", "/work", "/projects", "/analytics", hasOrganizationGrant(me, "payroll.configure") ? "/payroll-management" : "/payroll"]
     .map((path) => visibleNavigation.find((item) => item.to === path))
     .filter((item): item is NavigationItem => Boolean(item));
@@ -591,9 +617,6 @@ export function AppShell({
   const copilotChoice = useChatEffort(pageCopilot.conversationId, contextOpen);
   const sendCopilot = useMutation({
     mutationFn: (input: { question: string; conversationId: string }) => {
-      const to = new Date();
-      to.setSeconds(0, 0);
-      to.setMinutes(Math.floor(to.getMinutes() / 5) * 5);
       return api("/api/ai/reports", {
         method: "POST",
         body: {
@@ -606,8 +629,7 @@ export function AppShell({
             area: pageCopilot.area,
             ...(pageCopilot.entityId ? { entityId: pageCopilot.entityId } : {}),
           },
-          from: new Date(to.getTime() - 31 * 86_400_000).toISOString(),
-          to: to.toISOString(),
+          ...chatRange(input.question),
         },
       });
     },
@@ -801,14 +823,14 @@ export function AppShell({
             onClick={openCommand}
             type="button"
           >
-            <Search size={16} />
+            <ScanSearch size={16} />
             <span className="flex-1">搜索工作台</span>
             <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px]">
               ⌘ K
             </kbd>
           </button>
         </div>
-        <nav className="relative z-[1] flex-1 overflow-y-auto px-3 pb-4">
+        <GlassSidebar className="relative z-[1] flex-1 overflow-y-auto px-3 pb-4">
           {(["workspace", "management", "personal"] as const).map((section) => {
             const items = visibleNavigation.filter(
               (item) => item.section === section,
@@ -831,7 +853,7 @@ export function AppShell({
                             isActive && "app-nav-link--active",
                           )
                         }
-                        end={item.to === "/" || item.to === "/organization"}
+                        end={item.to === "/" || item.to === "/organization" || (item.to === "/ai" && location.pathname.startsWith("/ai/settings"))}
                         key={item.to}
                         onClick={() => setSidebarOpen(false)}
                         title={item.label}
@@ -840,9 +862,8 @@ export function AppShell({
                         {({ isActive }) => (
                           <>
                             <Icon
-                              className="transition-transform group-hover:scale-105"
-                              size={17}
-                              strokeWidth={isActive ? 2.4 : 1.9}
+                              size={19}
+                              strokeWidth={isActive ? 2.2 : 1.85}
                             />
                             <span className="app-nav-link-label">
                               {item.label}
@@ -856,7 +877,7 @@ export function AppShell({
               </div>
             );
           })}
-        </nav>
+        </GlassSidebar>
         <div className="relative z-[1] border-t border-white/10 p-3">
           <div className="app-user-card flex items-center gap-3 rounded-xl px-3 py-3">
             <div className="app-user-avatar grid size-8 place-items-center rounded-full text-xs font-bold">
@@ -986,6 +1007,7 @@ export function AppShell({
               <PanelLeftClose size={18} />
             )}
           </Button>
+          <div id="chat-toolbar-host" />
           <div className="app-breadcrumb hidden items-center gap-2 text-xs font-medium text-[var(--text-muted)] md:flex" aria-label="当前位置">
             <span className="grid size-7 place-items-center rounded-lg bg-[var(--surface-subtle)] text-[var(--accent-strong)]">
               <LayoutGrid size={15} />
@@ -999,7 +1021,7 @@ export function AppShell({
             onClick={openCommand}
             type="button"
           >
-            <Search size={16} />
+            <SearchCheck size={16} />
             <span className="flex-1">快速打开页面</span>
             <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 text-[10px]">
               Ctrl K
@@ -1029,7 +1051,7 @@ export function AppShell({
                   size="icon"
                   variant="ghost"
                 >
-                  <Crown className="text-[var(--warning)]" size={18} />
+                  <Gem className="text-[var(--warning)]" size={18} />
                 </Button>
               </>
             ) : null}
@@ -1049,13 +1071,13 @@ export function AppShell({
               onClick={() => navigate("/work")}
               size="compact"
             >
-              <Plus size={15} />
+              <PenLine size={15} />
               记录工作
             </Button>
             <div className="utility-buttons" role="group" aria-label="快捷工具"
               onKeyDown={event => {
                 if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-                const buttons = [...event.currentTarget.querySelectorAll("button")];
+                const buttons = [...event.currentTarget.querySelectorAll("button")].filter(button=>button.getClientRects().length>0);
                 const at = buttons.findIndex(button => button === event.target);
                 const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
                   : (at + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
@@ -1076,7 +1098,7 @@ export function AppShell({
               size="icon"
               variant="ghost"
             >
-              <Bot size={18} />
+              <MessagesSquare size={18} />
             </Button>
             <span className="relative">
               <Button
@@ -1322,7 +1344,7 @@ export function AppShell({
               size="compact"
               variant="ghost"
             >
-              <X size={16} />
+              <PanelRightClose size={16} />
             </Button>
           </div>
           <div className="fx-copilot-body mt-5 flex flex-col">
@@ -1365,7 +1387,8 @@ export function AppShell({
                     </div>
                     <div className="max-w-[94%] rounded-2xl rounded-bl-md bg-[var(--surface-subtle)] px-3 py-2.5 text-sm leading-6">
                       <ChatActivity key={item.job.status} job={item.job} answered={!!item.report} />
-                      {(item.report ? <AiFactAnswer reportId={item.report.id} text={item.report.summary} conversationId={pageCopilot.conversationId} scope={contextScope} /> : null) ??
+                      {!item.report && ["running", "queued"].includes(item.job.status) && <StreamingReply jobId={item.job.id}/> }
+                      {(item.report ? item.job.scope.chatMode==="local" ? <span>{item.report.summary}</span> : <AiFactAnswer reportId={item.report.id} text={item.report.summary} conversationId={pageCopilot.conversationId} scope={contextScope} /> : null) ??
                         (item.job.status === "failed"
                           ? item.job.errorSummary || "本次回答生成失败。"
                           : item.job.status === "cancelled"
@@ -1393,7 +1416,7 @@ export function AppShell({
               ) : (
                 <div className="py-5 text-center">
                   <div className="mx-auto grid size-10 place-items-center rounded-xl bg-[var(--accent-soft)] text-[var(--accent-strong)]">
-                    <Bot size={19} />
+                    <Sparkles size={19} />
                   </div>
                   <p className="mt-3 text-sm text-[var(--text-muted)]">
                     直接询问当前页面中的工作事实。
@@ -1418,7 +1441,7 @@ export function AppShell({
               className="mt-3"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (contextQuestion.trim().length >= 2 && !sendCopilot.isPending) sendCopilot.mutate({ question: contextQuestion, conversationId: pageCopilot.conversationId });
+                if (contextQuestion.trim().length && !sendCopilot.isPending) sendCopilot.mutate({ question: contextQuestion, conversationId: pageCopilot.conversationId });
               }}
             >
               <PromptBar label="向页面 AI 提问" question={contextQuestion} onChange={setContextQuestion}
@@ -1463,7 +1486,7 @@ export function AppShell({
         }}
       >
         {mobileNavigation.map((item) => {
-          const Icon = item.icon;
+          const Icon = mobileGlyphs.get(item.to) ?? item.icon;
           return (
             <NavLink
               className={({ isActive }) =>
@@ -1481,7 +1504,7 @@ export function AppShell({
               {({ isActive }) => (
                 <>
                   <span className="grid place-items-center">
-                    <Icon size={20} strokeWidth={isActive ? 2.4 : 1.9} />
+                    <Icon size={23} strokeWidth={isActive ? 2.25 : 1.85} />
                   </span>
                   <span>{item.shortLabel}</span>
                 </>

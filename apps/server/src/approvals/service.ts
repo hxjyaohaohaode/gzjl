@@ -1,10 +1,12 @@
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { enqueue, currentCase, resolveCase, validateResolution, type Automatic, evidenceFor, evidenceFingerprint } from "../review/lifecycle.js";
 import type { Database } from "@workbench/db";
 import {
   attachmentLinks,
   attachments,
   approvalActions,
   approvalRequests,
+  reviewCases,
   auditLogs,
   orgMemberships,
   users,
@@ -77,6 +79,11 @@ export class ApprovalService {
     const candidates = await this.db
       .select({
         request: approvalRequests,
+        reviewRound: reviewCases.round,
+        reviewState: reviewCases.state,
+        reviewOrigin: sql<string | null>`${reviewCases.facts}->>'origin'`,
+        previousReason: sql<string | null>`${reviewCases.facts}->>'previousReason'`,
+        changedFields: sql<string[]>`coalesce((select jsonb_agg(v->>'field') from jsonb_array_elements(${reviewCases.facts}->'changes') v), '[]'::jsonb)`,
         session: workSessions,
         requesterOrgUnitId: orgMemberships.orgUnitId,
         displayName: users.displayName,
@@ -90,12 +97,23 @@ export class ApprovalService {
           eq(approvalRequests.entityId, workSessions.id),
         ),
       )
+      .leftJoin(reviewCases, and(
+        eq(reviewCases.organizationId, approvalRequests.organizationId),
+        eq(reviewCases.kind, "work_session"),
+        eq(reviewCases.entityId, workSessions.id),
+        eq(reviewCases.requestId, approvalRequests.id),
+        eq(reviewCases.version, workSessions.version),
+      ))
       .innerJoin(orgMemberships, eq(orgMemberships.id, workSessions.membershipId))
       .innerJoin(users, eq(users.id, orgMemberships.userId))
       .where(
         and(
           eq(approvalRequests.organizationId, actor.organizationId),
           eq(approvalRequests.status, "pending"),
+          // Legacy requests may point at an already locked source with a
+          // separate correction. Keep the authorized request discoverable.
+          or(isNull(reviewCases.id), and(eq(workSessions.approvalStatus, "pending_review"),
+            eq(workSessions.submissionStatus, "submitted"))),
           eq(workSessions.recordKind, "fact"),
           isNull(workSessions.deletedAt),
           ne(approvalRequests.requestedBy, actor.membershipId),
@@ -166,9 +184,13 @@ export class ApprovalService {
     requestId: string,
     decision: "approved" | "returned",
     reason?: string,
+    options: {restore?: boolean; expectedVersion?: number|undefined; resume?: boolean; automatic?: Automatic} = {},
   ) {
     const reviewable = await this.loadReviewable(actor, requestId);
-    if (reviewable.request.status !== "pending") throw new ApprovalConflictError();
+    const restore=!!options.restore;
+    const automatic=options.automatic;
+    if (reviewable.request.status !== (restore?"returned":"pending") || (options.expectedVersion!==undefined&&options.expectedVersion!==reviewable.session.version) ||
+        reviewable.session.deletedAt || reviewable.session.lockedAt || (restore && (!reason?.trim() || !options.expectedVersion))) throw new ApprovalConflictError();
     if (decision === "returned" && (!reason || reason.trim().length < 2)) {
       throw new ApprovalConflictError("退回时必须填写明确原因。")
     }
@@ -203,6 +225,20 @@ export class ApprovalService {
 
     return this.db.transaction(async (tx) => {
       await lockPayrollInputs(tx, actor.organizationId);
+      const [locked]=await tx.select().from(workSessions).where(and(eq(workSessions.id,reviewable.session.id),
+        eq(workSessions.version,reviewable.session.version),isNull(workSessions.deletedAt),isNull(workSessions.lockedAt))).for("update");
+      if(!locked) throw new ApprovalConflictError();
+      let row=await currentCase(tx,actor.organizationId,"work_session",locked.id);
+      if(!row && !restore && !automatic) row=await enqueue(tx,"work_session",locked,requestId,true);
+      if(!row||row.requestId!==requestId)throw new ApprovalConflictError();
+      await validateResolution(tx,row,locked,restore,automatic);
+      const proof=await evidenceFor(tx,actor.organizationId,"work_session",locked.id);
+      if(decision==="approved"&&!proof.some(r=>r.status==="available"))throw new ApprovalConflictError("证据已失效。");
+      if(restore||decision==="approved"){
+        const [closed]=await tx.select().from(payPeriods).where(and(eq(payPeriods.organizationId,actor.organizationId),
+          inArray(payPeriods.status,["locked","settled"]),sql`${payPeriods.startsAt} < ${locked.endAt} and ${payPeriods.endsAt} > ${locked.startAt}`));
+        if(closed)throw new ApprovalConflictError("结算周期已锁定，请走差额更正。");
+      }
       const [breaks, projectLinks] = await Promise.all([
         tx
           .select()
@@ -220,11 +256,11 @@ export class ApprovalService {
       };
       const [request] = await tx
         .update(approvalRequests)
-        .set({ status: decision, resolvedAt: new Date() })
+        .set({ status: options.resume?"cancelled":decision, resolvedAt: new Date() })
         .where(
           and(
             eq(approvalRequests.id, requestId),
-            eq(approvalRequests.status, "pending"),
+            eq(approvalRequests.status, restore?"returned":"pending"),
           ),
         )
         .returning();
@@ -232,8 +268,9 @@ export class ApprovalService {
       const [session] = await tx
         .update(workSessions)
         .set(
-          decision === "approved"
+          options.resume?{approvalStatus:"pending_review",submissionStatus:"submitted",version:locked.version+1,updatedAt:new Date()}:decision === "approved"
             ? {
+                submissionStatus:"submitted",
                 approvalStatus: "approved",
                 version: reviewable.session.version + 1,
                 updatedAt: new Date(),
@@ -248,7 +285,7 @@ export class ApprovalService {
         .where(
           and(
             eq(workSessions.id, request.entityId),
-            eq(workSessions.approvalStatus, "pending_review"),
+            eq(workSessions.approvalStatus, restore?"returned":"pending_review"),
             eq(workSessions.recordKind, "fact"),
             eq(workSessions.version, reviewable.session.version),
           ),
@@ -256,25 +293,38 @@ export class ApprovalService {
         .returning();
       if (!session) throw new ApprovalConflictError("关联工时已不在待审核状态。")
       const afterSnapshot = { ...session, breaks, projectLinks };
+      const human=automatic?null:actor.membershipId;
+      let activeRequest=request;
+      if(options.resume){
+        const [replacement]=await tx.insert(approvalRequests).values({organizationId:actor.organizationId,entityType:"work_session",entityId:session.id,
+          entityVersion:String(session.version),requestedBy:session.membershipId,assignedReviewerId:request.assignedReviewerId,anomalyFlags:session.anomalyFlags}).returning();
+        activeRequest=replacement!;
+        await enqueue(tx,"work_session",session,activeRequest.id,true);
+      }
+      await resolveCase(tx,session,{...row,evidenceKey:evidenceFingerprint(proof)},options.resume?"restored":decision,reason??"",!!automatic);
+      if(options.resume){
+        // The replacement stays under human control even when automatic review is enabled.
+        await tx.update(reviewCases).set({state:"manual"}).where(eq(reviewCases.requestId,activeRequest.id));
+      }
       await tx.insert(workSessionVersions).values({
         workSessionId: session.id,
         version: session.version,
         snapshot: afterSnapshot,
-        changeReason: decision === "approved" ? "approval_approved" : "approval_returned",
-        changedBy: actor.membershipId,
+        changeReason: options.resume?"approval_restored":decision === "approved" ? "approval_approved" : "approval_returned",
+        changedBy: human, automationCaseId:automatic?.caseId,
       });
       await tx.insert(approvalActions).values({
         approvalRequestId: request.id,
-        actorMembershipId: actor.membershipId,
-        action: decision,
+        actorMembershipId: human, automationCaseId:automatic?.caseId,
+        action: options.resume?"cancelled":decision, metadata:{replacement:activeRequest.id,restore},
         reason,
         beforeSnapshot,
         afterSnapshot,
       });
       await tx.insert(auditLogs).values({
         organizationId: actor.organizationId,
-        actorMembershipId: actor.membershipId,
-        action: `approval.${decision}`,
+        actorMembershipId: human,
+        action: options.resume?"approval.restored":`approval.${decision}`,
         entityType: "approval_request",
         entityId: request.id,
         before: { request: reviewable.request, session: beforeSnapshot },
@@ -287,9 +337,9 @@ export class ApprovalService {
         entityType: "work_session",
         entityId: session.id,
         entityVersion: session.version,
-        payload: { change: decision === "approved" ? "approved" : "returned" },
+        payload: { change: options.resume?"restored":decision },
       });
-      return { request, session: afterSnapshot };
+      return { request:activeRequest, session: afterSnapshot };
     });
   }
 
@@ -368,6 +418,7 @@ export class ApprovalService {
         after: afterSnapshot,
         reason,
       });
+      await enqueue(tx,"work_session",session,requestId,true);
       return afterSnapshot;
     });
   }

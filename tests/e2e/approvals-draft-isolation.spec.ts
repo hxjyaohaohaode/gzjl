@@ -18,7 +18,7 @@ test("completing one approval preserves another request's open review note", asy
   let release: (() => void) | undefined;
   await page.route("**/api/approvals?**", (route) => route.fulfill({ json: { items: finished ? [item("B")] : [item("A"), item("B")] } }));
   await page.route("**/api/approvals/A/decision", async (route) => {
-    expect(route.request().postDataJSON()).toEqual({ decision: "approved" });
+    expect(route.request().postDataJSON()).toEqual({ decision: "approved", expectedVersion: 2 });
     await new Promise<void>((resolve) => { release = resolve; });
     finished = true;
     await route.fulfill({ json: { success: true } });

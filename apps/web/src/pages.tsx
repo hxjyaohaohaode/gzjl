@@ -1,10 +1,21 @@
-import { BrandMark } from "./brand-mark.js";
+import type { ReviewIntake } from "@workbench/shared";
+import { StreamingReply } from "./streaming-reply.js";
+import { createPortal } from "react-dom";
+import { ListRestart, MessageCirclePlus, Ellipsis } from "lucide-react";
+import { useChatToolbar } from "./use-chat-toolbar.js";
+import { submissionLabel } from "./review-utils.js";
+import { ReviewCenter,ReviewSettings,WorkHint,WorkloadPanel,type Workload } from "./review-center.js";
+import { useTopics } from "./review-utils.js";
+import { Planner,History } from "./assistant.js";
+import { AuthFrame, fieldClass, textAreaClass, PasswordInput } from "./entry-access.js";
+export { LoginPage, PasswordResetRequestPage } from "./entry-access.js";
 import { reducedMotion } from "./motion-preference.js";
 import { CompactDisclosure, CollectionPager, StepForm, WorkspaceDialog } from "./reference-primitives.js";
 import { pageSlice, visualDate } from "./work-visualization-model.js";
 import { WorkSwimlane } from "./reference-charts.js";
 import { HomePulse, PersonalWorkHeatmap, WorkspacePaths } from "./workspace-insights.js";
 import { RegionTransition } from "./workspace-transition.js";
+import { chatRange } from "./chat-range.js";
 import { ChatActivity, PromptBar } from "./chat-controls.js";
 import { useChatEffort } from "./use-chat-effort.js";
 import type { AiEffort } from "@workbench/shared";
@@ -23,44 +34,108 @@ import { WorkProgressReporter } from "./work-progress-reporter.js";
 import { PayrollPeriodList } from "./payroll-period-list.js";
 import { latestPeriodRuns, settlementState } from "./payroll-period-model.js";
 import { useWorkspaceDraft } from "./workspace-draft.js";
+import { GlassRail } from "./glass-rail.js";
 import { WorkspaceNavigation } from "./workspace-navigation.js";
 import { ParticleField } from "./particle-field.js";
 import { PageHeader, Field, EmptyState, ErrorMessage, LoadingBlock } from "./workspace-primitives.js";
 export { PageHeader, Field, EmptyState, ErrorMessage, LoadingBlock } from "./workspace-primitives.js";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { EChartsCoreOption } from "echarts/core";
 import {
-  AlertCircle,
+  AlarmClock,
+  ArrowBigRight,
   ArrowLeft,
-  ArrowUpRight,
-  Bot,
-  CalendarDays,
-  ChartNoAxesCombined,
-  Check,
-  ChevronRight,
-  CircleDollarSign,
-  Clock3,
-  Crown,
-  Download,
+  MousePointerClick,
+  BadgeAlert,
+  BadgeCheck,
+  BadgePlus,
+  Banknote,
+  BookOpenCheck,
+  BookPlus,
+  BotMessageSquare,
+  Brain,
+  Calendar1,
+  CalendarFold,
+  CalendarHeart,
+  CalendarMinus,
+  CalendarPlus,
+  CalendarSync,
+  ChartColumnIncreasing,
+  ChartSpline,
+  CheckCheck,
+  CircleArrowOutUpRight,
+  CircleArrowRight,
+  CircleCheckBig,
+  CirclePlay,
+  ClipboardCheck,
+  ClipboardList,
+  ClipboardPlus,
+  Clock8,
+  Clock9,
+  Coins,
+  DownloadCloud,
   ExternalLink,
-  Eye,
-  EyeOff,
-  FileCheck2,
+  FileBadge,
+  FileCheck,
+  FilePlus2,
+  FileSymlink,
   FileText,
-  FolderKanban,
-  KeyRound,
+  FileUp,
+  Files,
+  Folder,
+  FolderArchive,
+  FolderCheck,
+  FolderClock,
+  FolderClosed,
+  FolderDot,
+  FolderPlus,
+  FolderSearch,
+  Folders,
+  Group,
+  HandCoins,
+  History as RecordHistory,
+  KeySquare,
+  ListCheck,
+  ListChecks,
+  ListPlus,
   ListTodo,
+  LockKeyhole,
+  LockKeyholeOpen,
+  MessageCircleMore,
+  MessageSquareQuote,
+  MessageSquareText,
+  MoveRight,
+  Navigation,
+  NotebookPen,
+  OctagonAlert,
+  Orbit,
   Paperclip,
   Pause,
   Play,
-  Plus,
-  RotateCcw,
-  Sparkles,
-  Settings2,
+  PlaySquare,
+  RefreshCcwDot,
+  RefreshCw,
+  RotateCcwKey,
+  RotateCcwSquare,
+  ScanFace,
+  ShieldAlert,
+  SlidersHorizontal,
   Square,
+  SquareArrowOutUpRight,
+  SquareArrowRight,
+  SquareArrowUpRight,
+  SquareCheckBig,
+  StepForward,
+  TableProperties,
+  TimerOff,
   TimerReset,
-  Users,
+  TrendingUp,
+  Undo2,
   UserPlus,
+  UserRoundPlus,
+  UserRoundSearch,
+  UserStar,
+  View,
 } from "lucide-react";
 import {
   Component,
@@ -72,7 +147,6 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type InputHTMLAttributes,
   type ReactNode,
 } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -83,8 +157,6 @@ import {
   ApiError,
   hasGrant,
   hasOrganizationGrant,
-  notifySessionChanged,
-  resetCsrfToken,
   type Me,
 } from "./api.js";
 import { readableForeground } from "./color.js";
@@ -101,57 +173,17 @@ import {
   toZonedInputValue,
   zonedInputToDate,
 } from "./timezone.js";
-import {
-  currentBrowserPushSubscription,
-  disableCurrentBrowserPush,
-  enableCurrentBrowserPush,
-  pushBrowserSupported,
-  type PushConfiguration,
-} from "./push-client.js";
+import { DevicePush } from "./device-push.js";
 
-export const fieldClass =
-  "min-h-11 w-full rounded-xl border border-transparent bg-[var(--surface-subtle)] px-3 text-sm text-[var(--text)] outline-none transition focus:border-[var(--accent)] focus:bg-[var(--surface)] focus:ring-2 focus:ring-[var(--accent-soft)]";
-export const textAreaClass = `${fieldClass} min-h-28 py-3`;
-
-export function PasswordInput({
-  className = fieldClass,
-  inputLabel,
-  ...props
-}: Omit<InputHTMLAttributes<HTMLInputElement>, "type"> & {
-  inputLabel: string;
-}) {
-  const [visible, setVisible] = useState(false);
-  return (
-    <div className="relative">
-      <input
-        {...props}
-        aria-label={inputLabel}
-        className={`${className} pr-12`}
-        type={visible ? "text" : "password"}
-      />
-      <span
-        aria-label={visible ? "隐藏输入内容" : "显示输入内容"}
-        className="absolute inset-y-0 right-1 grid w-10 place-items-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface)] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-        onClick={(event) => {
-          event.preventDefault();
-          setVisible((current) => !current);
-        }}
-        onKeyDown={(event) => {
-          if (event.key !== "Enter" && event.key !== " ") return;
-          event.preventDefault();
-          setVisible((current) => !current);
-        }}
-        role="button"
-        tabIndex={0}
-      >
-        {visible ? <EyeOff size={17} /> : <Eye size={17} />}
-      </span>
-    </div>
-  );
-}
 const browserTimezone =
   Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Shanghai";
-const AnalyticsChartLazy = lazy(() => import("./analytics-chart.js"));
+async function retryModule<T>(read:()=>Promise<T>){
+  try{return await read();}catch(error){
+    if(!navigator.onLine||!(/fetch|import|load|module|chunk/i.test(String(error))))throw error;
+    await new Promise(resolve=>setTimeout(resolve,400));return read();
+  }
+}
+const AnalyticsChartLazy = lazy(() => retryModule(()=>import("./analytics-chart.js")));
 const ProjectCanvasLazy = lazy(() => import("./project-canvas.js"));
 class AnalyticsChartBoundary extends Component<
   { children: ReactNode },
@@ -172,7 +204,7 @@ class AnalyticsChartBoundary extends Component<
       return (
         <div className="grid min-h-64 place-items-center rounded-xl bg-[var(--surface-subtle)] p-6 text-center">
           <div>
-            <AlertCircle className="mx-auto text-[var(--danger)]" />
+            <OctagonAlert className="mx-auto text-[var(--danger)]" />
             <p className="mt-3 font-bold">图表暂时无法加载</p>
             <p className="mt-1 text-sm text-[var(--text-muted)]">其他数据仍可正常查看，刷新页面可重试。</p>
           </div>
@@ -356,148 +388,6 @@ function useChartPalette() {
   }, []);
   return palette;
 }
-export function LoginPage() {
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const [identifier, setIdentifier] = useState("");
-  const [password, setPassword] = useState("");
-  const [challengeToken, setChallengeToken] = useState("");
-  const [code, setCode] = useState("");
-  const enterWorkspace = async () => {
-    resetCsrfToken();
-    queryClient.removeQueries({
-      predicate: (query) => query.queryKey[0] !== "me",
-    });
-    await queryClient.resetQueries({ queryKey: ["me"], exact: true });
-    notifySessionChanged();
-    navigate("/", { replace: true });
-  };
-  const login = useMutation({
-    mutationFn: () =>
-      api<{ mfaRequired?: boolean; challengeToken?: string }>(
-        "/api/auth/login",
-        { method: "POST", body: { identifier, password } },
-      ),
-    onSuccess: async (result) => {
-      if (result.mfaRequired && result.challengeToken)
-        setChallengeToken(result.challengeToken);
-      else await enterWorkspace();
-    },
-  });
-  const verifyMfa = useMutation({
-    mutationFn: () =>
-      api("/api/auth/login/mfa", {
-        method: "POST",
-        body: { challengeToken, code },
-      }),
-    onSuccess: enterWorkspace,
-  });
-  if (challengeToken)
-    return (
-      <AuthFrame
-        title="验证身份"
-        description="请输入身份验证器当前显示的 6 位动态验证码。验证完成前不会创建登录会话。"
-      >
-        <form
-          className="space-y-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            verifyMfa.mutate();
-          }}
-        >
-          <Field hint="验证码每 30 秒更新一次。" label="动态验证码">
-            <input
-              autoComplete="one-time-code"
-              className={fieldClass}
-              inputMode="numeric"
-              maxLength={6}
-              onChange={(event) =>
-                setCode(event.target.value.replace(/\D/g, ""))
-              }
-              pattern="[0-9]{6}"
-              required
-              value={code}
-            />
-          </Field>
-          <ErrorMessage error={verifyMfa.error} />
-          <Button
-            className="w-full"
-            disabled={verifyMfa.isPending || code.length !== 6}
-            type="submit"
-          >
-            {verifyMfa.isPending ? "正在验证…" : "完成安全登录"}
-          </Button>
-          <Button
-            className="w-full"
-            onClick={() => {
-              setChallengeToken("");
-              setCode("");
-            }}
-            type="button"
-            variant="ghost"
-          >
-            返回重新登录
-          </Button>
-        </form>
-      </AuthFrame>
-    );
-  return (
-    <AuthFrame
-      title="登录工作台"
-      description="使用组织中已验证的邮箱或手机号登录。"
-    >
-      <form
-        className="space-y-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          login.mutate();
-        }}
-      >
-        <Field label="邮箱或手机号">
-          <input
-            autoComplete="username"
-            className={fieldClass}
-            name="username"
-            onChange={(event) => setIdentifier(event.target.value)}
-            required
-            value={identifier}
-          />
-        </Field>
-        <Field label="密码">
-          <PasswordInput
-            autoComplete="current-password"
-            inputLabel="密码"
-            minLength={8}
-            name="password"
-            onChange={(event) => setPassword(event.target.value)}
-            required
-            value={password}
-          />
-        </Field>
-        <ErrorMessage error={login.error} />
-        <Button className="w-full" disabled={login.isPending} type="submit">
-          {login.isPending ? "正在安全登录…" : "登录"}
-        </Button>
-        <p className="text-center text-sm text-[var(--text-muted)]">
-          <Link
-            className="font-semibold text-[var(--accent-strong)]"
-            to="/forgot-password"
-          >
-            忘记密码？
-          </Link>
-          <span aria-hidden="true"> · </span>首次部署？
-          <Link
-            className="font-semibold text-[var(--accent-strong)]"
-            to="/setup"
-          >
-            初始化唯一 Owner
-          </Link>
-        </p>
-      </form>
-    </AuthFrame>
-  );
-}
-
 interface PendingOwnershipTransfer {
   id: string;
   requestedAt: string;
@@ -804,7 +694,7 @@ export function SecurityPage() {
             <div className="min-w-0">
               <p className="app-section-label">登录与恢复方式</p>
               <h2 className="mt-2 flex items-center gap-2 font-bold">
-                <KeyRound className="text-[var(--accent-strong)]" size={18} />
+                <KeySquare className="text-[var(--accent-strong)]" size={18} />
                 邮箱与手机号
               </h2>
               <p className="mt-1 max-w-2xl text-sm leading-6 text-[var(--text-muted)]">
@@ -871,7 +761,7 @@ export function SecurityPage() {
                             }}
                             variant="secondary"
                           >
-                            <RotateCcw size={15} />
+                            <Undo2 size={15} />
                             {resendCredential.isPending
                               ? "正在重发…"
                               : "重新发送验证"}
@@ -1005,7 +895,7 @@ export function SecurityPage() {
                   }
                   type="submit"
                 >
-                  <KeyRound size={16} />
+                  <LockKeyhole size={16} />
                   {bindCredential.isPending
                     ? "正在创建验证…"
                     : "发送验证链接"}
@@ -1044,7 +934,7 @@ export function SecurityPage() {
                   高风险身份操作
                 </p>
                 <h2 className="mt-2 flex items-center gap-2 font-bold">
-                  <Crown className="text-[var(--warning)]" size={18} />
+                  <UserStar className="text-[var(--warning)]" size={18} />
                   待确认组织所有权转移
                 </h2>
               </div>
@@ -1118,7 +1008,7 @@ export function SecurityPage() {
                       );
                   }}
                 >
-                  <Crown size={16} />
+                  <BadgePlus size={16} />
                   {confirmOwnershipTransfer.isPending
                     ? "正在确认…"
                     : "确认接任 Owner"}
@@ -1152,7 +1042,7 @@ export function SecurityPage() {
             <div className="min-w-0">
               <p className="app-section-label">个人协作标签</p>
               <h2 className="mt-2 flex items-center gap-2 font-bold">
-                <Sparkles className="text-[var(--accent-strong)]" size={18} />
+                <ScanFace className="text-[var(--accent-strong)]" size={18} />
                 我的专业身份
               </h2>
               <p className="mt-1 text-sm text-[var(--text-muted)]">
@@ -1504,7 +1394,7 @@ export function SecurityPage() {
 }
 
 const notificationCategories = [
-  { category: "forgotten_work", title: "可能漏记", description: "较长时间没有新记录时提醒（默认由组织按需启用）。" },
+  { category: "forgotten_work", title: "可能漏记", description: "较长时间没有新记录时提醒确认是否需要补录。" },
   {
     category: "timer_long_running",
     title: "长时间计时",
@@ -1516,7 +1406,7 @@ const notificationCategories = [
   { category: "short_break", title: "工作间隔较短", description: "两段较长工作之间间隔过短时提醒。" },
   { category: "project_due_soon", title: "项目临期", description: "负责的项目节点临近截止时间时提醒。" },
   { category: "blocked_node_aging", title: "阻塞持续", description: "负责的项目节点持续阻塞时提醒。" },
-  { category: "approval_returned", title: "审核退回", description: "工作记录被退回后提醒补充或修正。" },
+  { category: "approval_returned", title: "审核退回", description: "退回、复审和更正时提醒。离线优先合并邮件，邮件不可用时推送。" },
   { category: "work_submission_overdue", title: "提交审核提醒", description: "工作草稿超过两小时仍未提交审核时提醒。" },
   {
     category: "payroll_cutoff_pending",
@@ -1524,7 +1414,7 @@ const notificationCategories = [
     description: "薪资截止日存在待处理事项时提醒。",
   },
   { category: "identity_request_result", title: "身份申请结果", description: "专业身份申请处理完成时提醒。" },
-  { category: "reimbursement_result", title: "报销审批结果", description: "报销申请批准或驳回后提醒。" },
+  { category: "reimbursement_result", title: "报销审批结果", description: "凭证待核对、退回或复审结果变更时提醒。" },
   { category: "export_ready", title: "导出完成", description: "后台导出文件准备完成时提醒。" },
   { category: "export_failed", title: "导出失败", description: "后台导出未完成时提醒并允许重试。" },
   {
@@ -1559,63 +1449,28 @@ export function NotificationPreferencesPage() {
     queryFn: () =>
       api<{ items: NotificationPreference[]; emailConfigured: boolean; emailVerified: boolean }>("/api/notification-preferences"),
   });
-  const pushConfiguration = useQuery({
-    queryKey: ["push-configuration"],
-    queryFn: () => api<PushConfiguration>("/api/push/configuration"),
-  });
-  const currentSubscription = useQuery({
-    queryKey: ["current-browser-push"],
-    queryFn: () => currentBrowserPushSubscription().then(Boolean),
-  });
   const savedQuiet = preferences.data?.items
     .map((item) => item.quietHours)
     .find(
       (item) =>
         typeof item.start === "string" && typeof item.end === "string",
     );
-  const quietStart = quietDraft?.start ?? String(savedQuiet?.start ?? "22:00");
-  const quietEnd = quietDraft?.end ?? String(savedQuiet?.end ?? "07:00");
-  const currentBrowserSubscribed = Boolean(currentSubscription.data);
-
-  const enablePush = useMutation({
-    mutationFn: async () => {
-      if (!pushConfiguration.data) throw new Error("推送配置仍在加载。");
-      await enableCurrentBrowserPush(pushConfiguration.data);
-    },
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["current-browser-push"] }),
-        queryClient.invalidateQueries({ queryKey: ["push-configuration"] }),
-      ]);
-    },
-  });
-  const disablePush = useMutation({
-    mutationFn: disableCurrentBrowserPush,
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["current-browser-push"] }),
-        queryClient.invalidateQueries({ queryKey: ["push-configuration"] }),
-      ]);
-    },
+  const quietStart = quietDraft?.start ?? String(savedQuiet?.start ?? "02:00");
+  const quietEnd = quietDraft?.end ?? String(savedQuiet?.end ?? "05:00");
+  const quietZone = String(savedQuiet?.timeZone ?? browserTimezone);
+  const refreshPreferences = () => Promise.all([
+    queryClient.invalidateQueries({queryKey:["notification-preferences"]}),
+    queryClient.invalidateQueries({queryKey:["notifications"]}),
+  ]);
+  const enableAll = useMutation({
+    mutationFn: () => api("/api/notification-preferences/enable-all", {method:"PUT",body:{}}),
+    onSuccess: refreshPreferences,
   });
   const save = useMutation({
-    mutationFn: (body: {
-      category: string;
-      inAppEnabled: boolean;
-      pushEnabled?: boolean;
-      emailEnabled?: boolean;
-      mutedUntil: string | null;
-      quietHours: Record<string, unknown>;
-    }) =>
-      api("/api/notification-preferences", {
-        method: "PUT",
-        body,
-      }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: ["notification-preferences"],
-      });
-    },
+    mutationFn: (body: { category: string } & Partial<Pick<NotificationPreference,
+      "inAppEnabled" | "pushEnabled" | "emailEnabled" | "mutedUntil">>) =>
+      api("/api/notification-preferences", { method: "PUT", body }),
+    onSuccess: refreshPreferences,
   });
   const saveQuietHours = useMutation({
     mutationFn: (enabled: boolean) =>
@@ -1623,7 +1478,7 @@ export function NotificationPreferencesPage() {
         method: "PUT",
         body: {
           quietHours: enabled
-            ? { start: quietStart, end: quietEnd, timeZone: browserTimezone }
+            ? { start: quietStart, end: quietEnd, timeZone: quietZone }
             : {},
         },
       }),
@@ -1631,6 +1486,7 @@ export function NotificationPreferencesPage() {
       await queryClient.invalidateQueries({
         queryKey: ["notification-preferences"],
       });
+      setQuietDraft(null);
     },
   });
   const getPreference = (category: string) =>
@@ -1638,62 +1494,27 @@ export function NotificationPreferencesPage() {
       category,
       inAppEnabled: true,
       mutedUntil: null,
-      pushEnabled: false,
-      emailEnabled: false,
-      quietHours: {},
+      pushEnabled: true,
+      emailEnabled: true,
+      quietHours: { start: "02:00", end: "05:00", timeZone: quietZone },
     };
-  const supportsPush = pushBrowserSupported();
-  const pushAvailable = Boolean(pushConfiguration.data?.available);
-  const savedQuietHours = preferences.data?.items.some(
-    (item) =>
-      typeof item.quietHours.start === "string" &&
-      typeof item.quietHours.end === "string",
-  );
+  const saving = save.isPending || saveQuietHours.isPending || enableAll.isPending;
+  const savedQuietHours = Boolean(savedQuiet || preferences.data?.items.length === 0);
   return (
     <>
       <PageHeader
         title="通知设置"
-        description="按分类控制站内与浏览器提醒；浏览器订阅只作用于当前设备，关闭后不会影响其他已授权设备。"
+        description="各分类可独立设置。设备推送只在授权的浏览器上生效。"
       />
       <div className="fx-notification-settings">
       <Card className="fx-device-settings">
-        <CardHeader>
-          <div>
-            <h2 className="font-bold">当前浏览器</h2>
-            <p className="mt-1 text-sm text-[var(--text-muted)]">
-              {!supportsPush
-                ? "当前浏览器不支持标准 Web Push，站内提醒仍可正常使用。"
-                : !pushAvailable
-                  ? "服务端尚未配置 VAPID，站内提醒仍可正常使用。"
-                  : currentBrowserSubscribed
-                    ? `本设备已授权；账号共有 ${pushConfiguration.data?.activeSubscriptions.length ?? 0} 个有效浏览器订阅。`
-                    : "服务已就绪；启用后再为需要的提醒分类打开推送。"}
-            </p>
-          </div>
-          <Button
-            disabled={
-              pushConfiguration.isPending ||
-              enablePush.isPending ||
-              disablePush.isPending ||
-              !supportsPush ||
-              !pushAvailable
-            }
-            onClick={() =>
-              currentBrowserSubscribed
-                ? disablePush.mutate()
-                : enablePush.mutate()
-            }
-            size="compact"
-            variant={currentBrowserSubscribed ? "secondary" : "primary"}
-          >
-            {enablePush.isPending || disablePush.isPending
-              ? "正在更新…"
-              : currentBrowserSubscribed
-                ? "关闭本设备推送"
-                : "启用本设备推送"}
-          </Button>
-        </CardHeader>
+        <DevicePush />
         <CardContent>
+          <p className="quiet-status" role="status">
+            {preferences.isPending ? "读取免打扰设置…" : savedQuietHours
+              ? "免打扰已开 · " + (savedQuiet?.start ?? "02:00") + "–" + (savedQuiet?.end ?? "05:00")
+              : "免打扰已关闭"}
+          </p>
           <div className="grid gap-3 sm:grid-cols-[1fr_1fr_auto_auto] sm:items-end">
             <label className="space-y-1.5 text-sm font-semibold">
               <span>免打扰开始</span>
@@ -1718,7 +1539,7 @@ export function NotificationPreferencesPage() {
               />
             </label>
             <Button
-              disabled={saveQuietHours.isPending || quietStart === quietEnd}
+              disabled={preferences.isPending || saving || !quietStart || !quietEnd || quietStart === quietEnd}
               onClick={() => saveQuietHours.mutate(true)}
               size="compact"
               variant="secondary"
@@ -1726,7 +1547,7 @@ export function NotificationPreferencesPage() {
               应用到全部分类
             </Button>
             <Button
-              disabled={saveQuietHours.isPending || !savedQuietHours}
+              disabled={saving || !savedQuietHours}
               onClick={() => saveQuietHours.mutate(false)}
               size="compact"
               variant="ghost"
@@ -1735,17 +1556,10 @@ export function NotificationPreferencesPage() {
             </Button>
           </div>
           <p className="mt-2 text-xs text-[var(--text-muted)]">
-            按 {browserTimezone} 时区延后推送和邮件，站内提醒照常显示。
+            按 {quietZone} 时区延后推送和邮件，站内提醒照常显示。
           </p>
           <div className="mt-3">
-            <ErrorMessage
-              error={
-                pushConfiguration.error ??
-                enablePush.error ??
-                disablePush.error ??
-                saveQuietHours.error
-              }
-            />
+            <ErrorMessage error={saveQuietHours.error} />
           </div>
         </CardContent>
       </Card>
@@ -1754,9 +1568,11 @@ export function NotificationPreferencesPage() {
           <div>
             <h2 className="font-bold">提醒分类</h2>
             <p className="mt-1 text-sm text-[var(--text-muted)]">
-              {preferences.data?.emailConfigured ? preferences.data.emailVerified ? "邮件仅发送到已验证邮箱。" : "验证邮箱后可开启邮件提醒。" : "邮件服务尚未配置。"}
+              {preferences.isPending ? "正在读取邮件设置…" : preferences.isError ? "邮件设置读取失败，请刷新重试。" : preferences.data?.emailConfigured ? preferences.data.emailVerified ? "邮件仅发送到已验证邮箱。" : "邮件偏好可先保存，验证邮箱后接收新提醒。" : "邮件偏好可先保存。当前环境未连接邮件服务。"}
             </p>
           </div>
+          {preferences.data?.items.some(v=>!v.inAppEnabled || !v.pushEnabled || !v.emailEnabled) &&
+            <Button disabled={saving} onClick={()=>enableAll.mutate()} size="compact" variant="secondary">开启全部分类</Button>}
         </CardHeader>
         <CardContent>
           {preferences.isPending ? (
@@ -1782,96 +1598,24 @@ export function NotificationPreferencesPage() {
                           : ""}
                       </p>
                     </div>
-                    <div className="notification-channels flex flex-wrap gap-2">
+                    <div role="group" aria-label={item.title} className="notification-channels flex flex-wrap gap-2">
+                      {([["inAppEnabled", "站内"],["pushEnabled", "推送"],["emailEnabled", "邮件"]] as const)
+                        .map(([key, label]) => (
+                          <Button key={key}
+                            aria-label={key === "emailEnabled" ? item.title + "邮件提醒" : undefined}
+                            aria-pressed={preference[key]} disabled={saving}
+                            onClick={() => save.mutate({category:item.category, [key]:!preference[key]})}
+                            size="compact" variant={preference[key] ? "secondary" : "ghost"}>
+                            {label} {preference[key] ? "已开" : "已关"}
+                          </Button>
+                        ))}
                       <Button
-                        aria-pressed={preference.inAppEnabled}
-                        disabled={save.isPending}
-                        onClick={() =>
-                          save.mutate({
-                            category: item.category,
-                            inAppEnabled: !preference.inAppEnabled,
-                            pushEnabled: preference.pushEnabled,
-                            mutedUntil: preference.mutedUntil,
-                            quietHours: preference.quietHours,
-                          })
-                        }
-                        size="compact"
-                        variant={
-                          preference.inAppEnabled ? "secondary" : "primary"
-                        }
-                      >
-                        站内 {preference.inAppEnabled ? "已开" : "已关"}
+                        disabled={saving || (!muted && !(preference.inAppEnabled || preference.pushEnabled || preference.emailEnabled))}
+                        onClick={() => save.mutate({category:item.category,
+                          mutedUntil: muted ? null : new Date(Date.now() + 60 * 60_000).toISOString()})}
+                        size="compact" variant="ghost">
+                        {muted ? "取消静音" : "静音 1 小时"}
                       </Button>
-                      <Button
-                        aria-pressed={preference.pushEnabled}
-                        disabled={save.isPending || !currentBrowserSubscribed}
-                        onClick={() =>
-                          save.mutate({
-                            category: item.category,
-                            inAppEnabled: preference.inAppEnabled,
-                            pushEnabled: !preference.pushEnabled,
-                            mutedUntil: preference.mutedUntil,
-                            quietHours: preference.quietHours,
-                          })
-                        }
-                        size="compact"
-                        variant={preference.pushEnabled ? "secondary" : "ghost"}
-                      >
-                        推送 {preference.pushEnabled ? "已开" : "已关"}
-                      </Button>
-                      <Button
-                        aria-label={`${item.title}邮件提醒`}
-                        aria-pressed={preference.emailEnabled}
-                        disabled={save.isPending || (!preference.emailEnabled && !preferences.data?.emailVerified)}
-                        onClick={() => save.mutate({
-                          category: item.category,
-                          inAppEnabled: preference.inAppEnabled,
-                          emailEnabled: !preference.emailEnabled,
-                          mutedUntil: muted ? preference.mutedUntil : null,
-                          quietHours: preference.quietHours,
-                        })}
-                        size="compact"
-                        variant={preference.emailEnabled ? "secondary" : "ghost"}
-                      >
-                        邮件 {preference.emailEnabled ? "已开" : "已关"}
-                      </Button>
-                      {muted ? (
-                        <Button
-                          disabled={save.isPending}
-                          onClick={() =>
-                            save.mutate({
-                              category: item.category,
-                              inAppEnabled: preference.inAppEnabled,
-                              pushEnabled: preference.pushEnabled,
-                              mutedUntil: null,
-                              quietHours: preference.quietHours,
-                            })
-                          }
-                          size="compact"
-                          variant="ghost"
-                        >
-                          取消静音
-                        </Button>
-                      ) : (
-                        <Button
-                          disabled={save.isPending || !(preference.inAppEnabled || preference.pushEnabled || preference.emailEnabled)}
-                          onClick={() =>
-                            save.mutate({
-                              category: item.category,
-                              inAppEnabled: preference.inAppEnabled,
-                              pushEnabled: preference.pushEnabled,
-                              mutedUntil: new Date(
-                                Date.now() + 60 * 60_000,
-                              ).toISOString(),
-                              quietHours: preference.quietHours,
-                            })
-                          }
-                          size="compact"
-                          variant="ghost"
-                        >
-                          静音 1 小时
-                        </Button>
-                      )}
                     </div>
                   </div>
                 );
@@ -1879,7 +1623,7 @@ export function NotificationPreferencesPage() {
             </div>
           )}
           <div className="mt-4">
-            <ErrorMessage error={preferences.error ?? save.error} />
+            <ErrorMessage error={preferences.error ?? enableAll.error ?? save.error} />
           </div>
         </CardContent>
       </Card>
@@ -2092,163 +1836,6 @@ export function ImportPage({ me }: { me: Me }) {
   );
 }
 
-export function PasswordResetRequestPage() {
-  const [linkMode, setLinkMode] = useState(false);
-  const [email, setEmail] = useState("");
-  const [sent, setSent] = useState(false);
-  const [code, setCode] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmation, setConfirmation] = useState("");
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    if (seconds <= 0) return;
-    const timer = window.setTimeout(() => setSeconds((value) => Math.max(0, value - 1)), 1000);
-    return () => window.clearTimeout(timer);
-  }, [seconds]);
-
-  const send = useMutation({
-    mutationFn: () => api("/api/auth/password-reset/email-code", {
-      method: "POST", body: { email: email.trim() },
-    }),
-    onSuccess: () => { setSent(true); setSeconds(60); setCode(""); },
-  });
-  const finish = useMutation({
-    mutationFn: () => {
-      if (password !== confirmation) throw new Error("两次输入的密码不一致。");
-      return api("/api/auth/password-reset/confirm-code", {
-        method: "POST", body: { email: email.trim(), code, password },
-      });
-    },
-    onSuccess: () => { setPassword(""); setConfirmation(""); setCode(""); },
-  });
-  const busy = send.isPending || finish.isPending;
-  function changeEmail() {
-    setSent(false);
-    setSeconds(0);
-    setCode("");
-    setPassword("");
-    setConfirmation("");
-    send.reset();
-    finish.reset();
-  }
-  if (linkMode) return <PasswordResetLinkRequest onBack={() => setLinkMode(false)} />;
-  if (finish.isSuccess) return (
-    <AuthFrame title="密码已重置" description="已退出所有设备，请使用新密码登录。">
-      <Link to="/login" replace className="font-semibold text-[var(--accent-strong)]">返回登录</Link>
-    </AuthFrame>
-  );
-  return (
-    <AuthFrame title="重置密码" description={sent ? "如果该邮箱已验证且账号可用，你将收到一封含验证码的邮件。" : "通过已绑定的邮箱验证身份。"}>
-      <form className="space-y-4" onSubmit={(event) => {
-        event.preventDefault();
-        if (!busy) { if (sent) finish.mutate(); else send.mutate(); }
-      }}>
-        <Field label="邮箱">
-          <input autoComplete="username" className={fieldClass} name="email" type="email"
-            value={email} readOnly={sent || busy} onChange={(event) => setEmail(event.target.value)}
-            maxLength={320} required placeholder="已验证的邮箱地址" />
-        </Field>
-        {sent ? <>
-          <div className="flex justify-between gap-2 text-sm">
-            <button type="button" className="text-[var(--accent-strong)]" disabled={busy} onClick={changeEmail}>更换邮箱</button>
-            <button type="button" className="text-[var(--accent-strong)] disabled:text-[var(--text-muted)]"
-              onClick={() => { finish.reset(); send.mutate(); }} disabled={busy || seconds > 0}>
-              {seconds > 0 ? `${seconds} 秒后可重发` : "重新发送验证码"}
-            </button>
-          </div>
-          <Field label="邮箱验证码">
-            <input className={fieldClass} name="code" type="text" autoComplete="one-time-code" placeholder="6 位数字"
-              inputMode="numeric" pattern="[0-9]{6}" required maxLength={6} value={code}
-              onChange={(event) => setCode(event.target.value.replace(/\D/g, "").slice(0, 6))} />
-          </Field>
-          <Field label="新密码" hint="至少 12 位，包含大小写字母、数字和特殊字符。">
-            <PasswordInput inputLabel="新密码" name="new-password" required minLength={12} value={password}
-              autoComplete="new-password" onChange={(event) => setPassword(event.target.value)} />
-          </Field>
-          <Field label="确认新密码">
-            <PasswordInput inputLabel="确认新密码" name="confirm" required minLength={12} value={confirmation}
-              autoComplete="new-password" onChange={(event) => setConfirmation(event.target.value)} />
-          </Field>
-        </> : null}
-        <ErrorMessage error={send.error ?? finish.error} />
-        <Button type="submit" className="w-full" disabled={busy}>
-          {busy ? "处理中…" : sent ? "确认重置密码" : "发送邮箱验证码"}
-        </Button>
-        <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-[var(--accent-strong)]">
-          <Link to="/login">返回登录</Link>
-          <button type="button" disabled={busy} onClick={() => { changeEmail(); setLinkMode(true); }}>使用其他找回方式</button>
-        </div>
-      </form>
-    </AuthFrame>
-  );
-}
-
-function PasswordResetLinkRequest({ onBack }: { onBack: () => void }) {
-  const requestReset = useMutation({
-    mutationFn: (identifier: string) =>
-      api<{ accepted: boolean; message: string }>(
-        "/api/auth/password-reset/request",
-        { method: "POST", body: { identifier } },
-      ),
-  });
-  return (
-    <AuthFrame
-      title="重置密码"
-      description="通过已验证的邮箱或手机号接收重置链接。"
-    >
-      <form
-        className="space-y-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const formData = new FormData(event.currentTarget);
-          const identifier = String(formData.get("identifier") ?? "").trim();
-          if (!identifier) return;
-          requestReset.mutate(identifier);
-        }}
-      >
-        <Field label="邮箱或手机号">
-          <input
-            autoComplete="username"
-            className={fieldClass}
-            name="identifier"
-            placeholder="邮箱、13812345678 或国际手机号"
-            required
-            type="text"
-          />
-        </Field>
-        <ErrorMessage error={requestReset.error} />
-        {requestReset.data ? (
-          <p
-            className="rounded-xl bg-[var(--success-soft)] p-3 text-sm text-[var(--success)]"
-            role="status"
-          >
-            {requestReset.data.message}
-          </p>
-        ) : null}
-        <p className="rounded-xl bg-[var(--surface-subtle)] px-3 py-2 text-xs leading-5 text-[var(--text-muted)]">
-          无法接收链接时，请联系组织所有者核实身份。
-        </p>
-        <Button
-          className="w-full"
-          disabled={requestReset.isPending}
-          type="submit"
-        >
-          {requestReset.isPending ? "正在提交…" : "提交重置申请"}
-        </Button>
-        <button type="button" className="w-full text-sm text-[var(--accent-strong)]" onClick={onBack}>使用邮箱验证码</button>
-        <p className="text-center text-sm">
-          <Link
-            className="font-semibold text-[var(--accent-strong)]"
-            to="/login"
-          >
-            返回登录
-          </Link>
-        </p>
-      </form>
-    </AuthFrame>
-  );
-}
-
 function ExistingSessionHandoff({
   currentSession,
   purpose,
@@ -2431,7 +2018,7 @@ export function VerifyContactPage() {
             disabled={!token || verify.isPending}
             type="submit"
           >
-            <Check size={16} />
+            <CheckCheck size={16} />
             {verify.isPending ? "正在验证…" : "确认验证联系方式"}
           </Button>
           {!token ? (
@@ -2445,78 +2032,6 @@ export function VerifyContactPage() {
   );
 }
 
-function AuthFrame({
-  title,
-  description,
-  children,
-}: {
-  title: string;
-  description: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="auth-shell grid min-h-dvh lg:grid-cols-[minmax(0,1fr)_minmax(28rem,0.72fr)]">
-      <section className="auth-story relative hidden overflow-hidden p-12 lg:flex lg:flex-col lg:justify-between">
-        <div className="auth-brand flex items-center gap-3 text-sm font-bold text-[#253150]">
-          <div className="auth-brand-mark grid size-10 place-items-center rounded-[14px]">
-            <BrandMark size={25} />
-          </div>
-          <span>时序 · 工作智能</span>
-        </div>
-        <div className="auth-story-copy relative max-w-2xl">
-          <p className="text-xs font-extrabold tracking-[0.16em] uppercase">
-            Work intelligence, grounded in facts
-          </p>
-          <p className="mt-5 max-w-xl text-[42px] font-extrabold leading-[1.12] tracking-[-0.055em]">
-            让每一段工作，
-            <br />
-            都有清晰的下一步。
-          </p>
-          <p className="mt-6 max-w-lg text-[15px] leading-7">
-            记录、项目、审批、薪资与洞察共用同一条事实链。你专注推进工作，系统负责可靠地关联与解释。
-          </p>
-          <div className="mt-10 grid max-w-xl grid-cols-3 gap-3">
-            <div className="auth-fact-card rounded-2xl border p-3">
-              <p className="text-lg font-extrabold">01</p>
-              <p className="mt-1 text-[11px] leading-4">记录真实工作</p>
-            </div>
-            <div className="auth-fact-card rounded-2xl border p-3">
-              <p className="text-lg font-extrabold">02</p>
-              <p className="mt-1 text-[11px] leading-4">关联项目事实</p>
-            </div>
-            <div className="auth-fact-card rounded-2xl border p-3">
-              <p className="text-lg font-extrabold">03</p>
-              <p className="mt-1 text-[11px] leading-4">生成可追溯洞察</p>
-            </div>
-          </div>
-        </div>
-        <p className="auth-story-footer text-xs text-[#7b88a3]">
-          安全会话 · 最小权限 · 全程审计
-        </p>
-      </section>
-      <section className="auth-panel relative flex items-center justify-center p-5 sm:p-10">
-        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_100%_0%,color-mix(in_srgb,var(--accent)_10%,transparent),transparent_25rem)]" />
-        <Card className="auth-panel-card relative w-full max-w-md shadow-[var(--shadow-float)]">
-          <CardContent>
-            <div className="mb-8">
-              <div className="mb-5 grid size-10 place-items-center rounded-[14px] bg-[var(--accent-soft)] text-[var(--accent-strong)] lg:hidden">
-                <BrandMark size={25} />
-              </div>
-              <p className="app-page-kicker">安全访问</p>
-              <h1 className="mt-2 text-2xl font-extrabold tracking-[-0.04em]">
-                {title}
-              </h1>
-              <p className="mt-3 text-sm leading-6 text-[var(--text-muted)]">
-                {description}
-              </p>
-            </div>
-            {children}
-          </CardContent>
-        </Card>
-      </section>
-    </div>
-  );
-}
 export function SetupPage() {
   const navigate = useNavigate();
   const status = useQuery({
@@ -3199,10 +2714,12 @@ function PlanEvidenceNotice({ evidence, onClear }: { evidence: PendingWorkEviden
 }
 
 function DirectEvidenceFields({
+  contentReview,
   value,
   onChange,
   fileUploads,
 }: {
+  contentReview?: boolean | undefined;
   value: PendingWorkEvidence;
   onChange: (value: PendingWorkEvidence) => void;
   fileUploads: EvidenceCapabilities["fileUploads"] | undefined;
@@ -3212,8 +2729,8 @@ function DirectEvidenceFields({
   return (
     <div className="work-direct-evidence">
       <div className="work-direct-evidence-head">
-        <strong>本段证据（必填）</strong>
-        <span>选择文件、填写链接或文字，至少一项</span>
+        <strong>本段证据{contentReview ? "" : "（必填）"}</strong>
+        <span>{contentReview ? "按实际产出补充。只有工作描述时需复核。" : "选择文件、填写链接或文字，至少一项"}</span>
       </div>
       <div className="work-direct-evidence-grid">
         <input
@@ -3229,7 +2746,7 @@ function DirectEvidenceFields({
           className={`${textAreaClass} min-h-20`}
           maxLength={20_000}
           onChange={(event) => onChange({ ...value, text: event.target.value })}
-          placeholder="会议纪要、命令输出或简短说明"
+          placeholder="例如会议结论、对应页码或实际交付位置"
           value={value.text}
         />
       </div>
@@ -3363,11 +2880,13 @@ export function HomePage({ me }: { me: Me }) {
   return (
     <div className="home-page">
       <PageHeader title={`${me.user.displayName}，今天好`} />
-      <nav className="home-shortcuts" aria-label="快速操作">
-        <Link to="/work?entry=manual"><Plus size={17} />补录一段工作</Link>
+      <GlassRail as="nav" className="home-shortcuts" aria-label="快速操作">
+        <Link to="/work?entry=manual"><FilePlus2 size={17} />补录一段工作</Link>
         <Link to="/projects"><ListTodo size={17} />查看项目推进</Link>
-        <Link to="/ai"><Sparkles size={17} />生成工作洞察</Link>
-      </nav>
+        <Link to="/ai"><Brain size={17} />生成工作洞察</Link>
+      </GlassRail>
+      <ReviewCenter mine/>
+      <Planner/>
       <section className="home-primary">
         <div className="home-overview">
           <Card className="home-focus-card">
@@ -3392,7 +2911,7 @@ export function HomePage({ me }: { me: Me }) {
                   <Link to="/work">
                     <Button variant="secondary">
                       管理计时器
-                      <ArrowUpRight size={16} />
+                      <SquareArrowUpRight size={16} />
                     </Button>
                   </Link>
                 </div>
@@ -3400,7 +2919,7 @@ export function HomePage({ me }: { me: Me }) {
                 <div className="home-timer-row">
                   <div className="flex items-center gap-3">
                     <div className="home-focus-orb grid size-12 shrink-0 place-items-center rounded-2xl text-[var(--accent-foreground)]">
-                      <Clock3 size={22} />
+                      <Clock9 size={22} />
                     </div>
                     <div>
                       <h3 className="font-bold">暂无计时</h3>
@@ -3457,7 +2976,7 @@ export function HomePage({ me }: { me: Me }) {
               <Link to="/work">
                 <Button size="compact" variant="ghost">
                   全部记录
-                  <ChevronRight size={15} />
+                  <ArrowBigRight size={15} />
                 </Button>
               </Link>
             </CardHeader>
@@ -3572,7 +3091,8 @@ function WorkRow({ item, action }: { item: WorkSession; action?: ReactNode }) {
 
 function dayHour(value: string | Date): number { const date = new Date(value); return date.getHours() + date.getMinutes() / 60; }
 
-function evidenceCanPreview(item: EvidenceAttachment): boolean {
+type PreviewItem = Pick<EvidenceAttachment, "id"|"kind"|"status"|"mimeType"|"originalName"|"previewMimeType"|"version">;
+function evidenceCanPreview(item: PreviewItem): boolean {
   if (item.kind !== "file" || item.status !== "available") return false;
   if (item.previewMimeType !== undefined) return item.previewMimeType !== null;
   const mime = (item.mimeType ?? "").toLowerCase();
@@ -3582,7 +3102,7 @@ function evidenceCanPreview(item: EvidenceAttachment): boolean {
   return name === "readme" || name === "license" || /\.(pdf|txt|md|markdown|log|csv|json)$/u.test(name);
 }
 
-function evidenceAccessHref(item: EvidenceAttachment, mode: "preview" | "download"): string {
+function evidenceAccessHref(item: PreviewItem, mode: "preview" | "download"): string {
   return `/api/attachments/${encodeURIComponent(item.id)}/open?mode=${mode}`;
 }
 
@@ -3609,7 +3129,7 @@ function evidencePreviewKind(
   return "download";
 }
 
-function EvidenceInlinePreview({ item }: { item: EvidenceAttachment }) {
+export function EvidenceInlinePreview({ item }: { item: PreviewItem }) {
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   if (!evidenceCanPreview(item)) return null;
@@ -3654,7 +3174,7 @@ function EvidenceInlinePreview({ item }: { item: EvidenceAttachment }) {
   return null;
 }
 
-function EvidenceTextPreview({ item }: { item: EvidenceAttachment }) {
+function EvidenceTextPreview({ item }: { item: PreviewItem }) {
   const content = useQuery({ queryKey: ["evidence-content", item.id, item.version],
     queryFn: () => api<{ text: string; truncated: boolean }>(`/api/attachments/${item.id}/content`) });
   if (content.isPending) return <p role="status">正在读取文件内容…</p>;
@@ -3730,11 +3250,11 @@ function EvidenceFileActions({ item }: { item: EvidenceAttachment }) {
     <span className="evidence-file-actions">
       {evidenceCanPreview(item) ? (
         <a className="evidence-file-action" href={evidenceAccessHref(item, "preview")} rel="noopener noreferrer" target="_blank">
-          <Eye size={14} />预览
+          <View size={14} />预览
         </a>
       ) : null}
       <a className="evidence-file-action" href={evidenceAccessHref(item, "download")} rel="noopener noreferrer" target="_blank">
-        <Download size={14} />下载
+        <DownloadCloud size={14} />下载
       </a>
     </span>
   );
@@ -3744,10 +3264,12 @@ export function EvidencePanel({
   sessionId,
   resource = "work-sessions",
   defaultOpen = false,
+  onPendingChange,
 }: {
   sessionId: string;
   resource?: "work-sessions" | "reimbursements";
   defaultOpen?: boolean;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(defaultOpen);
@@ -3867,6 +3389,9 @@ export function EvidencePanel({
   };
   // Keep submission scoped to this claim while its evidence is changing,
   // including the final refresh and any work still running after a collapse.
+  const pendingEvidence = !!(reference.trim() || textReference.trim() || editingEvidence || replacementFor ||
+    queuedFiles.some(file => file.state !== "complete"));
+  useEffect(() => { onPendingChange?.(pendingEvidence); }, [onPendingChange, pendingEvidence]);
   const mutationKey = ["evidence-write", resource, sessionId];
   const upload = useMutation({
     mutationKey,
@@ -3987,7 +3512,7 @@ export function EvidencePanel({
         size="compact"
         variant="secondary"
       >
-        <Paperclip size={15} />
+        <FileUp size={15} />
         {open ? "收起证据" : "证据"}
       </Button>
       {open ? (
@@ -4002,7 +3527,7 @@ export function EvidencePanel({
             <>
               <div className="flex flex-col gap-2 sm:flex-row">
                 <label className="work-direct-file" data-disabled={upload.isPending}>
-                  <Paperclip size={17} aria-hidden="true" />
+                  <FileSymlink size={17} aria-hidden="true" />
                   <span>{replacementFor ? "选择替换文件" : "选择文件（可多选）"}</span>
                   <input
                     accept="*/*"
@@ -4501,7 +4026,7 @@ export function ReadOnlyEvidenceList({ sessionId, resource = "work-sessions" }: 
                 rel="noreferrer"
                 target="_blank"
               >
-                打开链接 <ExternalLink size={14} />
+                打开链接 <MousePointerClick size={14} />
               </a>
             ) : null}
           </div>
@@ -4524,7 +4049,7 @@ export function ReadOnlyEvidenceList({ sessionId, resource = "work-sessions" }: 
           <dl className="evidence-readonly-metadata">
             <div><dt>上传时间</dt><dd>{formatDateTime(item.uploadedAt)}</dd></div>
             <div><dt>最近更新</dt><dd>{formatDateTime(item.updatedAt)}</dd></div>
-            <div><dt>核验状态</dt><dd>{item.status === "available" ? "已通过" : item.status}</dd></div>
+            <div><dt>材料状态</dt><dd>{item.status === "available" ? item.kind === "file" ? "文件完整性已校验" : item.kind === "text" ? "文字已保存" : "链接已保存" : item.status==="pending_upload"?"上传中":item.status==="quarantined"?"文件待更换":item.status}</dd></div>
             <div><dt>可见范围</dt><dd>{item.visibility === "project_visible" ? "关联项目" : item.visibility === "management_only" ? "审核与管理" : "仅提交人"}</dd></div>
             <div><dt>版本</dt><dd>v{item.version}</dd></div>
             {item.kind === "file" ? <div className="evidence-metadata-wide"><dt>完整文件名</dt><dd>{item.originalName || "未命名文件"}</dd></div> : null}
@@ -4600,7 +4125,7 @@ function TimerProjectAssociation({
     <details className="timer-project-disclosure">
       <summary>
         <span className="timer-project-disclosure-title">
-          <FolderKanban size={15} />
+          <Folder size={15} />
           关联项目节点（可选）
         </span>
         <span className="timer-project-disclosure-state">
@@ -4750,7 +4275,7 @@ function TimerProjectAssociation({
 export function WorkPage() {
   const manualEntryButton = useRef<HTMLButtonElement>(null);
   const [workSearch, setWorkSearch] = useSearchParams();
-  const focusedRecord = workSearch.get("record");
+  const focusedRecord = workSearch.get("record")??workSearch.get("session");
   const focusedWork = useQuery({ queryKey: ["work-sessions", "focused", focusedRecord], queryFn: () => api<{ session: WorkSession; ownRecord: boolean }>(`/api/work-facts/${focusedRecord}`), enabled: Boolean(focusedRecord && /^[a-f0-9-]{36}$/i.test(focusedRecord)) });
   const selectedWorkStatus = workSearch.get("status");
   const queryClient = useQueryClient();
@@ -4876,6 +4401,9 @@ export function WorkPage() {
   >(recoveredBackup?.linkedProjectNodes ?? []);
   const [projectProgressUpdates, setProjectProgressUpdates] = useState<Record<string, string>>(recoveredBackup?.projectProgressUpdates ?? {});
   const suspendedNewEntry = useRef<{ backup: WorkEditorBackup; primaryEvidence: PendingWorkEvidence; segments: AdditionalWorkSegment[]; unselectedFiles: Record<string, string[]>; showForm: boolean; message: string | null } | null>(null);
+  const amending = editingSession?.approvalStatus === "returned" && editingSession.recordKind === "fact";
+  const evidenceSaving = useIsMutating({ mutationKey: ["evidence-write", "work-sessions", editingSession?.id] }) > 0;
+  const [uncommittedEvidence, setUncommittedEvidence] = useState(false);
   const [projectNodeSearch, setProjectNodeSearch] = useState("");
   const [recommendationQuery, setRecommendationQuery] = useState("");
   useEffect(() => {
@@ -4948,6 +4476,11 @@ export function WorkPage() {
     queryKey: ["projects"],
     queryFn: () => api<{ items: Project[] }>("/api/projects"),
     enabled: showForm || !timer.data?.timer,
+  });
+  const reviewIntake = useQuery({
+    queryKey: ["review-intake",membershipId,linkedProjectId],
+    queryFn:()=>api<ReviewIntake>("/api/review/intake" + (linkedProjectId ? "?projectId="+encodeURIComponent(linkedProjectId) : "")),
+    retry:false, staleTime:30_000,
   });
   const evidenceCapabilities = useQuery({
     ...evidenceCapabilitiesQuery,
@@ -5129,6 +4662,8 @@ export function WorkPage() {
       queryClient.invalidateQueries({ queryKey: ["work-sessions"] }),
       queryClient.invalidateQueries({ queryKey: ["timer"] }),
       queryClient.invalidateQueries({ queryKey: ["work-corrections-mine"] }),
+      queryClient.invalidateQueries({ queryKey: ["review-cases"] }),
+      queryClient.invalidateQueries({ queryKey: ["notifications"] }),
       queryClient.invalidateQueries({ queryKey: ["approvals"] }),
       queryClient.invalidateQueries({ queryKey: ["analytics"] }),
       queryClient.invalidateQueries({ queryKey: ["payroll-me"] }),
@@ -5159,7 +4694,7 @@ export function WorkPage() {
             evidenceMissingFor.push(`第 ${index + 2} 段`);
           }
         });
-        if (evidenceMissingFor.length) {
+        if (evidenceMissingFor.length && !reviewIntake.data?.contentReview) {
           throw new Error(
             `${evidenceMissingFor.join("、")}缺少证据。每段已完成工作必须至少上传一个文件，或填写一条链接/文字证据。`,
           );
@@ -5180,9 +4715,13 @@ export function WorkPage() {
           startAt: zonedInputToDate(entry.startAt).toISOString(),
           endAt: zonedInputToDate(entry.endAt).toISOString(),
         }));
+      // Datetime-local controls display seconds. Keep original precision
+      // when a member edits only the description or evidence.
+      const originalTime = (value: string, original?: string) =>
+        original && localInput(new Date(original)) === value ? original : zonedInputToDate(value).toISOString();
       const body = {
-        startAt: zonedInputToDate(manual.startAt).toISOString(),
-        endAt: zonedInputToDate(manual.endAt).toISOString(),
+        startAt: originalTime(manual.startAt, editingSession?.startAt),
+        endAt: originalTime(manual.endAt, editingSession?.endAt),
         timezone:
           editingSession?.timezone ?? correctionSession?.timezone ?? getOrganizationTimezone(),
         source: correctionSession?.source ?? "manual",
@@ -5212,7 +4751,7 @@ export function WorkPage() {
       if (editingSession) {
         await api("/api/work-sessions/" + editingSession.id, {
           method: "PATCH",
-          body: { ...body, expectedVersion: editingSession.version },
+          body: { ...body, expectedVersion: editingSession.version, resubmit: amending },
         });
         return { savedCount: 1, evidenceFailures: [] as FailedWorkEvidence[], submittedBackup: null };
       }
@@ -5302,7 +4841,12 @@ export function WorkPage() {
       if (editingSession || correctionSession) {
         setConflictSessionId(null);
         resetManualEditor();
-        setSaveMessage("已保存当前修改，其他尚未保存的新录入仍已保留。");
+        setSaveMessage(amending ? "已在原单补交，等待复核。原退回任务已关闭。" : "已保存当前修改，其他尚未保存的新录入仍已保留。");
+        if (amending && focusedRecord === editingSession?.id) {
+          const params = new URLSearchParams(workSearch);
+          for (const key of ["record","session","amend","version","status"]) params.delete(key);
+          setWorkSearch(params, { replace: true });
+        }
         await refresh();
         return;
       }
@@ -5462,6 +5006,15 @@ export function WorkPage() {
     setShowForm(true);
     window.requestAnimationFrame(() => document.getElementById("work-editor")?.scrollIntoView({ block: "start", behavior: reducedMotion() ? "instant" : "smooth" }));
   };
+  const openedAmendment = useRef("");
+  useEffect(() => {
+    const entry = focusedWork.data?.session;
+    if (!focusedWork.data?.ownRecord || !entry || entry.id !== focusedRecord ||
+        workSearch.get("amend") !== "1" || entry.approvalStatus !== "returned" ||
+        entry.source !== "manual" || openedAmendment.current === entry.id) return;
+    openedAmendment.current = entry.id;
+    openDraftEditor(entry);
+  });
   const latestConflictedSession = conflictSessionId
     ? work.data?.items.find((item) => item.id === conflictSessionId) ?? null
     : null;
@@ -5682,11 +5235,12 @@ export function WorkPage() {
             }}
             variant={showForm ? "secondary" : "primary"}
           >
-            <Plus size={18} />
+            <ListPlus size={18} />
             {showForm ? "收起录入" : "手工录入"}
           </Button>
         }
       />
+      {focusedRecord && !amending && /^[a-f0-9-]{36}$/i.test(focusedRecord) ? <Card className="mb-5"><CardHeader><h2>定位工作记录与引用版本</h2><Link to="/work">关闭定位</Link></CardHeader><CardContent><WorkFactContext id={focusedRecord} expectedVersion={workSearch.get("version")}><ReadOnlyEvidenceList sessionId={focusedRecord} /></WorkFactContext><div className="flex flex-wrap gap-2">{focusedWork.data?.ownRecord ? focusedWork.data.session.approvalStatus === "pending_review" ? <Button variant="secondary" onClick={() => withdraw.mutate(focusedWork.data!.session)} disabled={withdraw.isPending}>撤回此记录以修改</Button> : ["approved", "locked"].includes(focusedWork.data.session.approvalStatus) || focusedWork.data.session.source !== "manual" ? <Button variant="secondary" onClick={() => openCorrectionEditor(focusedWork.data!.session)}>申请更正此记录</Button> : <Button onClick={() => openDraftEditor(focusedWork.data!.session)}>{focusedWork.data.session.approvalStatus === "returned" ? "在原单补交" : "编辑定位到的草稿"}</Button> : null}</div></CardContent></Card> : null}
       <CycleOverview compact />
       <HistoricalRangePicker onChange={(range) => { const params = new URLSearchParams(workSearch); params.delete("record"); params.delete("version"); if (range) { params.set("from", range.from.toISOString()); params.set("to", range.to.toISOString()); } else { params.delete("from"); params.delete("to"); params.delete("status"); } setWorkSearch(params); }} />
       <section className="work-review-options" aria-label="提交规则与周期复核">
@@ -5694,10 +5248,9 @@ export function WorkPage() {
         <WorkReviewDraft key={`${workSearch.get("from")}|${workSearch.get("to")}`} from={workSearch.get("from")} to={workSearch.get("to")} />
       </section>
       {selectedWorkStatus ? <p className="lifecycle-caption">正在查看所选周期与状态：{selectedWorkStatus}。<Link to="/work">清除筛选</Link></p> : null}
-      {focusedRecord && /^[a-f0-9-]{36}$/i.test(focusedRecord) ? <Card className="mb-5"><CardHeader><h2>定位工作记录与引用版本</h2><Link to="/work">关闭定位</Link></CardHeader><CardContent><WorkFactContext id={focusedRecord} expectedVersion={workSearch.get("version")}><ReadOnlyEvidenceList sessionId={focusedRecord} /></WorkFactContext><div className="flex flex-wrap gap-2">{focusedWork.data?.ownRecord ? focusedWork.data.session.approvalStatus === "pending_review" ? <Button variant="secondary" onClick={() => withdraw.mutate(focusedWork.data!.session)} disabled={withdraw.isPending}>撤回此记录以修改</Button> : ["approved", "locked"].includes(focusedWork.data.session.approvalStatus) || focusedWork.data.session.source !== "manual" ? <Button variant="secondary" onClick={() => openCorrectionEditor(focusedWork.data!.session)}>申请更正此记录</Button> : <Button onClick={() => openDraftEditor(focusedWork.data!.session)}>编辑定位到的草稿</Button> : null}</div></CardContent></Card> : null}
       {saveMessage ? (
         <div className="work-save-status" role="status">
-          <Check size={16} />
+          <CircleCheckBig size={16} />
           <span>{saveMessage}</span>
           <button aria-label="关闭保存结果" onClick={() => setSaveMessage(null)} type="button">×</button>
         </div>
@@ -5735,8 +5288,8 @@ export function WorkPage() {
         </CardContent></Card>
       ) : null}
       <WorkspaceDialog open={showForm} wide busy={create.isPending} returnFocus={manualEntryButton}
-        title={editingSession ? editingPlan ? "编辑云端计划草稿" : "编辑手工草稿" : correctionSession ? "发起记录更正申请" : "补录一段真实工作"}
-        description="按步骤填写时间、工作、证据和项目；输入会保留，最终保存仍由服务端校验。"
+        title={amending ? "补正原工时单" : editingSession ? editingPlan ? "编辑云端计划草稿" : "编辑手工草稿" : correctionSession ? "发起记录更正申请" : "补录一段真实工作"}
+        description={amending ? "修改后直接送回审核，保留原有附件和处理记录。" : "按步骤填写时间、工作、证据和项目，最终保存由服务端校验。"}
         onClose={() => {
           if (create.isPending) return;
           if (editingSession || correctionSession) {
@@ -5747,6 +5300,7 @@ export function WorkPage() {
         <Card className="work-editor mb-5" id="work-editor">
           <div className="work-editor-grid">
             <fieldset className="work-editor-form min-w-0" disabled={create.isPending} aria-busy={create.isPending}>
+              {amending ? <ReviewCenter mine entity={editingSession.id} filter="returned" amendment /> : (
               <div className="work-editor-heading mb-6 flex items-start justify-between gap-4">
                 <div className="min-w-0">
                   <p className="app-section-label">工作记录编辑器</p>
@@ -5778,7 +5332,7 @@ export function WorkPage() {
                       ? "更正申请"
                       : "草稿"}
                 </Badge>
-              </div>
+              </div>)}
               {!editingSession && !correctionSession ? (
                 <details className="fx-editor-backup mb-4">
                   <summary>预填写与恢复 · 输入会自动暂存</summary>
@@ -5824,7 +5378,7 @@ export function WorkPage() {
               <p className="fx-editor-backup-status mb-4 text-xs leading-5 text-[var(--text-muted)]" role="status">
                 {backupUnavailable ? "此浏览器无法自动暂存录入，请及时保存云端草稿。" : !editingSession && !correctionSession ? "新录入会在当前标签页自动暂存，刷新或返回可恢复文字、时间和关联；附件文件需重新选择。关闭标签页前请保存云端草稿或本机预填写。" : "修改与更正需主动保存；切换页面前请核对是否已提交。"}
               </p>
-              <StepForm steps={["工作时间", "内容与结果", "证据与可见性", "关联项目", "核对保存"]}
+              <StepForm singlePage={amending} steps={["工作时间", "内容与结果", "证据与可见性", "关联项目", "核对保存"]}
                 validateStage={(stage) => {
                   if (stage === 0) { const start = safeLocalInputDate(manual.startAt).getTime(), end = safeLocalInputDate(manual.endAt).getTime(); if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return "请填写有效的开始和结束时间，结束须晚于开始。"; }
                   if (stage === 1 && !manual.content.trim()) return "请填写实际工作内容。";
@@ -5834,7 +5388,7 @@ export function WorkPage() {
                 className="grid gap-4 md:grid-cols-2"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!create.isPending) create.mutate(editingPlan ? "plan" : "fact");
+                  if (!create.isPending && !evidenceSaving && !(amending && uncommittedEvidence)) create.mutate(editingPlan ? "plan" : "fact");
                 }}
               >
                 <Field label="开始时间" wizardStep={0}>
@@ -5880,8 +5434,9 @@ export function WorkPage() {
                     />
                   </Field>
                 </div>
+                {manualEndTime<=entryNow+300000 && <WorkHint draft={manual} step="details" intake={reviewIntake.data} breaks={manualBreaks} evidence={primaryEvidence} existing={!!editingSession||!!correctionSession} onUse={result=>setManual({...manual,result})}/>}
                 <div className="md:col-span-2">
-                  <Field hint="可留空，提交前也可以继续补充。" label="工作结果">
+                  <Field hint="请如实填写进展或未完成部分。" label="工作结果">
                     <textarea
                       className={textAreaClass}
                       maxLength={10000}
@@ -5900,10 +5455,11 @@ export function WorkPage() {
                   <div className="md:col-span-2">
                     {!Number.isFinite(manualEndTime) ? (
                       <>
-                        {hasPendingWorkEvidence(primaryEvidence) ? <DirectEvidenceFields fileUploads={evidenceCapabilities.data?.fileUploads} onChange={setPrimaryEvidence} value={primaryEvidence} /> : null}
+                        {hasPendingWorkEvidence(primaryEvidence) ? <DirectEvidenceFields contentReview={reviewIntake.data?.contentReview} fileUploads={evidenceCapabilities.data?.fileUploads} onChange={setPrimaryEvidence} value={primaryEvidence} /> : null}
                       </>
                     ) : manualEndTime <= entryNow + 5 * 60_000 ? (
                       <DirectEvidenceFields
+                        contentReview={reviewIntake.data?.contentReview}
                         fileUploads={evidenceCapabilities.data?.fileUploads}
                         onChange={setPrimaryEvidence}
                         value={primaryEvidence}
@@ -5911,6 +5467,7 @@ export function WorkPage() {
                     ) : (
                       <PlanEvidenceNotice evidence={primaryEvidence} onClear={() => setPrimaryEvidence({ url: "", text: "", files: [] })} />
                     )}
+                    {manualEndTime<=entryNow+300000&&<WorkHint draft={manual} step="materials" intake={reviewIntake.data} breaks={manualBreaks} evidence={primaryEvidence} onUse={result=>setManual({...manual,result})}/>}
                     <section className="work-segment-batch" aria-label="同批次更多工作段">
                       <div className="work-segment-batch-head">
                         <div>
@@ -5939,7 +5496,7 @@ export function WorkPage() {
                           type="button"
                           variant="secondary"
                         >
-                          <Plus size={15} />添加一段
+                          <FolderPlus size={15} />添加一段
                         </Button>
                       </div>
                       {additionalSegments.map((segment, index) => {
@@ -6013,7 +5570,7 @@ export function WorkPage() {
                                 </Field>
                               </div>
                               <div className="sm:col-span-2">
-                                <Field label="本段结果（可选）">
+                                <Field label={reviewIntake.data?.requireResult ? "本段工作结果" : "本段结果（可选）"}>
                                   <textarea
                                     className={`${textAreaClass} min-h-20`}
                                     maxLength={10_000}
@@ -6026,17 +5583,20 @@ export function WorkPage() {
                             {!validEndTime ? (
                               <>
                                 <p className="work-plan-evidence-note" role="status">请填写本段有效的结束时间后继续。</p>
-                                {hasPendingWorkEvidence(segment.evidence) ? <DirectEvidenceFields fileUploads={evidenceCapabilities.data?.fileUploads} onChange={(evidence) => updateSegment({ evidence })} value={segment.evidence} /> : null}
+                                {hasPendingWorkEvidence(segment.evidence) ? <DirectEvidenceFields contentReview={reviewIntake.data?.contentReview} fileUploads={evidenceCapabilities.data?.fileUploads} onChange={(evidence) => updateSegment({ evidence })} value={segment.evidence} /> : null}
                               </>
                             ) : planned ? (
                               <PlanEvidenceNotice evidence={segment.evidence} onClear={() => updateSegment({ evidence: { url: "", text: "", files: [] } })} />
                             ) : (
                               <DirectEvidenceFields
+                                contentReview={reviewIntake.data?.contentReview}
                                 fileUploads={evidenceCapabilities.data?.fileUploads}
                                 onChange={(evidence) => updateSegment({ evidence })}
                                 value={segment.evidence}
                               />
                             )}
+                            {validEndTime && !planned && <WorkHint draft={segment} intake={reviewIntake.data}
+                              breaks={[]} evidence={segment.evidence} onUse={result=>updateSegment({result})}/>}
                           </article>
                         );
                       })}
@@ -6047,6 +5607,7 @@ export function WorkPage() {
                   <div className="md:col-span-2">
                     <EvidencePanel
                       defaultOpen
+                      onPendingChange={setUncommittedEvidence}
                       sessionId={(editingSession ?? correctionSession)!.id}
                     />
                   </div>
@@ -6194,7 +5755,9 @@ export function WorkPage() {
 
 </div>
                 <Field
-                  hint="提交后，全体成员可在团队动态查看工作内容和结果。时段与时长仅对有权限的管理人员开放。此处控制记录详情与证据的可见范围；提交审核至少需要一项审核人可见的证据，选择“仅自己”只能保存草稿。"
+                  hint={"团队可见工作内容和结果，时长仅授权人员可见。" + (reviewIntake.data?.contentReview
+                    ? "无附件时将结合工作内容和历史核验，缺少独立依据需人工复核。"
+                    : "提交时至少提供一项审核人可见的证据。仅自己可见的材料不能用于审核。")}
                   label="可见范围" wizardStep={2}
                 >
                   <select
@@ -6213,7 +5776,7 @@ export function WorkPage() {
                 <div className="work-project-recommender md:col-span-2">
                   <div className="work-project-recommender-head">
                     <div>
-                      <span><Sparkles size={16} />智能关联推荐</span>
+                      <span><BookOpenCheck size={16} />智能关联推荐</span>
                       <small>
                         根据工作内容、结果、你的负责节点和最近使用记录实时排序
                       </small>
@@ -6357,7 +5920,7 @@ export function WorkPage() {
                   </div>
                 ) : (
                   <div className="work-project-suggestion md:col-span-2" role="note">
-                    <FolderKanban size={17} />
+                    <FolderClosed size={17} />
                     <p>
                       <strong>建议关联相关项目</strong>
                       <span>便于归集投入与查看进度；暂时无法确定时可以跳过，草稿仍可正常保存。</span>
@@ -6498,9 +6061,10 @@ export function WorkPage() {
                       {create.isPending ? "正在保存…" : "保存云端计划"}
                     </Button>
                   ) : null}
+                  {amending && uncommittedEvidence && <p role="status">请先保存或清空正在编辑的证据，等待上传完成。</p>}
                   <Button
                     disabled={
-                      create.isPending ||
+                      create.isPending || evidenceSaving || (amending && uncommittedEvidence) ||
                       (linkedProjectNodes.length > 0 && !primaryProjectNodeId)
                     }
                     type="submit"
@@ -6511,7 +6075,7 @@ export function WorkPage() {
                         ? "提交更正申请"
                         : editingPlan
                           ? "保存计划修改"
-                          : editingSession
+                          : amending ? "补正并重新提交" : editingSession
                             ? "保存修改"
                             : "保存真实工时草稿"}
                   </Button>
@@ -6563,7 +6127,7 @@ export function WorkPage() {
                 </p>
                 {activeTimer.metadata.projectNodeIds?.length ? (
                   <p className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[var(--surface-subtle)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-muted)]">
-                    <FolderKanban size={14} />
+                    <FolderCheck size={14} />
                     已关联 {activeTimer.metadata.projectNodeIds.length}{" "}
                     个项目节点
                     {activeTimer.metadata.primaryProjectNodeId
@@ -6596,7 +6160,7 @@ export function WorkPage() {
                         })
                       }
                     >
-                      <Play size={17} />
+                      <CirclePlay size={17} />
                       继续
                     </Button>
                   ) : (
@@ -6609,7 +6173,7 @@ export function WorkPage() {
                         })
                       }
                     >
-                      <Play size={17} />
+                      <StepForward size={17} />
                       结束休息
                     </Button>
                   )}
@@ -6624,7 +6188,7 @@ export function WorkPage() {
                       }
                       variant="secondary"
                     >
-                      <TimerReset size={17} />
+                      <TimerOff size={17} />
                       休息
                     </Button>
                   ) : null}
@@ -6686,7 +6250,7 @@ export function WorkPage() {
                   }
                   type="submit"
                 >
-                  <Play size={17} />
+                  <PlaySquare size={17} />
                   开始计时
                 </Button>
                 <ErrorMessage error={startTimer.error ?? projects.error} />
@@ -6763,6 +6327,8 @@ export function WorkPage() {
                               ? "更正审核中"
                               : "发起更正"}
                           </Button>
+                        ) : item.submissionStatus === "draft" && item.approvalStatus === "returned" && item.source === "manual" ? (
+                          <Button disabled={create.isPending} onClick={() => openDraftEditor(item)} size="compact">在原单补交</Button>
                         ) : item.submissionStatus === "draft" ? (
                           <div className="flex flex-wrap gap-2">
                             {item.source === "manual" ? (
@@ -6781,8 +6347,8 @@ export function WorkPage() {
                               onClick={() => submit.mutate(item)}
                               size="compact"
                             >
-                              <FileCheck2 size={16} />
-                              {submit.isPending && submit.variables?.id === item.id ? "正在提交…" : "提交审核"}
+                              <FileBadge size={16} />
+                              {submit.isPending && submit.variables?.id === item.id ? "正在提交…" : item.approvalStatus==="returned"?"补充证据后重新提交":"提交审核"}
                             </Button>
                           </div>
                         ) : item.approvalStatus === "pending_review" ? (
@@ -6800,7 +6366,7 @@ export function WorkPage() {
                             size="compact"
                             variant="secondary"
                           >
-                            <RotateCcw size={16} />
+                            <RecordHistory size={16} />
                             撤回修改
                           </Button>
                         ) : null
@@ -6814,7 +6380,7 @@ export function WorkPage() {
                     </div>
                     {submit.error && submit.variables?.id === item.id ? (
                       <div className="work-review-feedback" role="alert">
-                        <AlertCircle size={16} />
+                        <BadgeAlert size={16} />
                         <span>
                           <strong>这条工作进度尚未提交成功</strong>
                           <small>{submit.error.message} 请在下方核对证据可见范围与记录版本后重试。</small>
@@ -6826,6 +6392,7 @@ export function WorkPage() {
                     {item.recordKind === "fact" ? (
                       <><RecordReadiness id={item.id} /><EvidencePanel sessionId={item.id} /></>
                     ) : null}
+                    {item.recordKind==="fact"&&item.approvalStatus==="returned"&&<ReviewCenter mine entity={item.id} filter="returned"/>}
                     <WorkVersionHistory sessionId={item.id} />
                     {correction ? (
                       <p
@@ -6847,7 +6414,7 @@ export function WorkPage() {
             ) : (
               <EmptyState
                 description="现在可以手工录入，或使用左侧主计时器。"
-                icon={<Clock3 />}
+                icon={<AlarmClock />}
                 title="还没有工时记录"
               />
             )}
@@ -6975,7 +6542,7 @@ export function ProjectsPage({ me }: { me: Me }) {
         actions={
           hasGrant(me, "project.create") ? (
             <Button onClick={() => setShowForm((value) => !value)}>
-              <Plus size={18} />
+              <BookPlus size={18} />
               新建项目
             </Button>
           ) : undefined
@@ -7093,7 +6660,7 @@ export function ProjectsPage({ me }: { me: Me }) {
                     {canOpen ? (
                       <span className="inline-flex items-center gap-1">
                         更新于 {formatDateTime(project.updatedAt)}
-                        <ArrowUpRight size={13} />
+                        <CircleArrowOutUpRight size={13} />
                       </span>
                     ) : (
                       <Button
@@ -7136,7 +6703,7 @@ export function ProjectsPage({ me }: { me: Me }) {
               ) : null
             }
             description="当前组织还没有可加入的项目。"
-            icon={<FolderKanban />}
+            icon={<Folders />}
             title="没有可访问的项目"
           />
         </Card>
@@ -7254,7 +6821,7 @@ export function LegacyProjectDetailPage({ me }: { me: Me }) {
       <Card>
         <EmptyState
           description={tree.error?.message ?? "项目不存在或没有访问权限。"}
-          icon={<AlertCircle />}
+          icon={<ShieldAlert />}
           title="无法打开项目"
         />
       </Card>
@@ -7332,7 +6899,7 @@ export function LegacyProjectDetailPage({ me }: { me: Me }) {
                   value={title}
                 />
                 <Button disabled={create.isPending} type="submit">
-                  <Plus size={17} />
+                  <NotebookPen size={17} />
                   添加
                 </Button>
               </form>
@@ -7376,7 +6943,7 @@ export function LegacyProjectDetailPage({ me }: { me: Me }) {
                       style={{ paddingLeft: `${Math.min(depth, 8) * 22}px` }}
                     >
                       <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-[var(--surface-subtle)] text-[var(--accent-strong)]">
-                        <ChevronRight size={16} />
+                        <MoveRight size={16} />
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold">
@@ -7412,7 +6979,7 @@ export function LegacyProjectDetailPage({ me }: { me: Me }) {
                   ? "没有匹配的节点，换个关键词试试。"
                   : "添加任务、阶段、里程碑或交付物，形成可追溯项目树。"
               }
-              icon={<FolderKanban />}
+              icon={<FolderSearch />}
               title={normalizedSearch ? "没有搜索结果" : "项目树为空"}
             />
           )}
@@ -7422,6 +6989,11 @@ export function LegacyProjectDetailPage({ me }: { me: Me }) {
   );
 }
 interface ApprovalItem {
+  reviewRound?: number | null;
+  reviewOrigin?: string | null;
+  reviewState?: string | null;
+  previousReason?: string | null;
+  changedFields?: string[];
   displayName?: string;
   cutoffAt?: string | null;
   request: {
@@ -7509,6 +7081,7 @@ export function ApprovalsPage() {
         method: "POST",
         body: {
           decision,
+          expectedVersion:approvals.data?.items.find(item=>item.request.id===id)?.session.version,
           ...(reason?.trim() ? { reason: reason.trim() } : {}),
         },
       }),
@@ -7565,6 +7138,8 @@ export function ApprovalsPage() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["work-corrections-pending"] }),
         queryClient.invalidateQueries({ queryKey: ["work-corrections-mine"] }),
+      queryClient.invalidateQueries({ queryKey: ["review-cases"] }),
+      queryClient.invalidateQueries({ queryKey: ["notifications"] }),
         queryClient.invalidateQueries({ queryKey: ["work-sessions"] }),
         queryClient.invalidateQueries({ queryKey: ["payroll-me"] }),
       ]);
@@ -7608,6 +7183,12 @@ export function ApprovalsPage() {
                           : "待审核"}
                       </Badge>
                     </div>
+                    <div className="review-submission-line">
+                      <strong>{submissionLabel(item.reviewRound, item.reviewOrigin, item.previousReason)}</strong>
+                      {item.reviewState === "manual" && <span>待人工复核</span>}
+                      {!!item.changedFields?.length && <span>已改 {item.changedFields.join("、")}</span>}
+                    </div>
+                    {item.previousReason && <p className="review-last-reason">上次处理 · {item.previousReason}</p>}
                     <p className="mt-2 text-sm text-[var(--text-muted)]">
                       {formatDateTime(item.session.startAt)} –{" "}
                       {formatDateTime(item.session.endAt)} ·{" "}
@@ -7644,7 +7225,7 @@ export function ApprovalsPage() {
                       }
                       variant="ghost"
                     >
-                      <Paperclip size={17} />
+                      <Files size={17} />
                       {expandedApprovalId === item.request.id
                         ? "收起附件"
                         : "查看工作与附件"}
@@ -7668,7 +7249,7 @@ export function ApprovalsPage() {
                       }}
                       variant="secondary"
                     >
-                      <RotateCcw size={17} />
+                      <RotateCcwSquare size={17} />
                       退回修改
                     </Button>
                     <Button
@@ -7685,13 +7266,14 @@ export function ApprovalsPage() {
                         });
                       }}
                     >
-                      <Check size={17} />
+                      <SquareCheckBig size={17} />
                       批准
                     </Button>
                   </div>
                 </div>
                 {expandedApprovalId === item.request.id ? (
                   <section className="approval-evidence-detail" aria-label="待审核工作与附件详情">
+                    <ReviewCenter filter="active" entity={item.session.id}/>
                     <WorkFactContext id={item.session.id} />
                     <dl className="approval-fact-grid">
                       <div><dt>工作内容</dt><dd>{item.session.content}</dd></div>
@@ -7725,7 +7307,7 @@ export function ApprovalsPage() {
         <Card>
           <EmptyState
             description="新提交且位于你授权范围内的工时会出现在这里。"
-            icon={<FileCheck2 />}
+            icon={<ClipboardList />}
             title="没有待处理审批"
           />
         </Card>
@@ -7846,7 +7428,7 @@ export function ApprovalsPage() {
                         decideCorrection.mutate({ item, decision: "approved" })
                       }
                     >
-                      <Check size={17} />
+                      <BadgeCheck size={17} />
                       {canAdjustPayroll && current.amount.trim()
                         ? "批准并写入下期调整"
                         : "批准并留存结论"}
@@ -7861,7 +7443,7 @@ export function ApprovalsPage() {
                       }
                       variant="secondary"
                     >
-                      <RotateCcw size={17} />
+                      <RefreshCcwDot size={17} />
                       驳回申请
                     </Button>
                   </div>
@@ -8496,7 +8078,7 @@ export function PayrollManagementPanel({ me, section }: { me: Me; section: "over
           </CardContent>
         </Card>
       ) : null}
-      {section === "overview" && !currentTeamPayroll.length && <Card><EmptyState title="暂无团队薪资预估" description="已激活成员配置生效方案后，这里会显示本月薪资预估。" icon={<CircleDollarSign />} /></Card>}
+      {section === "overview" && !currentTeamPayroll.length && <Card><EmptyState title="暂无团队薪资预估" description="已激活成员配置生效方案后，这里会显示本月薪资预估。" icon={<Banknote />} /></Card>}
       {section === "plans" && <Card>
         <CardHeader>
           <div>
@@ -8617,7 +8199,7 @@ export function PayrollManagementPanel({ me, section }: { me: Me; section: "over
                   type="button"
                   variant="secondary"
                 >
-                  <Plus size={15} /> 添加补贴
+                  <ClipboardPlus size={15} /> 添加补贴
                 </Button>
               </div>
               {planForm.subsidies.length ? (
@@ -9225,9 +8807,9 @@ export function PayrollPage({ view }: { view: "current" | "breakdown" | "hours" 
           <div className="fx-salary-keyfacts"><StatusLine label="本月已批准工时" value={formatDuration(livePreview.approvedSeconds)} /><StatusLine label="待审核工时" value={formatDuration(livePreview.pendingSeconds)} /><StatusLine label="已批准报销 · 已计入本月预估" value={money(livePreview.currency, livePreview.approvedReimbursementAmount ?? "0")} /></div>
         </section>
         <div className="fx-salary-shortcuts" aria-label="薪资详情入口">
-          <Link to="/payroll/breakdown"><span>计算依据<small>计薪方式、奖励、补贴与报销</small></span><ArrowUpRight size={18} /></Link>
-          <Link to="/payroll/hours"><span>工时明细<small>逐周与逐日核对已批、待审工时</small></span><ArrowUpRight size={18} /></Link>
-          <Link to="/payroll/trends"><span>趋势与预测<small>每日投入、累计金额与预测区间</small></span><ArrowUpRight size={18} /></Link>
+          <Link to="/payroll/breakdown"><span>计算依据<small>计薪方式、奖励、补贴与报销</small></span><SquareArrowOutUpRight size={18} /></Link>
+          <Link to="/payroll/hours"><span>工时明细<small>逐周与逐日核对已批、待审工时</small></span><TrendingUp size={18} /></Link>
+          <Link to="/payroll/trends"><span>趋势与预测<small>每日投入、累计金额与预测区间</small></span><ChartSpline size={18} /></Link>
         </div>
         <p className="fx-detail-meta">预估包含当前可计薪的工作、奖励与已批准报销；待审核部分会随审批结果更新。正式金额可在历史工资单中核对。</p>
       </>}
@@ -9428,14 +9010,14 @@ export function PayrollPage({ view }: { view: "current" | "breakdown" | "hours" 
         <Card>
           <EmptyState
             description="所选范围内暂无工资单。结算后可在这里查看明细并确认收款。"
-            icon={<CircleDollarSign />}
+            icon={<Coins />}
             title="暂无薪资批次"
           />
         </Card>
       ) : null}
       {view !== "history" && payroll.isPending && <Card><LoadingBlock /></Card>}
-      {view !== "history" && payroll.isSuccess && !livePreview && <Card><EmptyState icon={<CircleDollarSign />} title="暂无本月薪资预估" description={payroll.data.currentPlan ? "本月尚无可用薪资预估，可到历史工资单查看已生成的账单。" : "管理员尚未为你配置生效的薪资方案。"} /></Card>}
-      {view === "trends" && livePreview && !livePreview.salaryTimeline.length && <Card><EmptyState icon={<ChartNoAxesCombined />} title="暂无薪资趋势" description="形成每日投入后，可以在这里查看累计金额与预测区间。" /></Card>}
+      {view !== "history" && payroll.isSuccess && !livePreview && <Card><EmptyState icon={<HandCoins />} title="暂无本月薪资预估" description={payroll.data.currentPlan ? "本月尚无可用薪资预估，可到历史工资单查看已生成的账单。" : "管理员尚未为你配置生效的薪资方案。"} /></Card>}
+      {view === "trends" && livePreview && !livePreview.salaryTimeline.length && <Card><EmptyState icon={<ChartColumnIncreasing />} title="暂无薪资趋势" description="形成每日投入后，可以在这里查看累计金额与预测区间。" /></Card>}
       <div className="mt-4">
         <ErrorMessage error={payroll.error} onRetry={() => void payroll.refetch()} retrying={payroll.isFetching} />
         <ErrorMessage error={acknowledge.error} />
@@ -9765,7 +9347,7 @@ export function LegacyCalendarPageV2() {
                 ) : (
                   <EmptyState
                     description="当前周期没有工时；创建记录后会按个人时区显示。"
-                    icon={<CalendarDays />}
+                    icon={<CalendarMinus />}
                     title="日历中还没有记录"
                   />
                 )}
@@ -9856,7 +9438,7 @@ export function LegacyCalendarPageV2() {
               ) : (
                 <EmptyState
                   description="当前周期没有工时；创建记录后会按个人时区显示。"
-                  icon={<CalendarDays />}
+                  icon={<CalendarFold />}
                   title="没有可对账的记录"
                 />
               )}
@@ -10008,7 +9590,7 @@ export function LegacyCalendarPage() {
         <Card>
           <EmptyState
             description={`当前${view === "day" ? "日" : view === "week" ? "周" : "月"}没有工时；创建记录后会按个人时区显示。`}
-            icon={<CalendarDays />}
+            icon={<CalendarSync />}
             title="日历中还没有记录"
           />
         </Card>
@@ -10181,7 +9763,7 @@ export function TeamPage({ me }: { me: Me }) {
                       {item.result ? <small>结果：{item.result}</small> : null}
                       {timing && <time dateTime={timing.startAt}>{formatDateTime(timing.startAt)} · {formatDuration(timing.netSeconds)}</time>}
                     </span>
-                    <ChevronRight
+                    <CircleArrowRight
                       className={expandedActivityId === item.id ? "rotate-90" : ""}
                       size={17}
                     />
@@ -10209,7 +9791,7 @@ export function TeamPage({ me }: { me: Me }) {
             <Card>
               <EmptyState
                 description={filtered ? "试着更换成员、项目或搜索内容。" : "成员提交工作后，内容会出现在这里。"}
-                icon={<Users />}
+                icon={<UserRoundPlus />}
                 title={filtered ? "所选范围暂无工作动态" : "暂无团队工作内容"}
               />
             </Card>
@@ -10220,7 +9802,7 @@ export function TeamPage({ me }: { me: Me }) {
         <Card>
           <EmptyState
             description="暂时无法读取团队动态。"
-            icon={<Users />}
+            icon={<Group />}
             title="团队动态不可用"
           />
         </Card>
@@ -10233,6 +9815,7 @@ export function TeamPage({ me }: { me: Me }) {
 }
 
 interface AnalyticsSummary {
+  workload?:Workload;
   range: { from: string; to: string; timezone: string };
   totals: {
     sessionCount: number;
@@ -10735,7 +10318,6 @@ export function AnalyticsPage({ me }: { me: Me }) {
   const analytics = useQuery({
     queryKey: ["analytics", me.user.membershipId, days, forecastDays, filters, today, from.toISOString(), to.toISOString()],
     queryFn: ({ signal }) => api<AnalyticsSummary>(analyticsUrl, { signal }),
-    placeholderData: (previous) => previous,
     refetchOnWindowFocus: false,
     staleTime: 15_000,
   });
@@ -11195,7 +10777,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
         >
           <button className="analytics-filter-toggle" aria-expanded={filtersOpen} aria-controls="analytics-filter-controls" onClick={() => setFiltersOpen((open) => !open)} type="button">
             <span>筛选{activeFilterCount ? ` · ${activeFilterCount}` : ""}</span>
-            <ChevronRight className={filtersOpen ? "rotate-90" : ""} size={16} />
+            <SquareArrowRight className={filtersOpen ? "rotate-90" : ""} size={16} />
           </button>
           <div className="analytics-filter-controls" id="analytics-filter-controls">
             <select aria-label="筛选项目" className={fieldClass} onChange={(event) => changeFilter("projectId", event.target.value)} value={filters.projectId}>
@@ -11233,6 +10815,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
       ) : analytics.data ? (
         <>
           {canExport ? <BackgroundExportPanel from={from} to={to} filters={filters} /> : null}
+          {analytics.data.workload&&<WorkloadPanel value={analytics.data.workload}/>}
           <div className="analytics-metrics-grid mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Metric
               hint={`最近 ${days} 天`}
@@ -11274,7 +10857,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
                 ) : (
                   <EmptyState
                     description="该区间没有工时。"
-                    icon={<CalendarDays />}
+                    icon={<Calendar1 />}
                     title="没有趋势数据"
                   />
                 )}
@@ -11302,7 +10885,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
                 ) : (
                   <EmptyState
                     description="该区间没有项目归属数据。"
-                    icon={<FolderKanban />}
+                    icon={<FolderClock />}
                     title="没有项目分布"
                   />
                 )}
@@ -11312,19 +10895,19 @@ export function AnalyticsPage({ me }: { me: Me }) {
           <div className="mt-5 grid gap-5 xl:grid-cols-2">
             <Card className="analytics-chart-card">
               <CardHeader><div><p className="app-section-label">时段分布</p><h2 className="mt-2 font-extrabold tracking-[-0.025em]">24 小时工作节奏</h2></div></CardHeader>
-              <CardContent>{analytics.data.byHour.some((item) => item.seconds > 0) ? <AnalyticsChart ariaLabel="24 小时工作节奏图" option={rhythmOption} /> : <EmptyState description="该区间没有可汇总的时段。" icon={<Clock3 />} title="没有节奏数据" />}</CardContent>
+              <CardContent>{analytics.data.byHour.some((item) => item.seconds > 0) ? <AnalyticsChart ariaLabel="24 小时工作节奏图" option={rhythmOption} /> : <EmptyState description="该区间没有可汇总的时段。" icon={<Clock8 />} title="没有节奏数据" />}</CardContent>
             </Card>
             <Card className="analytics-chart-card">
               <CardHeader><div><p className="app-section-label">日历密度</p><h2 className="mt-2 font-extrabold tracking-[-0.025em]">工作记录热力图</h2></div></CardHeader>
-              <CardContent>{analytics.data.totals.totalSeconds > 0 ? <AnalyticsChart ariaLabel="工作记录日历热力图" option={heatmapOption} /> : <EmptyState description="该区间没有工时。" icon={<CalendarDays />} title="没有热力数据" />}</CardContent>
+              <CardContent>{analytics.data.totals.totalSeconds > 0 ? <AnalyticsChart ariaLabel="工作记录日历热力图" option={heatmapOption} /> : <EmptyState description="该区间没有工时。" icon={<CalendarHeart />} title="没有热力数据" />}</CardContent>
             </Card>
             <Card className="analytics-chart-card">
               <CardHeader><div><p className="app-section-label">审核结构</p><h2 className="mt-2 font-extrabold tracking-[-0.025em]">审核状态分布</h2></div></CardHeader>
-              <CardContent>{analytics.data.byApproval.length ? <AnalyticsChart ariaLabel="审核状态分布图" onDataSelect={({ data }) => { const status = analyticsSelectionId(data, "approvalState"); if (status) changeFilter("approvalState", status); }} option={approvalOption} /> : <EmptyState description="该区间没有审核数据。" icon={<FileCheck2 />} title="没有审核分布" />}</CardContent>
+              <CardContent>{analytics.data.byApproval.length ? <AnalyticsChart ariaLabel="审核状态分布图" onDataSelect={({ data }) => { const status = analyticsSelectionId(data, "approvalState"); if (status) changeFilter("approvalState", status); }} option={approvalOption} /> : <EmptyState description="该区间没有审核数据。" icon={<ClipboardCheck />} title="没有审核分布" />}</CardContent>
             </Card>
             <Card className="analytics-chart-card">
               <CardHeader><div><p className="app-section-label">事实流转</p><h2 className="mt-2 font-extrabold tracking-[-0.025em]">记录到计薪漏斗</h2></div></CardHeader>
-              <CardContent>{analytics.data.funnel[0]?.count ? <AnalyticsChart ariaLabel="记录到计薪漏斗图" option={funnelOption} /> : <EmptyState description="该区间没有可流转的记录。" icon={<ListTodo />} title="没有流转数据" />}</CardContent>
+              <CardContent>{analytics.data.funnel[0]?.count ? <AnalyticsChart ariaLabel="记录到计薪漏斗图" option={funnelOption} /> : <EmptyState description="该区间没有可流转的记录。" icon={<ListChecks />} title="没有流转数据" />}</CardContent>
             </Card>
           </div>
           <div className="mt-5 grid gap-5 xl:grid-cols-2">
@@ -11344,7 +10927,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
                 </select>
               </CardHeader>
               <CardContent>
-                {analytics.data.forecast.predicted.length ? <AnalyticsChart ariaLabel="事实与未来工时预测带" option={forecastOption} /> : <EmptyState description="至少需要 7 个连续自然日且其中 2 天有工时，才能识别星期规律并计算预测区间。" icon={<CalendarDays />} title="样本不足" />}
+                {analytics.data.forecast.predicted.length ? <AnalyticsChart ariaLabel="事实与未来工时预测带" option={forecastOption} /> : <EmptyState description="至少需要 7 个连续自然日且其中 2 天有工时，才能识别星期规律并计算预测区间。" icon={<CalendarPlus />} title="样本不足" />}
                 {analytics.data.forecast.predicted.length ? (
                   <p className="analytics-model-note">
                     点击图例可独立显示或隐藏历史事实、程序预测和 90% 预测区间；底部滑块可查看完整日期，悬停会显示该日点预测、上下界和置信等级。模型由星期季节性、工作日/周末、指数平滑和 Theil-Sen 稳健趋势组成；各模型权重由最近 {analytics.data.forecast.model.validationPoints} 个历史日滚动回测自动确定，90% 经验残差和模型分歧共同形成区间。零工时日保留为真实样本。样本 {analytics.data.forecast.model.sampleDays} 天（有工时 {analytics.data.forecast.model.nonZeroSampleDays} 天）{analytics.data.forecast.model.validationWape !== null ? ` · 回测加权误差 ${(analytics.data.forecast.model.validationWape * 100).toFixed(1)}%` : ""}{analytics.data.forecast.model.intervalCoverage !== null ? ` · 区间历史覆盖率 ${(analytics.data.forecast.model.intervalCoverage * 100).toFixed(0)}%` : ""}。预测仅供排期，不进入薪资或考核。
@@ -11368,7 +10951,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
                     }}
                     option={sankeyOption}
                   />
-                ) : <EmptyState description="筛选范围内没有可组成投入路径的事实。" icon={<ListTodo />} title="没有流向数据" />}
+                ) : <EmptyState description="筛选范围内没有可组成投入路径的事实。" icon={<ListCheck />} title="没有流向数据" />}
               </CardContent>
             </Card>
             <Card className="analytics-chart-card">
@@ -11385,7 +10968,7 @@ export function AnalyticsPage({ me }: { me: Me }) {
                     }}
                     option={sunburstOption}
                   />
-                ) : <EmptyState description="筛选范围内没有项目与类型的联合分布。" icon={<FolderKanban />} title="没有层级数据" />}
+                ) : <EmptyState description="筛选范围内没有项目与类型的联合分布。" icon={<FolderArchive />} title="没有层级数据" />}
               </CardContent>
             </Card>
             <Card className="analytics-chart-card">
@@ -11397,16 +10980,17 @@ export function AnalyticsPage({ me }: { me: Me }) {
                     onDataSelect={({ data }) => { const memberId = analyticsSelectionId(data, "membershipId"); if (memberId) changeFilter("memberId", memberId); }}
                     option={memberOption}
                   />
-                ) : <EmptyState description="筛选范围内没有可见成员工时。" icon={<Users />} title="没有负载数据" />}
+                ) : <EmptyState description="筛选范围内没有可见成员工时。" icon={<UserRoundSearch />} title="没有负载数据" />}
               </CardContent>
             </Card>
             <Card className="analytics-chart-card">
               <CardHeader><div><p className="app-section-label">项目健康</p><h2 className="mt-2 font-extrabold tracking-[-0.025em]">投入与节点进度</h2></div></CardHeader>
-              <CardContent>{analytics.data.projectHealth.length ? <AnalyticsChart ariaLabel="项目工时与加权进度图" option={projectHealthOption} /> : <EmptyState description="筛选范围内没有可对账的项目节点。" icon={<FolderKanban />} title="没有项目健康数据" />}</CardContent>
+              <CardContent>{analytics.data.projectHealth.length ? <AnalyticsChart ariaLabel="项目工时与加权进度图" option={projectHealthOption} /> : <EmptyState description="筛选范围内没有可对账的项目节点。" icon={<FolderDot />} title="没有项目健康数据" />}</CardContent>
             </Card>
             <Card className="analytics-chart-card">
               <CardHeader><div><p className="app-section-label">异常检查</p><h2 className="mt-2 font-extrabold tracking-[-0.025em]">需要人工确认的记录</h2></div></CardHeader>
-              <CardContent>{analytics.data.anomalies.length ? <AnalyticsChart ariaLabel="异常记录类别图" option={anomalyOption} /> : <EmptyState description="当前筛选范围没有时长异常标记。" icon={<Check />} title="没有异常" />}</CardContent>
+              <CardContent>
+              {analytics.data.anomalies.length ? <AnalyticsChart ariaLabel="异常记录类别图" option={anomalyOption} /> : <EmptyState description="当前筛选范围没有时长异常标记。" icon={<FileCheck />} title="单条时长规则未命中" />}</CardContent>
             </Card>
           </div>
           <Card className="mt-5">
@@ -11539,6 +11123,7 @@ interface AiReportRecord {
     outputTokens?: number | null;
     sourceSummary?: { conversationHistory?: unknown[]; inputTruncated?: boolean; sources?: unknown[] };
     scope: {
+      chatMode?: string;
       effort?: AiEffort;
       scope?: "self" | "team";
       question?: string;
@@ -11948,27 +11533,26 @@ function AiSettingsEditor({
             />
           </Field>
           <div className="ai-configuration-section md:col-span-2" data-wizard-step={1}><h3>生成与兼容参数</h3><p>可选参数留空时使用供应商默认值；按实际模型能力配置。</p></div>
-          <Field wizardStep={1} hint="限制单份报告长度，直接控制输出成本。" label="最大输出 Token">
+          <Field wizardStep={1} hint="这是单次回复与推理可用的总上限，不会预先扣费。普通对话按需控制，纯确认不调用模型。输入与输出共享模型上下文。" label="最大输出 Token">
             <input
               className={fieldClass}
-              max={16000}
               min={128}
               onChange={(event) => updateNumber("maxOutputTokens", event.target.value)}
               required
               type="number"
-              value={form.maxOutputTokens}
+              value={form.maxOutputTokens || ""}
             />
           </Field>
-          <Field wizardStep={1} hint="超时覆盖连接与完整响应读取，慢模型可适当调高。" label="请求超时（秒）">
+          <Field wizardStep={1} hint="从发出请求到收完回答的最长等待时间。长文和深度推理建议设置为 300 秒。" label="请求超时（秒）">
             <input className={fieldClass} type="number" min={5} max={300} required value={form.generationOptions.requestTimeoutMs / 1000} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, requestTimeoutMs: Number(event.target.value) * 1000 } }))} />
           </Field>
           <Field wizardStep={1} hint="包含首次请求；1 表示不自动重试。网络、限流、服务或回答格式异常可重试，配置错误直接提示。" label="最大尝试次数">
             <input className={fieldClass} type="number" min={1} max={5} required value={form.generationOptions.maxAttempts} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, maxAttempts: Number(event.target.value) } }))} />
           </Field>
-          <Field wizardStep={1} hint="留空使用模型默认值，适用于不接受此参数的模型。" label="温度（Temperature，可选）">
+          <Field wizardStep={1} hint="控制回答的随机程度，越低越稳定。推理模型建议留空。" label="温度（Temperature，可选）">
             <input className={fieldClass} type="number" min={0} max={2} step="0.01" placeholder="模型默认" value={form.generationOptions.temperature ?? ""} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, temperature: event.target.value === "" ? null : Number(event.target.value) } }))} />
           </Field>
-          <Field wizardStep={1} hint="留空使用模型默认值；通常只调整温度或 Top P 中的一项。" label="Top P（可选）">
+          <Field wizardStep={1} hint="控制模型选择用词的范围。建议留空，避免与温度同时调整。" label="Top P（可选）">
             <input className={fieldClass} type="number" min={0} max={1} step="0.01" placeholder="模型默认" value={form.generationOptions.topP ?? ""} onChange={(event) => setForm((current) => ({ ...current, generationOptions: { ...current.generationOptions, topP: event.target.value === "" ? null : Number(event.target.value) } }))} />
           </Field>
           {form.generationOptions.protocol === "openai_compatible" && <Field wizardStep={1} hint="按供应商文档选择；部分推理模型要求 max_completion_tokens。" label="输出 Token 参数">
@@ -11982,7 +11566,7 @@ function AiSettingsEditor({
             </select>
           </Field>}
           <div data-wizard-step={1} className="md:col-span-2">
-            <Field wizardStep={1} label="供应商扩展参数（JSON，可选）" hint="按供应商文档填写额外生成参数，例如 reasoning_effort 或 thinking。使用 JSON 对象；模型、消息和上方已有参数不能重复填写，密钥只填入 API Key。">
+            <Field wizardStep={1} label="供应商扩展参数（JSON，可选）" hint="用于开启模型思考和选择推理强度。当前模型使用 enabled 开启思考，max 表示最高推理档。请勿在此填写密钥。">
               <textarea className={`${textAreaClass} ai-extra-body`} aria-invalid={Boolean(extraBody.error)} aria-describedby="ai-extra-body-error" maxLength={8192} spellCheck={false} rows={5} value={extraBodyText} onChange={(event) => setExtraBodyText(event.target.value)} />
             </Field>
             {extraBody.error ? <p id="ai-extra-body-error" role="alert" className="mt-2 text-xs text-[var(--danger)]">{extraBody.error}</p> : null}
@@ -12050,7 +11634,7 @@ function AiSettingsEditor({
           </label>
           <div className="flex flex-wrap items-center gap-3 md:col-span-2">
             <Button disabled={save.isPending || checkProvider.isPending || Boolean(extraBody.error)} type="submit">
-              <KeyRound size={16} />
+              <LockKeyholeOpen size={16} />
               {save.isPending ? "正在安全保存…" : "验证并保存组织配置"}
             </Button>
             <Button disabled={save.isPending || checkProvider.isPending || Boolean(extraBody.error) || !form.enabled || form.password.length < 8} type="button" variant="secondary" onClick={(event) => { if (event.currentTarget.form?.reportValidity()) save.mutate(true); }}>保存并测试新配置</Button>
@@ -12064,7 +11648,7 @@ function AiSettingsEditor({
               type="button"
               variant="secondary"
             >
-              <Bot size={16} />
+              <BotMessageSquare size={16} />
               {checkProvider.isPending ? "正在测试…" : "测试已保存配置"}
             </Button>
           </div>
@@ -12108,7 +11692,7 @@ function AiSettingsEditor({
 
 export function AiConfigurationPage() {
   const navigate = useNavigate();
-  return <><PageHeader title="AI 模型配置" /><AiSettingsPanel onClose={() => navigate("/ai")} /></>;
+  return <><PageHeader title="AI 模型配置" /><ReviewSettings/><AiSettingsPanel onClose={() => navigate("/ai")} /></>;
 }
 
 export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports" | "compose" }) {
@@ -12117,7 +11701,8 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
   const navigate = useNavigate();
   const { reportId } = useParams();
   const [conversationsOpen, setConversationsOpen] = useState(false);
-  const requestedConversationId = searchParams.get("conversation") ?? "primary";
+  const [freshId]=useState(()=>"chat_"+crypto.randomUUID());
+  const requestedConversationId = searchParams.get("conversation") ?? freshId;
   const conversationId = /^[a-zA-Z0-9_-]{1,64}$/.test(requestedConversationId)
     ? requestedConversationId
     : "primary";
@@ -12129,7 +11714,7 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
   const pageContext = pageArea
     ? {
         area: pageArea,
-        ...(pageArea === "project" &&
+        ...((pageArea==="project"||pageArea==="work"||pageArea==="payroll") &&
         requestedEntityId &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
           requestedEntityId,
@@ -12149,15 +11734,27 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
         : false,
   });
   const [scope, setScope] = useState<"self" | "team">(() => searchParams.get("scope") === "team" && me.permissions.some((grant) => grant.permission === "ai.team_analysis" && grant.scopeKind === "organization") ? "team" : "self");
+  const topics=useTopics(scope);
+  const last=topics.data?.items?.filter(t=>!t.archivedAt&&t.key&&t.updatedAt).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt))[0];
+  const [older,setOlder]=useState(0);
+  const historyPage=useQuery({queryKey:["ai-reports",scope,conversationId,older],enabled:view==="chat"&&!!searchParams.get("conversation"),
+    queryFn:()=>api<{items:AiReportRecord[]}>("/api/ai/reports?scope="+scope+"&conversation="+conversationId+"&offset="+older*100),
+    refetchInterval:q=>q.state.data?.items.some(v=>["running","queued"].includes(v.job.status))?4000:false});
   const [taskType, setTaskType] = useState<AiTaskType>("weekly_summary");
-  const questionCache = useWorkspaceDraft<Record<string, string>>({ identity: me.user.membershipId, entity: "ai-question-drafts", version: 1, initial: {} });
+  const questionCache = useWorkspaceDraft<Record<string, string>>({ identity: me.user.membershipId, entity: "ai-question-drafts-"+me.user.organizationId+"-"+scope, version: 1, initial: {} });
   const questionDrafts = questionCache.value;
   const setQuestionDrafts = questionCache.setValue;
-  const question = questionDrafts[conversationId] ?? "";
+  const firstHelpQuestion = requestedEntityId && conversationId === "help_"+requestedEntityId &&
+    historyPage.isSuccess && historyPage.data.items.length === 0;
+  const historyPrompt = searchParams.get("from") === "memory" && !searchParams.has("conversation")
+    ? scope==="team" ? "团队这几个月的工作重点发生了哪些变化？请结合最近进度、分工和未解决的阻塞，按时间说明。"
+      : "我最近负责的工作和之前相比有什么变化？哪些是延续、切换或返修？请给出具体记录和下一步建议。"
+    : "";
+  const question = questionDrafts[conversationId] ?? (firstHelpQuestion ? "请解释退回原因和补正方法。" : historyPrompt);
   const setQuestion = (value: string) => {
     // History changes before React renders the new conversation. Read the
     // current URL so an immediate keystroke cannot overwrite the old draft.
-    const requestedId = new URLSearchParams(window.location.search).get("conversation") ?? "primary";
+    const requestedId = new URLSearchParams(window.location.search).get("conversation") ?? freshId;
     const targetId = /^[a-zA-Z0-9_-]{1,64}$/.test(requestedId) ? requestedId : "primary";
     setQuestionDrafts((current) => ({ ...current, [targetId]: value }));
   };
@@ -12167,7 +11764,6 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
     next.delete("report");
     navigate(`/ai/reports/${encodeURIComponent(id)}?${next.toString()}`);
   };
-  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   // Same-bucket requests deduplicate; a tab left open overnight must still
   // request a fresh range when the user next creates a report.
   const reportRange = () => {
@@ -12197,9 +11793,6 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
   const choice = useChatEffort(conversationId, view === "chat");
   const sendChat = useMutation({
     mutationFn: (input: { question: string; conversationId: string; rangeDays?: number }) => {
-      const to = new Date();
-      to.setSeconds(0, 0);
-      to.setMinutes(Math.floor(to.getMinutes() / 5) * 5);
       return api("/api/ai/reports", {
         method: "POST",
         body: {
@@ -12209,12 +11802,16 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
           question: input.question.trim(),
           conversationId: input.conversationId,
           ...(pageContext ? { pageContext } : {}),
-          from: new Date(to.getTime() - (input.rangeDays ?? 31) * 86_400_000).toISOString(),
-          to: to.toISOString(),
+          ...chatRange(input.question,input.rangeDays),
         },
       });
     },
     onSuccess: async (_response, input) => {
+      if(window.location.pathname==="/ai"&&!new URLSearchParams(window.location.search).has("conversation")&&input.conversationId===freshId){
+        const next=new URLSearchParams(window.location.search);next.set("conversation",freshId);next.set("scope",scope);navigate("/ai?"+next,{replace:true});
+      }
+      void queryClient.invalidateQueries({queryKey:["ai-topics"]});
+      void queryClient.invalidateQueries({queryKey:["assistant-usage"]});
       setQuestionDrafts((current) => current[input.conversationId] === input.question
         ? { ...current, [input.conversationId]: "" } : current);
       await queryClient.invalidateQueries({ queryKey: ["ai-reports"] });
@@ -12238,39 +11835,9 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
   const canViewOwnPayroll = hasGrant(me, "payroll.view_own");
   const allItems = useMemo(() => reports.data?.items ?? [], [reports.data?.items]);
   const reportItems = allItems.filter((item) => item.job.taskType !== "assistant_chat");
-  const conversations = useMemo(() => {
-    const grouped = new Map<
-      string,
-      { id: string; title: string; updatedAt: string; count: number }
-    >();
-    for (const item of allItems) {
-      if (item.job.taskType !== "assistant_chat") continue;
-      const id = item.job.scope.conversationId ?? "primary";
-      const current = grouped.get(id);
-      const question = item.job.scope.question?.trim() || "工作对话";
-      if (!current) {
-        grouped.set(id, {
-          id,
-          title: question.length > 24 ? `${question.slice(0, 24)}…` : question,
-          updatedAt: item.job.queuedAt,
-          count: 1,
-        });
-      } else {
-        current.count += 1;
-        if (new Date(item.job.queuedAt) > new Date(current.updatedAt)) {
-          current.updatedAt = item.job.queuedAt;
-          current.title = question.length > 24 ? `${question.slice(0, 24)}…` : question;
-        }
-      }
-    }
-    return [...grouped.values()].sort(
-      (left, right) =>
-        new Date(right.updatedAt).getTime() - new Date(left.updatedAt).getTime(),
-    );
-  }, [allItems]);
   const openConversation = (id: string) => {
     const next = new URLSearchParams(searchParams);
-    next.set("conversation", id);
+    next.set("conversation", id);next.set("scope",scope);next.delete("entity");setOlder(0);
     next.delete("report");
     setConversationsOpen(false);
     navigate(`/ai?${next.toString()}`);
@@ -12279,21 +11846,13 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
     const suffix = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
     openConversation(`chat_${Date.now().toString(36)}_${suffix}`);
   };
-  const chatItems = allItems
+  const chatItems = (historyPage.data?.items??allItems)
     .filter(
       (item) =>
-        item.job.taskType === "assistant_chat" &&
+        item.job.taskType === "assistant_chat" && (item.job.scope.scope??"self")===scope &&
         (item.job.scope.conversationId ?? "primary") === conversationId,
     )
     .reverse();
-  const chatUpdateKey = chatItems
-    .map((item) => `${item.job.id}:${item.job.status}:${Boolean(item.report)}`)
-    .join("|");
-  useEffect(() => {
-    const container = chatScrollRef.current;
-    if (!container) return;
-    container.scrollTo({ top: container.scrollHeight, behavior: reducedMotion() ? "instant" : "smooth" });
-  }, [chatUpdateKey]);
   const selected = activeReportId
     ? reportItems.find((item) => item.job.id === activeReportId || item.report?.id === activeReportId) ?? null
     : reportItems[0] ?? null;
@@ -12305,28 +11864,20 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
   });
   const isSalaryReport = selected?.job.taskType === "salary_explanation";
   const navigationParams = new URLSearchParams();
-  if (conversationId !== "primary") navigationParams.set("conversation", conversationId);
+  if (searchParams.has("conversation") || question.trim()) navigationParams.set("conversation", conversationId);
   if (pageContext) { navigationParams.set("area", pageContext.area); if ("entityId" in pageContext && pageContext.entityId) navigationParams.set("entity", pageContext.entityId); }
   if (scope === "team") navigationParams.set("scope", "team");
   const navigationSearch = navigationParams.size ? `?${navigationParams}` : "";
 
-  if (view === "chat" && searchParams.get("report")) return <Navigate replace to={`/ai/reports/${encodeURIComponent(searchParams.get("report")!)}`} />;
-  return (
-    <>
-      <PageHeader
-        title="AI 工作洞察"
-        actions={
-          <>
-            <WorkspaceNavigation label="AI 工作区导航" items={[{ to: `/ai${navigationSearch}`, label: "对话" }, { to: `/ai/reports${navigationSearch}`, label: "报告历史", end: false }, { to: `/ai/compose${navigationSearch}`, label: "新建分析" }]} />
-            <Button size="compact" variant="secondary" onClick={() => setConversationsOpen(true)}>对话记录</Button>
-            <Button size="compact" onClick={newConversation}><Plus size={14} />新建</Button>
+  const {compact, toolbar} = useChatToolbar();
+  const scopeControl = (<>
             <label className="sr-only" htmlFor="ai-scope">AI 分析范围</label>
             <select
               className={`${fieldClass} min-h-10 w-auto min-w-32`}
               id="ai-scope"
               onChange={(event) => {
                 const nextScope = event.target.value as "self" | "team";
-                setScope(nextScope);
+                setScope(nextScope);setOlder(0);navigate("/ai?scope="+nextScope+"&conversation=chat_"+crypto.randomUUID());
                 if (nextScope === "team" && taskType === "salary_explanation") {
                   setTaskType("weekly_summary");
                 }
@@ -12336,41 +11887,48 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
               <option value="self">本人范围</option>
               {canAnalyzeTeam ? <option value="team">团队范围</option> : null}
             </select>
+  </>);
+  const [toolsOpen,showTools]=useState(false);
+  const quickPrompts=(<div className="fx-ai-actions" aria-label="快捷提问">
+                    {aiTaskPresets.filter((preset) => (!preset.teamOnly || (canAnalyzeTeam && scope === "team")) && (!preset.ownerOnly || me.user.isOwner) && (!preset.selfOnly || scope === "self") && (!preset.requiresOwnPayroll || canViewOwnPayroll)).map((preset) =>
+                      <button type="button" key={preset.type} disabled={sendChat.isPending} onClick={() => {showTools(false);sendChat.mutate({ question: `${preset.label}：${preset.description}`, conversationId, rangeDays: preset.rangeDays });}}>{preset.label}</button>)}
+                  </div>);
+  if (view === "chat" && searchParams.get("report")) return <Navigate replace to={`/ai/reports/${encodeURIComponent(searchParams.get("report")!)}`} />;
+  return (
+    <>
+      {view === "chat" && compact && toolbar ? createPortal(
+        <div className="chat-toolbar">
+          {scopeControl}
+          <button type="button" aria-label="对话记录" title="对话记录" onClick={() => setConversationsOpen(true)}><ListRestart size={20}/></button>
+          <button type="button" aria-label="新建对话" title="新建对话" onClick={newConversation}><MessageCirclePlus size={20}/></button>
+          <button type="button" aria-label="更多" title="更多工具" aria-expanded={toolsOpen} onClick={() => showTools(true)}><Ellipsis size={21}/></button>
+        </div>, toolbar) : (
+      <PageHeader
+        title="AI 工作洞察"
+        actions={
+          <>
+            <WorkspaceNavigation label="AI 工作区导航" items={[{ to: `/ai${navigationSearch}`, label: "对话" }, { to: `/ai/reports${navigationSearch}`, label: "报告历史", end: false }, { to: `/ai/compose${navigationSearch}`, label: "新建分析" }, { to: scope==="team"?"/ai/memory/team":"/ai/memory", label: "工作记忆" }]} />
+            <Button size="compact" variant="secondary" onClick={() => setConversationsOpen(true)}>对话记录</Button>
+            <Button size="compact" onClick={newConversation}>新建对话</Button>
+            {scopeControl}
             {me.user.isOwner ? (
               <Button aria-label="组织 AI 配置" className="ai-config-shortcut" onClick={() => navigate("/ai/settings")} variant="secondary">
-                <Settings2 size={16} />
+                <SlidersHorizontal size={16} />
                 <span>组织 AI 配置</span>
               </Button>
             ) : null}
           </>
         }
       />
-      <WorkspaceDialog open={conversationsOpen} title="对话记录" onClose={() => setConversationsOpen(false)}>            <Card className="mb-4 ai-conversations-card">
-              <CardHeader>
-                <h2 className="font-extrabold tracking-[-0.025em]">对话</h2>
-                <Button onClick={newConversation} size="compact" type="button">
-                  <Plus size={14} />新建
-                </Button>
-              </CardHeader>
-              <div className="ai-history-list ai-conversation-list">
-                {conversations.map((conversation) => (
-                  <button
-                    aria-pressed={conversation.id === conversationId}
-                    className={`ai-history-item ${conversation.id === conversationId ? "is-active" : ""}`}
-                    key={conversation.id}
-                    onClick={() => openConversation(conversation.id)}
-                    type="button"
-                  >
-                    <strong>{conversation.title}</strong>
-                    <small>{conversation.count} 轮 · {formatDateTime(conversation.updatedAt)}</small>
-                  </button>
-                ))}
-                {!conversations.length ? (
-                  <p className="px-3 py-4 text-xs leading-5 text-[var(--text-muted)]">新建对话后，每个主题会独立保留上下文。</p>
-                ) : null}
-              </div>
-            </Card>
-</WorkspaceDialog>
+      )}
+      <WorkspaceDialog top open={toolsOpen} title="更多工具" onClose={()=>showTools(false)}>
+        <div className="chat-tool-links"><Link to={"/ai/reports"+navigationSearch} onClick={()=>showTools(false)}>报告历史</Link><Link to={"/ai/compose"+navigationSearch} onClick={()=>showTools(false)}>新建分析</Link><Link to={scope==="team"?"/ai/memory/team":"/ai/memory"} onClick={()=>showTools(false)}>工作记忆</Link>{me.user.isOwner&&<Link to="/ai/settings">模型与审核设置</Link>}</div>
+        <div className="rv rv-tools"><h4>快捷提问</h4>{quickPrompts}</div>
+      </WorkspaceDialog>
+      <WorkspaceDialog top open={conversationsOpen} title="对话记录" onClose={()=>setConversationsOpen(false)}>
+        <div className="rv rv-actions"><Link to={"/ai/reports"+navigationSearch} onClick={()=>setConversationsOpen(false)}>报告历史</Link><Link to={"/ai/compose"+navigationSearch} onClick={()=>setConversationsOpen(false)}>新建分析</Link><Link to={scope==="team"?"/ai/memory/team":"/ai/memory"} onClick={()=>showTools(false)}>工作记忆</Link>{me.user.isOwner&&<Link to="/ai/settings">模型与审核设置</Link>}</div>
+        <History scope={scope} current={conversationId} open={openConversation} start={newConversation}/>
+      </WorkspaceDialog>
       <RegionTransition changeKey={view}>
       {reports.isPending ? (
         <Card>
@@ -12420,9 +11978,24 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
             </Card>
 </aside>}
           <section className="min-w-0">
-            {view === "chat" && (<AiChatViewport><Card className="ai-chat-card">
-              <CardContent>
-                  <div className="ai-chat-transcript space-y-4" tabIndex={0} aria-label="对话内容" role="region" aria-live="polite" ref={chatScrollRef}>
+            {view === "chat" && (
+              <AiChatViewport key={scope + "/" + conversationId + "/" + older} composer={(jump) => (
+                <form
+                  className="ai-chat-compose"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (question.trim().length && !sendChat.isPending) sendChat.mutate({ question, conversationId });
+                  }}
+                >
+                  {!compact && quickPrompts}
+                  <PromptBar jump={jump} label="向 AI 提问" conversationId={conversationId} question={question}
+                    onChange={setQuestion} choice={choice} delivery={sendChat}
+                    placeholder={scope === "team" ? "例如：哪些项目需要跟进？" : "例如：总结本周工作和待办"} />
+                  <ErrorMessage error={sendChat.error ?? cancel.error ?? retry.error} />
+                </form>
+              )}>
+                {historyPage.error&&<ErrorMessage error={historyPage.error}/>}
+                {(older>0||chatItems.length===100)&&<div className="rv rv-actions"><button disabled={older===0} onClick={()=>setOlder(older-1)}>较新消息</button><button disabled={chatItems.length<100} onClick={()=>setOlder(older+1)}>更早消息</button></div>}
                 {chatItems.length ? chatItems.map((item) => (
                       <div className="space-y-2" key={item.job.id}>
                         <div className="ml-auto w-fit max-w-full rounded-2xl rounded-br-md bg-[var(--accent)] px-4 py-3 text-sm leading-6 text-[var(--accent-foreground)]">
@@ -12430,7 +12003,8 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
                         </div>
                         <div className="ai-chat-answer w-full py-2 text-sm leading-7">
                           <ChatActivity key={item.job.status} job={item.job} answered={!!item.report} />
-                          {(item.report ? <AiFactAnswer reportId={item.report.id} text={item.report.summary} conversationId={conversationId} scope={scope} /> : null) ??
+                      {!item.report && ["running", "queued"].includes(item.job.status) && <StreamingReply jobId={item.job.id}/> }
+                          {(item.report ? item.job.scope.chatMode==="local" ? <span>{item.report.summary}</span> : <AiFactAnswer reportId={item.report.id} text={item.report.summary} conversationId={conversationId} scope={scope} /> : null) ??
                             (item.job.status === "failed"
                               ? item.job.errorSummary || "本次回答生成失败，可以重试。"
                               : item.job.status === "cancelled"
@@ -12445,7 +12019,7 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
                           {!item.report && ["failed", "cancelled"].includes(item.job.status) ? (
                             <div className="mt-2 flex flex-wrap items-center gap-3">
                               <Button disabled={retry.isPending} onClick={() => retry.mutate(item.job.id)} size="compact" variant="secondary">
-                                <RotateCcw size={14} />重试
+                                <RotateCcwKey size={14} />重试
                               </Button>
                               {me.user.isOwner && item.job.status === "failed" ? <Link className="text-xs text-[var(--accent-strong)] underline underline-offset-4" to="/ai/settings">检查模型配置</Link> : null}
                             </div>
@@ -12454,31 +12028,20 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
                       </div>
                     )) : (
                   <div className="fx-chat-introduction">
-                    <span className="empty-mark" aria-hidden="true"><ParticleField /><span className="ai-chat-welcome-icon"><Sparkles size={22} /></span></span>
-                    <h3>从一件具体的工作开始</h3>
-                    <p>梳理进展、找到阻塞，或一起安排下一步。</p>
+                    <span className="empty-mark" aria-hidden="true"><ParticleField /><span className="ai-chat-welcome-icon"><Orbit size={22} /></span></span>
+                    <h3>今天想先做什么？</h3>
+                    <div className="chat-starters">
+                      {["安排今天的工作","检查待补正记录","汇总项目进展"].map((label,i)=>
+                        <button type="button" key={label} onClick={(event)=>{
+                          setQuestion(["结合日历、会议和待办，帮我安排今天的工作，标明时间冲突。","检查我需要补正的工时和报销，逐条告诉我原因、缺什么证据和下一步。","按项目汇总进展、阻塞和下一步，请附对应来源。"][i]!);
+                          event.currentTarget.closest(".ai-chat-viewport")?.querySelector("textarea")?.focus({preventScroll:true});
+                        }}>{label}</button>)}
+                    </div>
+                    {last&&last.key!==conversationId&&<button className="rv-continue" onClick={()=>openConversation(last.key)}>继续上次 · {last.title.slice(0,18)}</button>}
                   </div>
                 )}
-                  </div>
-                <form
-                  className="ai-chat-compose"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    if (question.trim().length >= 2 && !sendChat.isPending) sendChat.mutate({ question, conversationId });
-                  }}
-                >
-                  <div className="fx-ai-actions" aria-label="快捷提问">
-                    {aiTaskPresets.filter((preset) => (!preset.teamOnly || (canAnalyzeTeam && scope === "team")) && (!preset.ownerOnly || me.user.isOwner) && (!preset.selfOnly || scope === "self") && (!preset.requiresOwnPayroll || canViewOwnPayroll)).map((preset) =>
-                      <button type="button" key={preset.type} disabled={sendChat.isPending} onClick={() => sendChat.mutate({ question: `${preset.label}：${preset.description}`, conversationId, rangeDays: preset.rangeDays })}>{preset.label}</button>)}
-                  </div>
-                  <PromptBar label="向 AI 提问" conversationId={conversationId} question={question}
-                    onChange={setQuestion} choice={choice} delivery={sendChat}
-                    placeholder={scope === "team" ? "例如：哪些项目需要跟进？" : "例如：总结本周工作和待办"} />
-                  <ErrorMessage error={sendChat.error ?? cancel.error ?? retry.error} />
-                </form>
-              </CardContent>
-            </Card></AiChatViewport>
-)}
+              </AiChatViewport>
+            )}
             {view === "compose" && (            <Card className="ai-compose-card mt-5">
               <CardContent>
                 <div className="flex items-start justify-between gap-3">
@@ -12521,7 +12084,7 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
                     onClick={() => create.mutate(window.location.href)}
                   >
                     {create.isPending ? "正在提交任务…" : "生成所选洞察"}
-                    <ArrowUpRight size={16} />
+                    <Navigation size={16} />
                   </Button>
                 </div>
                 <ErrorMessage error={create.error} />
@@ -12638,12 +12201,12 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
                     <div className="min-h-48">
                       <EmptyState
                         description={selected.job.status === "failed" ? selected.job.errorSummary || "生成失败，请稍后重新创建报告。" : selected.job.status === "cancelled" ? "该任务已安全取消；如仍需要此报告，可以重新生成。" : "报告完成后，摘要、风险和建议会基于同一授权范围显示在这里。"}
-                        icon={<Bot />}
+                        icon={<MessageCircleMore />}
                         title={selected.job.status === "failed" ? "报告未完成" : selected.job.status === "cancelled" ? "任务已取消" : "正在整理事实"}
                       />
                       <div className="mt-4 flex justify-center gap-2">
                         {["queued", "running"].includes(selected.job.status) && <Button disabled={cancel.isPending} onClick={() => cancel.mutate(selected.job.id)} size="compact" variant="secondary">{cancel.isPending ? "正在取消…" : "取消任务"}</Button>}
-                        {["failed", "cancelled"].includes(selected.job.status) && <Button disabled={retry.isPending} onClick={() => retry.mutate(selected.job.id)} size="compact" variant="secondary"><RotateCcw size={15} />{retry.isPending ? "正在重试…" : "重新生成"}</Button>}
+                        {["failed", "cancelled"].includes(selected.job.status) && <Button disabled={retry.isPending} onClick={() => retry.mutate(selected.job.id)} size="compact" variant="secondary"><RefreshCw size={15} />{retry.isPending ? "正在重试…" : "重新生成"}</Button>}
                       </div>
                     </div>
                   )}
@@ -12651,7 +12214,7 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
               </Card>
             ) : (
               <Card className="ai-report-card">
-                <EmptyState action={activeReportId ? <Button onClick={() => navigate("/ai/reports")}>查看可用报告</Button> : <Button onClick={() => navigate("/ai/compose")}><Bot size={17} />生成第一份报告</Button>} description={activeReportId ? "这份报告未出现在当前授权范围内。可返回报告历史核对；不会用另一份报告替代当前引用。" : "选择一种报告，系统会在后台整理当前授权范围内的事实。"} icon={<Bot />} title={activeReportId ? "当前报告不可用" : "从一份可追溯的报告开始"} />
+                <EmptyState action={activeReportId ? <Button onClick={() => navigate("/ai/reports")}>查看可用报告</Button> : <Button onClick={() => navigate("/ai/compose")}><MessageSquareText size={17} />生成第一份报告</Button>} description={activeReportId ? "这份报告未出现在当前授权范围内。可返回报告历史核对；不会用另一份报告替代当前引用。" : "选择一种报告，系统会在后台整理当前授权范围内的事实。"} icon={<MessageSquareQuote />} title={activeReportId ? "当前报告不可用" : "从一份可追溯的报告开始"} />
               </Card>
             )}
             </>}
@@ -12905,7 +12468,7 @@ export function LegacyOrganizationPage() {
                     value={unitName}
                   />
                   <Button disabled={createUnit.isPending} type="submit">
-                    <Plus size={17} />
+                    <TableProperties size={17} />
                     添加
                   </Button>
                 </form>
@@ -13057,7 +12620,7 @@ export function NotFoundPage() {
 // Keep the active shell mounted while loading specialized workspaces. The
 // calendar's almanac is also shared with the on-demand annual report.
 const OrganizationView = lazy(async () => ({ default: (await import("./organization-workbench.js")).OrganizationPage }));
-const CalendarView = lazy(async () => ({ default: (await import("./calendar-workbench.js")).CalendarPage }));
+const CalendarView = lazy(async () => ({ default: (await retryModule(()=>import("./calendar-workbench.js"))).CalendarPage }));
 const ProjectDetailView = lazy(async () => ({ default: (await import("./project-workbench.js")).ProjectDetailPage }));
 
 export function OrganizationPage({ me }: { me: Me }) {

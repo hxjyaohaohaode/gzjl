@@ -1,3 +1,4 @@
+import { enqueue, retire, hasGrace, policyFor } from "../review/lifecycle.js";
 import { assertWorkSubmissionWindow, WorkSubmissionPolicyError } from "./policy.js";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "@workbench/db";
@@ -666,7 +667,7 @@ export class WorkSessionService {
     sessionId: string,
     expectedVersion: number,
     input: CreateWorkSessionInput,
-    requestMeta: { requestId?: string; userAgent?: string } = {},
+    requestMeta: { requestId?: string; userAgent?: string; resubmit?: boolean } = {},
   ) {
     if (input.source !== "manual") {
       throw new WorkSessionValidationError(
@@ -725,7 +726,7 @@ export class WorkSessionService {
         );
       }
 
-      if (recordKind === "fact") await assertManualLookback(tx, actor, startAt);
+      if (recordKind === "fact" && !(current.approvalStatus==="returned" && await hasGrace(tx,actor.organizationId,sessionId,startAt,endAt))) await assertManualLookback(tx, actor, startAt);
 
       const linkedNodeIds = Array.from(
         new Set([
@@ -898,6 +899,14 @@ export class WorkSessionService {
         entityVersion: updated.version,
         payload: { change: recordKind === "plan" ? "plan_updated" : "draft_updated" },
       });
+      if (requestMeta.resubmit) {
+        if (current.approvalStatus !== "returned" || recordKind !== "fact") {
+          throw new WorkSessionVersionConflictError();
+        }
+        // Both snapshots, the new review round and retirement of the previous
+        // task commit together. A failed submission leaves the old return intact.
+        return this.submitWithin(tx, actor, sessionId, updated.version);
+      }
       return snapshot;
     });
   }
@@ -1274,7 +1283,7 @@ export class WorkSessionService {
       } else if (endAt > new Date(Date.now() + factualFutureGraceMs)) {
         throw new WorkSessionValidationError("结束时间不能晚于当前时间。");
       }
-      if (recordKind === "fact") await assertManualLookback(tx, actor, startAt);
+      if (recordKind === "fact" && !(current.approvalStatus==="returned" && await hasGrace(tx,actor.organizationId,sessionId,startAt,endAt))) await assertManualLookback(tx, actor, startAt);
       const originalDuration =
         current.endAt.getTime() - current.startAt.getTime();
       if (endAt.getTime() - startAt.getTime() !== originalDuration) {
@@ -1504,134 +1513,147 @@ export class WorkSessionService {
   async submit(actor: WorkActor, sessionId: string, expectedVersion: number) {
     return this.db.transaction(async (tx) => {
       await lockPayrollInputs(tx, actor.organizationId);
-      const [submissionFact] = await tx.select({ startAt: workSessions.startAt }).from(workSessions).where(and(eq(workSessions.id, sessionId), eq(workSessions.organizationId, actor.organizationId), eq(workSessions.membershipId, actor.membershipId), isNull(workSessions.deletedAt))).limit(1);
-      if (submissionFact) await assertWorkSubmissionWindow(tx, actor.organizationId, actor.membershipId, submissionFact.startAt, false);
-      const evidence = await tx
-        .select({
-          id: attachments.id,
-          kind: attachments.kind,
-          status: attachments.status,
-          visibility: attachments.visibility,
-        })
-        .from(attachmentLinks)
-        .innerJoin(attachments, eq(attachments.id, attachmentLinks.attachmentId))
-        .where(
-          and(
-            eq(attachmentLinks.entityType, "work_session"),
-            eq(attachmentLinks.entityId, sessionId),
-            eq(attachments.organizationId, actor.organizationId),
-            isNull(attachments.deletedAt),
-          ),
-        );
-      const reviewableEvidence = evidence.find(
-        (item) =>
-          item.status === "available" &&
-          item.visibility !== "private",
-      );
-      if (!reviewableEvidence) {
-        const message = !evidence.length
-          ? "当前记录没有已上传证据。只在浏览器中选择文件并不等于上传完成，请等待文件显示“内容已核验”，或添加链接/文字证据。"
-          : evidence.some((item) => item.status === "pending_upload")
-            ? "文件内容仍在上传或服务端完整性核验中，请等待状态变为“内容已核验”后再提交审核。"
-            : evidence.some((item) => item.status === "quarantined")
-              ? "已提交的文件未通过大小或 SHA-256 内容核验，请替换该文件后再提交审核。"
-              : evidence.some(
-                    (item) =>
-                      item.status === "available" &&
-                      item.visibility === "private",
-                  )
-                ? "证据已经保存，但当前仅本人可见。请把证据可见范围改为“审核与管理”或“关联项目”后再提交。"
-                : "当前记录没有审核人可见且已完成内容核验的证据。请检查上传状态和可见范围。";
-        throw new WorkSessionEvidenceRequiredError(message);
-      }
-      const [updated] = await tx
-        .update(workSessions)
-        .set({
-          submissionStatus: "submitted",
-          approvalStatus: "pending_review",
-          submittedAt: new Date(),
-          updatedAt: new Date(),
-          version: expectedVersion + 1,
-        })
-        .where(
-          and(
-            eq(workSessions.id, sessionId),
-            eq(workSessions.organizationId, actor.organizationId),
-            eq(workSessions.membershipId, actor.membershipId),
-            eq(workSessions.version, expectedVersion),
-            eq(workSessions.recordKind, "fact"),
-            eq(workSessions.submissionStatus, "draft"),
-            inArray(workSessions.approvalStatus, ["not_requested", "returned"]),
-            isNull(workSessions.lockedAt),
-            isNull(workSessions.deletedAt),
-            lt(
-              workSessions.endAt,
-              new Date(Date.now() + factualFutureGraceMs + 1),
-            ),
-          ),
-        )
-        .returning();
-      if (!updated) throw new WorkSessionVersionConflictError();
-      const [breaks, projectLinks] = await Promise.all([
-        tx
-          .select()
-          .from(workBreaks)
-          .where(eq(workBreaks.workSessionId, updated.id)),
-        tx
-          .select()
-          .from(workSessionProjectLinks)
-          .where(eq(workSessionProjectLinks.workSessionId, updated.id)),
-      ]);
-      const snapshot = { ...updated, breaks, projectLinks };
-      await tx.insert(workSessionVersions).values({
-        workSessionId: updated.id,
-        version: updated.version,
-        snapshot,
-        changeReason: "submitted_for_approval",
-        changedBy: actor.membershipId,
-      });
-      const [approvalRequest] = await tx
-        .insert(approvalRequests)
-        .values({
-          organizationId: actor.organizationId,
-          entityType: "work_session",
-          entityId: updated.id,
-          entityVersion: String(updated.version),
-          requestedBy: actor.membershipId,
-          priority:
-            Array.isArray(updated.anomalyFlags) &&
-            updated.anomalyFlags.length > 0
-              ? "high"
-              : "normal",
-          anomalyFlags: updated.anomalyFlags,
-        })
-        .returning({ id: approvalRequests.id });
-      if (!approvalRequest)
-        throw new Error("Failed to create approval request");
-      await tx.insert(approvalActions).values({
-        approvalRequestId: approvalRequest.id,
-        actorMembershipId: actor.membershipId,
-        action: "submitted",
-        afterSnapshot: snapshot,
-      });
-      await tx.insert(auditLogs).values({
-        organizationId: actor.organizationId,
-        actorMembershipId: actor.membershipId,
-        action: "work_session.submitted",
-        entityType: "work_session",
-        entityId: updated.id,
-        after: snapshot,
-      });
-      await tx.insert(outboxEvents).values({
-        organizationId: actor.organizationId,
-        eventType: "work_session.changed",
-        entityType: "work_session",
-        entityId: updated.id,
-        entityVersion: updated.version,
-        payload: { change: "submitted" },
-      });
-      return snapshot;
+      return this.submitWithin(tx, actor, sessionId, expectedVersion);
     });
+  }
+
+  private async submitWithin(tx: WorkExecutor, actor: WorkActor, sessionId: string, expectedVersion: number) {
+    const [submissionFact] = await tx.select({ startAt: workSessions.startAt, endAt: workSessions.endAt, approvalStatus:workSessions.approvalStatus }).from(workSessions).where(and(eq(workSessions.id, sessionId), eq(workSessions.organizationId, actor.organizationId), eq(workSessions.membershipId, actor.membershipId), isNull(workSessions.deletedAt))).limit(1);
+    if (submissionFact && !(submissionFact.approvalStatus==="returned" && await hasGrace(tx,actor.organizationId,sessionId,submissionFact.startAt,submissionFact.endAt))) await assertWorkSubmissionWindow(tx, actor.organizationId, actor.membershipId, submissionFact.startAt, false);
+    const evidence = await tx
+      .select({
+        id: attachments.id,
+        kind: attachments.kind,
+        status: attachments.status,
+        visibility: attachments.visibility,
+      })
+      .from(attachmentLinks)
+      .innerJoin(attachments, eq(attachments.id, attachmentLinks.attachmentId))
+      .where(
+        and(
+          eq(attachmentLinks.entityType, "work_session"),
+          eq(attachmentLinks.entityId, sessionId),
+          eq(attachments.organizationId, actor.organizationId),
+          isNull(attachments.deletedAt),
+        ),
+      );
+    const reviewableEvidence = evidence.find(
+      (item) =>
+        item.status === "available" &&
+        item.visibility !== "private",
+    );
+    const intake = !evidence.length ? (await policyFor(tx,actor.organizationId)).policy : null;
+    // A text-only submission can enter assisted review but cannot be
+    // accepted automatically. Never bypass unfinished or private uploads.
+    const contentOnly = intake && intake.mode !== "off" && (!intake.projectId || !!(await tx
+      .select({id:workSessionProjectLinks.workSessionId}).from(workSessionProjectLinks)
+      .where(and(eq(workSessionProjectLinks.workSessionId, sessionId),
+        eq(workSessionProjectLinks.projectId,intake.projectId))).limit(1))[0]);
+    if (!reviewableEvidence && !contentOnly) {
+      const message = !evidence.length
+        ? "当前记录没有已上传证据。只在浏览器中选择文件并不等于上传完成，请等待文件显示“内容已核验”，或添加链接/文字证据。"
+        : evidence.some((item) => item.status === "pending_upload")
+          ? "文件内容仍在上传或服务端完整性核验中，请等待状态变为“内容已核验”后再提交审核。"
+          : evidence.some((item) => item.status === "quarantined")
+            ? "已提交的文件未通过大小或 SHA-256 内容核验，请替换该文件后再提交审核。"
+            : evidence.some(
+                  (item) =>
+                    item.status === "available" &&
+                    item.visibility === "private",
+                )
+              ? "证据已经保存，但当前仅本人可见。请把证据可见范围改为“审核与管理”或“关联项目”后再提交。"
+              : "当前记录没有审核人可见且已完成内容核验的证据。请检查上传状态和可见范围。";
+      throw new WorkSessionEvidenceRequiredError(message);
+    }
+    const [updated] = await tx
+      .update(workSessions)
+      .set({
+        submissionStatus: "submitted",
+        approvalStatus: "pending_review",
+        submittedAt: new Date(),
+        updatedAt: new Date(),
+        version: expectedVersion + 1,
+      })
+      .where(
+        and(
+          eq(workSessions.id, sessionId),
+          eq(workSessions.organizationId, actor.organizationId),
+          eq(workSessions.membershipId, actor.membershipId),
+          eq(workSessions.version, expectedVersion),
+          eq(workSessions.recordKind, "fact"),
+          eq(workSessions.submissionStatus, "draft"),
+          inArray(workSessions.approvalStatus, ["not_requested", "returned"]),
+          isNull(workSessions.lockedAt),
+          isNull(workSessions.deletedAt),
+          lt(
+            workSessions.endAt,
+            new Date(Date.now() + factualFutureGraceMs + 1),
+          ),
+        ),
+      )
+      .returning();
+    if (!updated) throw new WorkSessionVersionConflictError();
+    const [breaks, projectLinks] = await Promise.all([
+      tx
+        .select()
+        .from(workBreaks)
+        .where(eq(workBreaks.workSessionId, updated.id)),
+      tx
+        .select()
+        .from(workSessionProjectLinks)
+        .where(eq(workSessionProjectLinks.workSessionId, updated.id)),
+    ]);
+    const snapshot = { ...updated, breaks, projectLinks };
+    await tx.insert(workSessionVersions).values({
+      workSessionId: updated.id,
+      version: updated.version,
+      snapshot,
+      changeReason: "submitted_for_approval",
+      changedBy: actor.membershipId,
+    });
+    const [approvalRequest] = await tx
+      .insert(approvalRequests)
+      .values({
+        organizationId: actor.organizationId,
+        entityType: "work_session",
+        entityId: updated.id,
+        entityVersion: String(updated.version),
+        requestedBy: actor.membershipId,
+        priority:
+          Array.isArray(updated.anomalyFlags) &&
+          updated.anomalyFlags.length > 0
+            ? "high"
+            : "normal",
+        anomalyFlags: updated.anomalyFlags,
+      })
+      .returning({ id: approvalRequests.id });
+    if (!approvalRequest)
+      throw new Error("Failed to create approval request");
+    await enqueue(tx,"work_session",updated,approvalRequest.id);
+    await tx.insert(approvalActions).values({
+      approvalRequestId: approvalRequest.id,
+      actorMembershipId: actor.membershipId,
+      action: "submitted",
+      afterSnapshot: snapshot,
+    });
+    await tx.insert(auditLogs).values({
+      organizationId: actor.organizationId,
+      actorMembershipId: actor.membershipId,
+      action: "work_session.submitted",
+      entityType: "work_session",
+      entityId: updated.id,
+      after: snapshot,
+    });
+    await tx.insert(outboxEvents).values({
+      organizationId: actor.organizationId,
+      eventType: "work_session.changed",
+      entityType: "work_session",
+      entityId: updated.id,
+      entityVersion: updated.version,
+      payload: { change: "submitted" },
+    });
+    return snapshot;
+
   }
 
   async archiveDraftOwn(actor: WorkActor, id: string, expectedVersion: number, restore = false) {
@@ -1639,6 +1661,7 @@ export class WorkSessionService {
       await lockWorkMember(tx, actor);
       const [current] = await tx.select().from(workSessions).where(and(eq(workSessions.id, id), eq(workSessions.organizationId, actor.organizationId), eq(workSessions.membershipId, actor.membershipId), eq(workSessions.version, expectedVersion), eq(workSessions.submissionStatus, "draft"), inArray(workSessions.approvalStatus, ["not_requested", "returned"]), isNull(workSessions.lockedAt))).for("update");
       if (!current || Boolean(current.deletedAt) !== restore) throw new WorkSessionVersionConflictError();
+      if(!restore&&current.approvalStatus==="returned")await retire(tx,actor.organizationId,"work_session",id);
       if (restore && current.recordKind === "fact") {
         await assertWorkSubmissionWindow(tx, actor.organizationId, actor.membershipId, current.startAt);
         const [period] = await tx.select({ id: payPeriods.id }).from(payPeriods).where(and(eq(payPeriods.organizationId, actor.organizationId), inArray(payPeriods.status, ["locked", "settled"]), lt(payPeriods.startsAt, current.endAt), gt(payPeriods.endsAt, current.startAt))).limit(1);
@@ -1754,6 +1777,7 @@ export class WorkSessionService {
         entityVersion: updated.version,
         payload: { change: "submission_withdrawn" },
       });
+      await retire(tx,actor.organizationId,"work_session",sessionId);
       return snapshot;
     });
   }

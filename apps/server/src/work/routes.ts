@@ -40,7 +40,7 @@ const recommendationQuerySchema = z.object({
 const submitParamsSchema = z.object({ sessionId: z.uuid() });
 const submitBodySchema = z.object({ expectedVersion: z.number().int().positive() });
 const updateWorkSessionSchema = z
-  .object({ expectedVersion: z.number().int().positive() })
+  .object({ expectedVersion: z.number().int().positive(), resubmit: z.boolean().default(false) })
   .and(createWorkSessionSchema);
 const scheduleSchema = z.object({ expectedVersion: z.number().int().positive(), startAt: z.iso.datetime({ offset: true }), endAt: z.iso.datetime({ offset: true }) });
 const structuredBatchSchema = z.object({
@@ -278,7 +278,7 @@ export async function registerWorkRoutes(
     { preHandler: [app.csrfProtection, authenticate, ownPermission] },
     async (request, reply) => {
       const { sessionId } = submitParamsSchema.parse(request.params);
-      const { expectedVersion, ...input } = updateWorkSessionSchema.parse(
+      const { expectedVersion, resubmit, ...input } = updateWorkSessionSchema.parse(
         request.body,
       );
       try {
@@ -289,6 +289,7 @@ export async function registerWorkRoutes(
             expectedVersion,
             input,
             {
+              resubmit,
               requestId: request.id,
               ...(request.headers["user-agent"]
                 ? { userAgent: request.headers["user-agent"] }
@@ -297,6 +298,9 @@ export async function registerWorkRoutes(
           ),
         };
       } catch (error) {
+        if (error instanceof WorkSessionEvidenceRequiredError) {
+          return reply.code(422).send({ error: "evidence_required", message: error.message });
+        }
         if (error instanceof WorkSessionValidationError) {
           return reply
             .code(400)

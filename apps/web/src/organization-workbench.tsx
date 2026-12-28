@@ -5,25 +5,58 @@ import { StateTabs } from "./state-tabs.js";
 import { RegionTransition } from "./workspace-transition.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  BriefcaseBusiness,
+  ArrowRight,
+  Award,
+  IdCard,
+  Building,
+  Building2,
   Check,
-  ChevronRight,
+  ChevronsRight,
+  CircleChevronRight,
+  CirclePlus,
+  ContactRound,
   Copy,
-  Crown,
+  Factory,
+  FileDown,
+  FilePlus,
+  Fingerprint,
+  FolderOpen,
+  FolderOpenDot,
   FolderTree,
+  HardDriveDownload,
+  Key,
   KeyRound,
+  Landmark,
+  Layers2,
   Layers3,
+  Lightbulb,
+  Link,
   Link2,
   Mail,
+  Medal,
+  Network,
   Phone,
-  Plus,
   Save,
-  ShieldCheck,
-  Sparkles,
+  SaveAll,
+  Shield,
+  ShieldEllipsis,
+  ShieldHalf,
+  ShieldPlus,
+  ShieldQuestion,
+  ShieldUser,
+  Sparkle,
+  SquareChevronRight,
+  SquarePlus,
+  Star,
+  StarHalf,
+  GraduationCap as CareerIcon,
   Trash2,
+  Trophy,
+  University,
   UserCog,
   UserRound,
   UsersRound,
+  Wand,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -33,7 +66,7 @@ import { Badge, Button, Card, cn } from "@workbench/ui";
 import { api, ApiError, type Me } from "./api.js";
 import { useVersionedDraft } from "./versioned-draft.js";
 import { ErrorMessage, Field, LoadingBlock, PageHeader } from "./workspace-primitives.js";
-import { fieldClass, PasswordInput, textAreaClass } from "./pages.js";
+import { fieldClass, PasswordInput, textAreaClass } from "./entry-access.js";
 
 type OrganizationTab = "tree" | "members" | "permissions" | "layers";
 type ScopeKind = "organization" | "org_unit" | "project" | "self";
@@ -367,7 +400,7 @@ function UnitTree({
           type="button"
         >
           <span className="organization-tree-node-icon">
-            <BriefcaseBusiness size={17} />
+            <Building2 size={17} />
           </span>
           <span className="min-w-0 flex-1 text-left">
             <strong className="block truncate" title={unit.name}>{unit.name}</strong>
@@ -397,7 +430,7 @@ function UnitTree({
             else next.add(unit.id);
             return next;
           })}>
-          <ChevronRight size={15} />
+          <CircleChevronRight size={15} />
         </button>}
         </div>
         {children.length ? (
@@ -465,11 +498,11 @@ function MemberLayerSummary({
   return (
     <div className="organization-member-layers">
       <div>
-        <CategoryLabel icon={<ShieldCheck size={13} />}>访问角色</CategoryLabel>
+        <CategoryLabel icon={<Shield size={13} />}>访问角色</CategoryLabel>
         <div className="organization-chip-row">
           {member.isOwner ? (
             <LayerChip tone="role">
-              <Crown size={12} />
+              <Award size={12} />
               Owner · 全组织
             </LayerChip>
           ) : member.accessRoles.length ? (
@@ -487,7 +520,7 @@ function MemberLayerSummary({
         </div>
       </div>
       <div>
-        <CategoryLabel icon={<BriefcaseBusiness size={13} />}>
+        <CategoryLabel icon={<Landmark size={13} />}>
           组织岗位
         </CategoryLabel>
         <div className="organization-chip-row">
@@ -502,7 +535,7 @@ function MemberLayerSummary({
         </div>
       </div>
       <div>
-        <CategoryLabel icon={<Sparkles size={13} />}>专业身份</CategoryLabel>
+        <CategoryLabel icon={<CareerIcon size={13} />}>专业身份</CategoryLabel>
         <div className="organization-chip-row">
           {member.professionalIdentities.length ? (
             member.professionalIdentities.map((identity) => (
@@ -822,7 +855,7 @@ function MemberInspector({
       <StateTabs label="人员详情分区" value={memberPane} onChange={setMemberPane} items={[{ value: "profile", label: "岗位归属" }, { value: "identities", label: "专业身份" }, { value: "permissions", label: "访问权限" }, { value: "account", label: "账户管理" }]} />
       <div className="organization-inspector-scroll">
         <section className="organization-inspector-section" data-member-panel="profile">
-          <CategoryLabel icon={<BriefcaseBusiness size={14} />}>
+          <CategoryLabel icon={<Building size={14} />}>
             组织岗位
           </CategoryLabel>
           <p className="organization-inspector-description">
@@ -868,7 +901,7 @@ function MemberInspector({
           </div>
         </section>
         <section className="organization-inspector-section" data-member-panel="identities">
-          <CategoryLabel icon={<Sparkles size={14} />}>专业身份</CategoryLabel>
+          <CategoryLabel icon={<Sparkle size={14} />}>专业身份</CategoryLabel>
           <p className="organization-inspector-description">
             专业身份用于工作标签、筛选与匹配，不会自动扩大任何数据访问范围。
           </p>
@@ -895,12 +928,12 @@ function MemberInspector({
             size="compact"
             variant="secondary"
           >
-            <Save size={14} />
+            <SaveAll size={14} />
             保存专业身份
           </Button>
         </section>
         <section className="organization-inspector-section" data-member-panel="permissions">
-          <CategoryLabel icon={<ShieldCheck size={14} />}>
+          <CategoryLabel icon={<ShieldHalf size={14} />}>
             访问角色与范围
           </CategoryLabel>
           <p className="organization-inspector-description">
@@ -909,7 +942,7 @@ function MemberInspector({
           </p>
           {member.isOwner ? (
             <div className="organization-owner-lock">
-              <Crown size={16} />
+              <Medal size={16} />
               <span>
                 当前成员是唯一 Owner。所有权转移必须走独立的双向确认流程。
               </span>
@@ -1046,14 +1079,14 @@ function MemberInspector({
               size="compact"
               variant="secondary"
             >
-              <Save size={14} />
+              <HardDriveDownload size={14} />
               保存访问角色
             </Button>
           ) : null}
         </section>
         {isCurrentOwner ? (
           <section className="organization-inspector-section" data-member-panel="account">
-            <CategoryLabel icon={<Crown size={14} />}>所有权转移</CategoryLabel>
+            <CategoryLabel icon={<Trophy size={14} />}>所有权转移</CategoryLabel>
             <p className="organization-inspector-description">
               只有当前 Owner 能发起；接收人必须是拥有组织级 Manager
               权限的在职成员。发起与接收都会在各自会话中用当前密码重新验证；已启用动态验证码时，还必须验证动态码。
@@ -1061,7 +1094,7 @@ function MemberInspector({
             {ownershipTransfer ? (
               <div className="mt-3">
                 <div className="organization-owner-lock">
-                  <Crown size={16} />
+                  <Star size={16} />
                   <span>
                     已向 {transferRecipient?.user.displayName || "指定成员"}{" "}
                     发起所有权转移。确认前，当前 Owner 与权限保持不变。
@@ -1146,7 +1179,7 @@ function MemberInspector({
                     size="compact"
                     variant="secondary"
                   >
-                    <Crown size={14} />
+                    <IdCard size={14} />
                     发起双向确认转移
                   </Button>
                 ) : (
@@ -1160,7 +1193,7 @@ function MemberInspector({
         ) : null}
         {isTransferRecipient && ownershipTransfer ? (
           <section className="organization-inspector-section" data-member-panel="account">
-            <CategoryLabel icon={<Crown size={14} />}>
+            <CategoryLabel icon={<StarHalf size={14} />}>
               待确认所有权转移
             </CategoryLabel>
             <p className="organization-inspector-description">
@@ -1211,7 +1244,7 @@ function MemberInspector({
                 }}
                 size="compact"
               >
-                <Crown size={14} />
+                <ShieldUser size={14} />
                 确认接任 Owner
               </Button>
               <Button
@@ -1257,7 +1290,7 @@ function MemberInspector({
                   size="compact"
                   variant="secondary"
                 >
-                  <Link2 size={14} />
+                  <Link size={14} />
                   {resendInvitation.isPending
                     ? "正在生成…"
                     : "作废旧链接并生成新链接"}
@@ -1363,7 +1396,7 @@ function MemberInspector({
                 size="compact"
                 variant="secondary"
               >
-                <KeyRound size={14} />
+                <Key size={14} />
                 {issueManualPasswordReset.isPending
                   ? "正在生成…"
                   : "生成一次性重置链接"}
@@ -1454,7 +1487,7 @@ function UnitInspector({
       <div className="organization-inspector-head">
         <div className="flex min-w-0 items-center gap-3">
           <span className="organization-unit-avatar">
-            <BriefcaseBusiness size={18} />
+            <University size={18} />
           </span>
           <div className="min-w-0">
             <p className="truncate font-extrabold tracking-[-0.03em]">
@@ -1476,7 +1509,7 @@ function UnitInspector({
       </div>
       <div className="organization-inspector-scroll">
         <section className="organization-inspector-section">
-          <CategoryLabel icon={<FolderTree size={14} />}>
+          <CategoryLabel icon={<FolderOpen size={14} />}>
             结构与负责人
           </CategoryLabel>
           <p className="organization-inspector-description">
@@ -1551,7 +1584,7 @@ function UnitInspector({
               onClick={() => update.mutate()}
               variant="secondary"
             >
-              <Save size={16} />
+              <FileDown size={16} />
               保存组织单元
             </Button>
             <Button
@@ -1746,7 +1779,7 @@ function OrganizationSidebar({
         <div className="organization-layer-legend">
           <div>
             <span className="organization-legend-icon is-role">
-              <ShieldCheck size={15} />
+              <ShieldQuestion size={15} />
             </span>
             <span>
               <strong>访问角色</strong>
@@ -1755,7 +1788,7 @@ function OrganizationSidebar({
           </div>
           <div>
             <span className="organization-legend-icon is-position">
-              <BriefcaseBusiness size={15} />
+              <Factory size={15} />
             </span>
             <span>
               <strong>组织岗位</strong>
@@ -1764,7 +1797,7 @@ function OrganizationSidebar({
           </div>
           <div>
             <span className="organization-legend-icon is-identity">
-              <Sparkles size={15} />
+              <Lightbulb size={15} />
             </span>
             <span>
               <strong>专业身份</strong>
@@ -1800,7 +1833,7 @@ function OrganizationSidebar({
               size="compact"
               type="submit"
             >
-              <Plus size={16} />
+              <CirclePlus size={16} />
             </Button>
           </form>
         </details>
@@ -1815,9 +1848,9 @@ function OrganizationSidebar({
               }}
               type="button"
             >
-              <BriefcaseBusiness size={14} />
+              <Network size={14} />
               <span>{unit.name}</span>
-              <ChevronRight size={13} />
+              <ChevronsRight size={13} />
             </button>
           ))}
         </div>
@@ -1855,7 +1888,7 @@ function OrganizationSidebar({
               size="compact"
               type="submit"
             >
-              <Plus size={15} />
+              <SquarePlus size={15} />
               添加身份
             </Button>
           </form>
@@ -2272,8 +2305,8 @@ export function OrganizationPage({ me }: { me: Me }) {
         description="角色、岗位与专业身份分层维护：角色决定权限，岗位描述组织职责，身份服务业务协作；三者不会互相越权。"
         actions={
           <>
-          <Button size="compact" variant="secondary" onClick={() => setDirectoryOpen(true)}><Plus size={14} />目录与邀请</Button>
-          <StateTabs label="组织视图" value={tab} onChange={setTab} items={([["tree", "组织树", FolderTree], ["members", "成员", UsersRound], ["permissions", "权限全景", ShieldCheck], ["layers", "分层说明", Layers3]] as const).map(([value, label, Icon]) => ({ value, label: <><Icon size={14} />{label}</> }))} />
+          <Button size="compact" variant="secondary" onClick={() => setDirectoryOpen(true)}><FilePlus size={14} />目录与邀请</Button>
+          <StateTabs label="组织视图" value={tab} onChange={setTab} items={([["tree", "组织树", FolderOpenDot], ["members", "成员", UsersRound], ["permissions", "权限全景", ShieldPlus], ["layers", "分层说明", Layers2]] as const).map(([value, label, Icon]) => ({ value, label: <><Icon size={14} />{label}</> }))} />
           </>
         }
       />
@@ -2339,7 +2372,7 @@ export function OrganizationPage({ me }: { me: Me }) {
                               {member.positionTitle || "未设置岗位"}
                             </small>
                           </span>
-                          <ChevronRight size={15} />
+                          <SquareChevronRight size={15} />
                         </button>
                       ))}
                     </div>
@@ -2369,7 +2402,7 @@ export function OrganizationPage({ me }: { me: Me }) {
                     <header><span className="organization-member-avatar">{initials(member.user.displayName)}</span><Badge tone={memberStatusTone(member.membership.status)}>{memberStatusLabel(member.membership.status)}</Badge></header>
                     <strong>{member.user.displayName}</strong>
                     <MemberLayerSummary member={member} units={overview.units} projects={projects.data?.items ?? []} />
-                    <footer><span>{memberActivityLabel(member)}</span><ChevronRight size={15} /></footer>
+                    <footer><span>{memberActivityLabel(member)}</span><ArrowRight size={15} /></footer>
                   </button>)}
                 </div>
                 {!boardMembers.length && <p className="fx-chart-empty">当前筛选没有匹配成员。</p>}
@@ -2390,7 +2423,7 @@ export function OrganizationPage({ me }: { me: Me }) {
                 <div className="organization-layer-board">
                   <article className="organization-layer-card is-role">
                     <span className="organization-layer-card-icon">
-                      <ShieldCheck size={22} />
+                      <ShieldEllipsis size={22} />
                     </span>
                     <p className="app-section-label">Layer 01</p>
                     <h3>访问角色</h3>
@@ -2412,7 +2445,7 @@ export function OrganizationPage({ me }: { me: Me }) {
                   </article>
                   <article className="organization-layer-card is-position">
                     <span className="organization-layer-card-icon">
-                      <BriefcaseBusiness size={22} />
+                      <ContactRound size={22} />
                     </span>
                     <p className="app-section-label">Layer 02</p>
                     <h3>组织岗位</h3>
@@ -2438,7 +2471,7 @@ export function OrganizationPage({ me }: { me: Me }) {
                   </article>
                   <article className="organization-layer-card is-identity">
                     <span className="organization-layer-card-icon">
-                      <Sparkles size={22} />
+                      <Wand size={22} />
                     </span>
                     <p className="app-section-label">Layer 03</p>
                     <h3>专业身份</h3>
@@ -2456,7 +2489,7 @@ export function OrganizationPage({ me }: { me: Me }) {
                   </article>
                 </div>
                 <section className="organization-provenance-note">
-                  <ShieldCheck size={18} />
+                  <Fingerprint size={18} />
                   <p>
                     <strong>权限数据边界：</strong>
                     组织页仅返回有“成员管理”权限的组织范围数据。每次成员角色、身份、单元或状态变更都会在服务端执行组织归属校验并写入审计日志。

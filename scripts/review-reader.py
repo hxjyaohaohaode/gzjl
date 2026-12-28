@@ -1,0 +1,115 @@
+"""Bounded text extraction. Run with an isolated venv, no inherited service credentials."""
+import io
+import json
+import sys
+import zipfile
+import re
+from defusedxml.ElementTree import fromstring
+
+data = sys.stdin.buffer.read(8_388_609)
+if len(data) > 8_388_608:
+    raise ValueError("size")
+parts = []
+engine = None
+
+def recognize(im, page):
+    global engine
+    import numpy as np
+    from rapidocr_onnxruntime import RapidOCR
+    if im.width * im.height > 12_000_000:
+        raise ValueError("resolution")
+    if engine is None:
+        engine = RapidOCR(intra_op_num_threads=1, inter_op_num_threads=1)
+    result, _ = engine(np.asarray(im.convert("RGB"))[:, :, ::-1])
+    if not result:
+        raise ValueError("no text")
+    for box, text, score in result:
+        parts.append(dict(at=page, text=text, box=box, score=round(score, 4)))
+
+def picture(content, label):
+    from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(content)) as image:
+        if getattr(image, "n_frames", 1) != 1 or image.width * image.height > 12_000_000:
+            raise ValueError("frames or resolution")
+        recognize(ImageOps.exif_transpose(image), label)
+
+
+if data.startswith(b"%PDF-"):
+    import pypdfium2 as pdf
+    doc = pdf.PdfDocument(data)
+    if not 1 <= len(doc) <= 25:
+        raise ValueError("page count")
+    for n in range(len(doc)):
+        page = doc[n]
+        text = page.get_textpage().get_text_bounded().strip()
+        if text:
+            parts.append(dict(at="p"+str(n+1), text=text))
+        else:
+            if page.get_width() * page.get_height() > 3_000_000:
+                raise ValueError("page size")
+            recognize(page.render(scale=2).to_pil(), "p"+str(n+1))
+elif data.startswith(b"PK"):
+    doc = zipfile.ZipFile(io.BytesIO(data))
+    if len(doc.infolist()) > 500 or sum(f.file_size for f in doc.infolist()) > 16_000_000:
+        raise ValueError("archive")
+    paths = doc.namelist()
+    if len(set(paths)) != len(paths) or any("vbaproject" in p.lower() or "/externallinks/" in p.lower()
+           or "/embeddings/" in p.lower() or "../" in p for p in paths):
+        raise ValueError("unsupported")
+    if not any(name in paths for name in ("word/document.xml", "ppt/presentation.xml", "xl/workbook.xml")):
+        raise ValueError("unrecognized office document")
+    if "xl/workbook.xml" in doc.namelist():
+        sheets = fromstring(doc.read("xl/workbook.xml")).iterfind(".//{*}sheet")
+        if any(sheet.get("state", "visible") != "visible" for sheet in sheets):
+            raise ValueError("hidden sheet")
+    if "word/document.xml" in doc.namelist():
+        document = fromstring(doc.read("word/document.xml"))
+        if any(t.tag.split("}")[-1] in ("vanish", "webHidden", "del", "ins", "instrText") for t in document.iter()):
+            raise ValueError("hidden, computed or tracked changes")
+        for i,p in enumerate(document.iterfind(".//{*}p")):
+            parts.append(dict(at="paragraph "+str(i+1), text="".join(t.text or "" for t in p.iterfind(".//{*}t"))))
+    elif "ppt/presentation.xml" in doc.namelist():
+        slides = [(int(m[1]), name) for name in doc.namelist() if (m := re.fullmatch(r"ppt/slides/slide([0-9]+)\.xml", name))]
+        if not 1 <= len(slides) <= 100:
+            raise ValueError("slide count")
+        for number, name in sorted(slides):
+            slide = fromstring(doc.read(name))
+            if slide.get("show", "1") in ("0", "false"):
+                raise ValueError("hidden slide")
+            for i, paragraph in enumerate(slide.iterfind(".//{*}p")):
+                text = "".join(t.text or "" for t in paragraph.iterfind(".//{*}t")).strip()
+                if text:
+                    parts.append(dict(at=f"slide {number} paragraph {i+1}", text=text))
+    else:
+        strings = ["".join(c.itertext()) for c in fromstring(doc.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in doc.namelist() else []
+        for name in doc.namelist():
+            if not re.fullmatch(r"xl/worksheets/sheet[0-9]+\.xml", name):
+                continue
+            sheet = fromstring(doc.read(name))
+            if any(t.get("hidden") in ("1", "true") for t in sheet.iter()):
+                raise ValueError("hidden cells")
+            for c in sheet.iterfind(".//{*}c"):
+                if c.find("{*}f") is not None:
+                    raise ValueError("formula")
+                value = "".join(c.itertext())
+                if c.get("t") == "s":
+                    value = strings[int(value)]
+                parts.append(dict(at=name+"!"+c.get("r",""), text=value))
+    # Extract only bounded embedded media. Relationships, linked resources
+    # and printed URLs never cause navigation or additional network requests.
+    media = sorted(p for p in paths if re.fullmatch(r"(word|ppt|xl)/media/[^/]+", p))
+    if len(media) > 12:
+        raise ValueError("media count")
+    for index, name in enumerate(media):
+        picture(doc.read(name), f"embedded image {index+1}")
+elif data.startswith((b"\x89PNG", b"\xff\xd8", b"RIFF", b"GIF8", b"BM")):
+    picture(data, "image")
+else:
+    text = data.decode("utf-8-sig")
+    if "\0" in text:
+        raise ValueError("binary")
+    parts.append(dict(at="text", text=text))
+parts = [p for p in parts if p["text"].strip()]
+if not parts or len(parts) > 2000 or sum(len(v["text"]) for v in parts) > 50000:
+    raise ValueError("coverage")
+print(json.dumps(parts, ensure_ascii=True))

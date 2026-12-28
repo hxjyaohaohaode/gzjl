@@ -1,3 +1,4 @@
+import { policyFor } from "../review/lifecycle.js";
 import { payrollExportName } from "./export-name.js";
 import { payrollSummaryCsv } from "./export-summary.js";
 import { effectivePlanRange } from "./plan-range.js";
@@ -17,6 +18,7 @@ export class PayrollHandoffService {
   async report(actor: PayrollActor, runId: string) {
     return this.db.transaction(async (tx) => {
       await lockPayrollInputs(tx, actor.organizationId);
+      if((await policyFor(tx,actor.organizationId)).policy.holdExport)throw new PayrollConflictError("核查期间已暂停新增薪资导出。");
       const service = new PayrollHandoffService(tx as unknown as Database);
       const preview = await service.preview(actor, runId);
       if (preview.batch) return service.workbook(actor, runId);

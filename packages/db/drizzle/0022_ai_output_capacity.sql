@@ -1,0 +1,2 @@
+ALTER TABLE "organization_ai_settings" DROP CONSTRAINT "organization_ai_settings_max_output_check";--> statement-breakpoint
+ALTER TABLE "organization_ai_settings" ADD CONSTRAINT "organization_ai_settings_max_output_check" CHECK ("organization_ai_settings"."max_output_tokens" >= 128);

@@ -1,4 +1,7 @@
-import { AlertCircle, LoaderCircle } from "lucide-react";
+import {
+  FileWarning,
+  LoaderCircle,
+} from "lucide-react";
 import { ParticleField } from "./particle-field.js";
 import { cloneElement, isValidElement, useId, type HTMLAttributes, type ReactNode } from "react";
 import { Button } from "@workbench/ui";
@@ -87,7 +90,7 @@ export function ErrorMessage({ error, onRetry, retrying = false }: { error: unkn
       className="flex gap-2 rounded-xl border border-[color-mix(in_srgb,var(--danger)_16%,transparent)] bg-[var(--danger-soft)] p-3 text-sm text-[var(--danger)]"
       role="alert"
     >
-      <AlertCircle className="mt-0.5 shrink-0" size={17} />
+      <FileWarning className="mt-0.5 shrink-0" size={17} />
       <span className="min-w-0 flex-1 break-words">
         {error instanceof Error ? error.message : "操作失败，请重试。"}
       </span>

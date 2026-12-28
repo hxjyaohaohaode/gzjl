@@ -22,7 +22,16 @@ import {
 } from "@workbench/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
-import { GitBranch, Layers, Link2, Maximize2, Minus, Plus, Scan } from "lucide-react";
+import {
+  Cable,
+  Expand,
+  GitBranch,
+  Blocks as ProjectMapIcon,
+  MessageSquarePlus,
+  Minus,
+  Scan,
+  TextCursorInput,
+} from "lucide-react";
 
 import "@xyflow/react/dist/style.css";
 
@@ -336,7 +345,7 @@ export default function ProjectCanvas({
                     }}
                     title="新增下级节点"
                     type="button"
-                  ><Plus size={15} /></button>
+                  ><TextCursorInput size={15} /></button>
                   <button
                     aria-label={`从 ${node.title} 建立节点关联`}
                     onClick={(event) => {
@@ -345,7 +354,7 @@ export default function ProjectCanvas({
                     }}
                     title="建立节点关联"
                     type="button"
-                  ><Link2 size={15} /></button>
+                  ><Cable size={15} /></button>
                   <button
                     aria-label={`从 ${node.title} 卡片快捷派生工作线`}
                     onClick={(event) => {
@@ -558,7 +567,7 @@ export default function ProjectCanvas({
       style={{ "--project-accent": projectAccent, "--project-node-height": `${PROJECT_NODE_HEIGHT}px` } as CSSProperties}
     >
       <div className="project-canvas-heading">
-        <div><Layers size={16} /><strong>项目结构</strong><span>{nodes.length}{nodes.length !== allNodes.length ? ` / ${allNodes.length}` : ""} 个节点</span></div>
+        <div><ProjectMapIcon size={16} /><strong>项目结构</strong><span>{nodes.length}{nodes.length !== allNodes.length ? ` / ${allNodes.length}` : ""} 个节点</span></div>
         <GlassRail className="project-canvas-orientation fx-segmented" role="group" aria-label="画布排布方向"><button type="button" aria-pressed={direction === "horizontal"} onClick={() => setDirection("horizontal")}>横向</button><button type="button" aria-pressed={direction === "vertical"} onClick={() => setDirection("vertical")}>纵向</button></GlassRail>
       </div>
       <div className="project-canvas-stage" ref={canvasRootRef} onKeyDownCapture={(event) => {
@@ -627,9 +636,9 @@ export default function ProjectCanvas({
         />}
       </ReactFlow>{!infoVisible && <div className="project-canvas-hint" aria-hidden="true">拖动画布 · 双击节点聚焦<span>Ctrl / ⌘ + 滚轮缩放</span></div>}</div>
       <div className="project-flow-tools project-flow-dock" role="toolbar" aria-label="结构画布工具">
-        <div className="project-canvas-zoom"><button type="button" aria-label="缩小画布" onClick={() => void flowInstanceRef.current?.zoomOut({ duration: reducedMotion() ? 0 : 340 })}><Minus size={15} /></button><output aria-label="当前缩放比例">{zoomPercent}%</output><button type="button" aria-label="放大画布" onClick={() => void flowInstanceRef.current?.zoomIn({ duration: reducedMotion() ? 0 : 340 })}><Plus size={15} /></button></div>
+        <div className="project-canvas-zoom"><button type="button" aria-label="缩小画布" onClick={() => void flowInstanceRef.current?.zoomOut({ duration: reducedMotion() ? 0 : 340 })}><Minus size={15} /></button><output aria-label="当前缩放比例">{zoomPercent}%</output><button type="button" aria-label="放大画布" onClick={() => void flowInstanceRef.current?.zoomIn({ duration: reducedMotion() ? 0 : 340 })}><MessageSquarePlus size={15} /></button></div>
         <button type="button" onClick={() => readableView(550)}><Scan size={14} />可读视图</button>
-        <button type="button" onClick={overview}><Maximize2 size={14} />查看全貌</button>
+        <button type="button" onClick={overview}><Expand size={14} />查看全貌</button>
         <button type="button" aria-pressed={showRelationships} disabled={!edges.length} onClick={() => setShowRelationships((value) => !value)}>节点关联{edges.length ? ` · ${edges.length}` : ""}</button>
         <button type="button" aria-pressed={infoVisible} onClick={() => setInfoVisible((value) => !value)}>画布信息</button>
         <button type="button" aria-pressed={minimapVisible} onClick={() => setMinimapVisible((value) => !value)}>缩略图</button>

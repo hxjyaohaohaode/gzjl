@@ -1,5 +1,6 @@
 import { createTransport } from "nodemailer";
 
+import { hasSmsRecovery, sendAliyunResetCode } from "./aliyun-sms.js";
 import type { ServerConfig } from "../config.js";
 
 export type CredentialDeliveryKind = "email" | "phone";
@@ -112,14 +113,19 @@ export class AuthMailer {
       !this.config.TWILIO_FROM
     ) {
       throw new AuthDeliveryUnavailableError(
-        "短信服务尚未配置。请配置 Twilio 凭据，或改用已配置的邮箱白名单。",
+        "当前短信通道不支持发送邀请链接，请改用邮箱或手动邀请链接。",
       );
     }
+  }
+
+  canSendRecoveryCode(kind: CredentialDeliveryKind) {
+    return kind === "phone" ? hasSmsRecovery(this.config) : this.isDeliveryConfigured("email");
   }
 
   async sendPasswordResetCode({ identifier, code, expiresAt }: {
     identifier: string; code: string; expiresAt: Date;
   }) {
+    if (!identifier.includes("@")) return sendAliyunResetCode(this.config, identifier, code, expiresAt);
     await this.sendEmail(identifier, "时序工作台 · 重置密码验证码",
       `你的重置密码验证码是 ${code}。\n请在北京时间 ${expiryLabel(expiresAt)} 前使用，仅限一次。\n请勿将验证码告诉他人。若非本人操作，请忽略此邮件。`);
   }

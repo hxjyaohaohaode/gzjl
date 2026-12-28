@@ -117,6 +117,20 @@ async function mockAuthenticatedWorkspace(
   } = {},
 ): Promise<void> {
   await page.route(/\/api\/reimbursements(?:\?.*)?$/, (route) => route.fulfill({ json: { items: [], periods: [], canReview: false, membershipId: "00000000-0000-4000-8000-000000000002" } }));
+  // This suite has no API listener. Read-only secondary queries should
+  // use an empty workspace, not Vite's upstream or a transient 502.
+  const secondary = {
+    "/api/review/intake": {contentReview:false, delayMinutes:null, requireResult:false, continuousHours:6, external:false},
+    "/api/review/cases": {items:[], more:false},
+    "/api/assistant/today": {enabled:true, version:"empty", actions:[], tasks:[], meetings:[], options:[]},
+    "/api/ai/conversations": {items:[], more:false},
+    "/api/ai/reports": {items:[], more:false},
+    "/api/review/policy": {policy:null},
+  };
+  for (const [path,json] of Object.entries(secondary)) {
+    await page.route(url => url.pathname === path, route =>
+      route.request().method() === "GET" ? route.fulfill({json}) : route.fallback());
+  }
   let authenticated = false;
   await page.routeWebSocket("**/api/realtime", (socket) => {
     socket.send(JSON.stringify({ type: "realtime.ready" }));
@@ -1601,9 +1615,7 @@ test("notification preferences can disable a worker-backed category", async ({
     if (route.request().method() === "GET")
       await route.fulfill({ json: { items: [preference] } });
     else {
-      const { emailEnabled, ...otherChannels } = preference;
-      expect(emailEnabled).toBe(false);
-      expect(route.request().postDataJSON()).toEqual({ ...otherChannels, inAppEnabled: false });
+      expect(route.request().postDataJSON()).toEqual({ category:preference.category, inAppEnabled:false });
       await route.fulfill({
         json: { preference: { ...preference, inAppEnabled: false } },
       });
@@ -1621,8 +1633,8 @@ test("notification preferences can disable a worker-backed category", async ({
       await route.fulfill({
         json: {
           quietHours: {
-            start: "22:00",
-            end: "07:00",
+            start: "02:00",
+            end: "05:00",
             timeZone: "Asia/Shanghai",
           },
           categoryCount: 15,
@@ -1637,7 +1649,7 @@ test("notification preferences can disable a worker-backed category", async ({
   await expect(page).not.toHaveURL(/\/login(?:[?#].*)?$/);
   await page.goto("/notification-preferences");
   await expect(page.getByRole("heading", { name: "通知设置" })).toBeVisible();
-  await expect(page.getByText("服务端尚未配置 VAPID")).toBeVisible();
+  await expect(page.getByText("服务器还未启用推送。")).toBeVisible();
   await page
     .getByText("长时间计时")
     .locator("xpath=../..")
@@ -1646,8 +1658,8 @@ test("notification preferences can disable a worker-backed category", async ({
   await page.getByRole("button", { name: "应用到全部分类" }).click();
   await expect.poll(() => quietHoursUpdate).toEqual({
     quietHours: {
-      start: "22:00",
-      end: "07:00",
+      start: "02:00",
+      end: "05:00",
       timeZone: "Asia/Shanghai",
     },
   });
@@ -3078,7 +3090,10 @@ test("Owner can verify the saved AI provider and review a redacted health record
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login(?:[?#].*)?$/);
   await page.goto("/ai");
-  await page.getByRole("button", { name: "组织 AI 配置" }).click();
+  if(page.viewportSize()!.width<=760) {
+    await page.getByRole("button",{name:"对话记录",exact:true}).click();
+    await page.getByRole("link",{name:"模型与审核设置",exact:true}).click();
+  } else await page.getByRole("button", { name: "组织 AI 配置" }).click();
   await wizardStep(page, 3, "ai");
   await page.getByLabel("当前 Owner 密码").fill("Current-owner-password-123!");
   await page.getByRole("button", { name: "测试已保存配置" }).click();
@@ -3283,21 +3298,21 @@ test("AI salary report exposes its authorized payroll provenance without exposin
 test("AI conversation keeps the composer visible and its height stable as history grows", async ({ page }, testInfo) => {
   await mockAuthenticatedWorkspace(page);
   let populated = false;
-  await page.route("**/api/ai/reports", (route) => route.fulfill({ json: { items: populated ? Array.from({ length: 16 }, (_, i) => ({
-    job: { id: `layout-${i}`, taskType: "assistant_chat", status: "failed", errorSummary: "连接超时，请检查 Base URL、网络或提高请求超时。", queuedAt: new Date().toISOString(), scope: { conversationId: "primary", question: `第 ${i + 1} 个工作问题：${"需要保留完整工作说明及后续处理事项。".repeat(12)}` } }, report: null,
+  await page.route("**/api/ai/reports**", (route) => route.fulfill({ json: { items: populated ? Array.from({ length: 16 }, (_, i) => ({
+    job: { id: `layout-${i}`, taskType: "assistant_chat", status: "failed", errorSummary: "连接超时，请检查 Base URL、网络或提高请求超时。", queuedAt: new Date().toISOString(), scope: { conversationId: "chat_check_history", scope:"self", question: `第 ${i + 1} 个工作问题：${"需要保留完整工作说明及后续处理事项。".repeat(12)}` } }, report: null,
   })) : [] } }));
   await page.goto("/login");
   await page.getByLabel("邮箱或手机号").fill("owner@example.test");
   await page.getByLabel("密码").fill("ChangeMe-OnlyForLocalDev-123!");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login(?:[?#].*)?$/);
-  await page.goto("/ai");
+  await page.goto("/ai?conversation=chat_check_history");
   const geometry = () => page.locator(".ai-chat-viewport").evaluate((element) => {
     const composer = element.querySelector("form")!.getBoundingClientRect();
     const transcript = element.querySelector(".ai-chat-transcript")!;
     return { height: element.clientHeight, bottom: composer.bottom, viewport: window.innerHeight, scrollHeight: transcript.scrollHeight, visibleHeight: transcript.clientHeight, pageWidth: document.documentElement.scrollWidth, viewportWidth: window.innerWidth };
   });
-  await expect(page.getByRole("heading", { name: "从一件具体的工作开始" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "今天想先做什么？" })).toBeVisible();
   await expect.poll(async () => (await geometry()).bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
   await page.locator(".fx-page-content").evaluate(async (element) => { await Promise.all(element.getAnimations({ subtree: true }).filter((animation) => animation.effect?.getTiming().iterations !== Infinity).map((animation) => animation.finished.catch(() => undefined))); });
   const empty = await geometry();
@@ -3305,7 +3320,10 @@ test("AI conversation keeps the composer visible and its height stable as histor
   await page.getByLabel("向 AI 提问", { exact: true }).fill("继续校对本周工作");
   expect((await geometry()).height).toBe(empty.height);
   populated = true;
-  await page.getByRole("navigation", { name: "AI 工作区导航" }).getByRole("link", { name: "报告历史", exact: true }).click();
+  if (page.viewportSize()!.width <= 760) {
+    await page.getByRole("button", {name:"对话记录",exact:true}).click();
+    await page.getByRole("dialog").getByRole("link",{name:"报告历史",exact:true}).click();
+  } else await page.getByRole("navigation", { name: "AI 工作区导航" }).getByRole("link", { name: "报告历史", exact: true }).click();
   await page.getByRole("navigation", { name: "AI 工作区导航" }).getByRole("link", { name: "对话", exact: true }).click();
   await page.evaluate(() => { window.dispatchEvent(new Event("offline")); window.dispatchEvent(new Event("online")); });
   await expect(page.getByRole("button", { name: "重试", exact: true })).toHaveCount(16);
@@ -3345,7 +3363,7 @@ test("AI workspace sends a persistent fact-scoped conversation turn", async ({ p
     taskType: "assistant_chat",
     scope: "self",
     question: "当前有哪些项目受阻？",
-    conversationId: "primary",
+    conversationId: expect.stringMatching(/^chat_[a-z0-9-]+$/),
   });
   expect(requestedDuration(request)).toBe(31 * 86_400_000);
 });
@@ -5990,7 +6008,8 @@ test("approvers can inspect full work details and authorized evidence before dec
   await page.getByRole("button", { name: "查看工作与附件" }).click();
   const facts = page.getByRole("region", { name: "记录核对与修复路径" });
   await expect(facts.getByText("已形成最终版", { exact: true })).toBeVisible();
-  await expect(facts.getByText("已核验证据 2/2")).toBeVisible();
+  await expect(facts.getByText("已接收材料 2/2")).toBeVisible();
+  await expect(facts.getByText("已核验证据 2/2")).toHaveCount(0);
   await expect(page.getByRole("link", { name: "https://example.test/research/final" })).toBeVisible();
   await expect(page.getByText("客户研究报告.pdf", { exact: true }).first()).toBeVisible();
   await expect(page.getByRole("link", { name: "预览" })).toHaveAttribute(
@@ -6278,7 +6297,10 @@ test("Owner saves and tests a new provider with editable generation settings", a
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page).not.toHaveURL(/\/login(?:[?#].*)?$/);
   await page.goto("/ai");
-  await page.getByRole("button", { name: "组织 AI 配置" }).click();
+  if(page.viewportSize()!.width<=760) {
+    await page.getByRole("button",{name:"对话记录",exact:true}).click();
+    await page.getByRole("link",{name:"模型与审核设置",exact:true}).click();
+  } else await page.getByRole("button", { name: "组织 AI 配置" }).click();
   await wizardStep(page, 0, "ai");
   await page.getByLabel("AI Base URL").fill("https://new.example/v1");
   await wizardStep(page, 0, "ai");
@@ -6480,7 +6502,7 @@ test("resilience: sending an AI turn preserves edits and drafts in another conve
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect.poll(() => sent).toBe(true);
   await question.fill("第一对话里继续写的新草稿");
-  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("button", { name: "新建对话", exact: true }).click();
   await question.fill("第二对话尚未发送的草稿");
   release();
   await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
@@ -6760,7 +6782,7 @@ test("resilience: a late AI report creation does not replace the conversation op
   await page.getByRole("button", { name: "生成所选洞察", exact: true }).click();
   await expect.poll(() => sent).toBe(true);
   await page.getByRole("navigation", { name: "AI 工作区导航" }).getByRole("link", { name: "对话", exact: true }).click();
-  await page.getByRole("button", { name: "新建", exact: true }).click();
+  await page.getByRole("button", { name: "新建对话", exact: true }).click();
   const conversationUrl = page.url();
   await page.getByRole("textbox", { name: "向 AI 提问", exact: true }).fill("新对话中的草稿");
   release();
@@ -6859,4 +6881,74 @@ test("password recovery sends a six-digit email code and confirms a new password
   await expect(page.getByRole("heading", { name: "密码已重置" })).toBeVisible();
   await expect(page.getByRole("link", { name: "返回登录" })).toHaveAttribute("href", "/login");
   expect(page.url()).not.toContain("012345");
+});
+
+test("payroll glass tabs keep the dock, hit targets and labels stationary through touch and drag", async ({ page }, info) => {
+  test.skip(!info.project.name.startsWith("mobile"));
+  await mockAuthenticatedWorkspace(page, { isOwner: false, canConfigurePayroll: false });
+  await page.route("**/api/payroll/me", (route) => route.fulfill({ json: { items: [], currentPlan: null, livePreview: null } }));
+  await page.setViewportSize({ width: 422, height: 889 });
+  await page.goto("/login");
+  await page.getByLabel("邮箱或手机号").fill("employee@example.test");
+  await page.getByLabel("密码").fill("ChangeMe-OnlyForLocalDev-123!");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  const dock = page.getByRole("navigation", { name: "移动端主导航" });
+  const salary = dock.getByRole("link", { name: "薪资", exact: true });
+  await salary.tap();
+  const tabs = page.getByRole("navigation", { name: "个人薪资导航" });
+  await expect(tabs).toBeVisible();
+  const first = tabs.getByRole("link", { name: "本月薪资" });
+  const hours = tabs.getByRole("link", { name: "工时明细" });
+  await first.tap();
+  const geometry = () => page.evaluate(() =>
+    [...document.querySelectorAll(".app-mobile-nav,.workspace-section-nav")].flatMap(rail =>
+      [rail, ...rail.querySelectorAll("a, svg, .workspace-selection-label")].flatMap(el => {
+        const r = el.getBoundingClientRect();
+        return [r.x, r.y, r.width, r.height];
+      })));
+  const baseline = await geometry();
+  const delta = async () => Math.max(...(await geometry()).map((v,i) => Math.abs(v - baseline[i]!)));
+  const snapshot = () => page.evaluate(() =>
+    [...document.querySelectorAll(".app-mobile-nav a, .workspace-section-nav a")].filter(el =>
+      el.matches(":focus, [aria-current=page]")).map(el => {
+        const css = getComputedStyle(el);
+        return { label: el.textContent, outline: css.outlineWidth, style: css.outlineStyle, border: css.borderWidth, shadow: css.boxShadow };
+      }));
+  await expect.poll(() => tabs.evaluate(n => Number(n.style.getPropertyValue("--lift")))).toBe(0);
+  const afterTap = await snapshot();
+  await page.screenshot({ path: info.outputPath("payroll-tap.png"), scale: "css" });
+  const a = (await first.boundingBox())!, b = (await hours.boundingBox())!;
+  await page.mouse.move(a.x+a.width/2, a.y+a.height/2);
+  await page.mouse.down();
+  await page.mouse.move(b.x+b.width/2, b.y+b.height/2, { steps: 10 });
+  await expect(hours).toHaveAttribute("data-preview","true");
+  const duringDrag = await delta();
+  await page.mouse.up();
+  await expect(hours).toHaveAttribute("aria-current","page");
+  await page.screenshot({ path: info.outputPath("payroll-drag.png"), scale: "css" });
+  expect.soft(afterTap.filter(s => s.outline !== "0px" || s.border !== "0px" || s.shadow !== "none")).toEqual([]);
+  await info.attach("max-drift", {body: JSON.stringify({ duringDrag, after: await delta(), afterTap }), contentType: "application/json"});
+  expect.soft(duringDrag).toBeLessThanOrEqual(.5);
+  await expect.poll(delta).toBeLessThanOrEqual(.5);
+  await first.tap();
+  await hours.tap();
+  await first.tap();
+  await expect(first).toHaveAttribute("aria-current","page");
+  await expect(salary).toHaveAttribute("aria-current","page");
+  await expect.poll(delta).toBeLessThanOrEqual(.5);
+  await first.press("ArrowRight");
+  const keyboardTab = tabs.getByRole("link", {name:"计算依据"});
+  await expect(keyboardTab).toBeFocused();
+  await expect(keyboardTab).toHaveCSS("outline-width", "0px");
+  await expect(keyboardTab).toHaveCSS("background-image", /linear-gradient/);
+  await expect(page).toHaveURL(/\/payroll$/);
+  for (const width of [360, 390, 424]) {
+    await page.setViewportSize({width, height: 889});
+    await hours.tap();
+    await expect(hours).toHaveAttribute("aria-current", "page");
+    await expect.poll(async () => (await snapshot()).every(item => item.outline === "0px" && item.shadow === "none")).toBe(true);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await expect.poll(() => tabs.evaluate(n => Number(n.style.getPropertyValue("--lift")))).toBe(0);
+    await page.screenshot({path:info.outputPath("salary-"+width+".png"), scale:"css"});
+  }
 });

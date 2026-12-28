@@ -1,12 +1,10 @@
 import { GlassRail } from "./glass-rail.js";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
-import { animate } from "motion/mini";
 import { useLocation } from "react-router-dom";
 import { createInteractionController, type InteractionSnapshot } from "./interaction-controller.js";
 import { useMotionPreference } from "./motion-preference.js";
 import { workspacePage } from "./workspace-pages.js";
-import { workspaceRouteFamily } from "./workspace-route-family.js";
 
 const initial: InteractionSnapshot = { pending: 0, status: "idle", revision: 0 };
 const InteractionContext = createContext(initial);
@@ -33,17 +31,9 @@ export function WorkspaceStatus() {
   // Cached data stays usable during background polling. Announce only initial
   // reads so ordinary refreshes never keep the entire workspace in a busy state.
   const fetching = useIsFetching({ predicate: (query) => query.state.status === "pending" && query.queryKey[0] !== "me" && query.getObserversCount() > 0 });
-  const { reduced } = useMotionPreference();
-  const family = workspaceRouteFamily(pathname);
   useEffect(() => {
     document.title = `${workspacePage(pathname).title} · 时序工作台`;
   }, [pathname]);
-  useEffect(() => {
-    const header = document.querySelector<HTMLElement>(".app-page-header");
-    if (!header || reduced) return;
-    const animation = animate(header, { opacity: [0.6, 1] }, { duration: 0.22 });
-    return () => animation.stop();
-  }, [family, reduced]);
   const label = operation.pending ? `正在处理 ${operation.pending} 项操作`
     : operation.status === "error" ? "操作未完成，请查看页面提示"
     : operation.status === "success" ? "操作已完成"

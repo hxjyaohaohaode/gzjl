@@ -206,6 +206,7 @@ export interface Appearance {
 }
 
 export interface Me {
+  reviewVersion?: number;
   serverNow?: number;
   appearance?: Appearance | null;
   user: {

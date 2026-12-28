@@ -1,3 +1,4 @@
+import { readCompletionStream } from "./ai-stream.js";
 import { z } from "zod";
 
 export const maximumAiRequestTimeoutMs = 300_000;
@@ -134,6 +135,10 @@ export function buildAiChatBody(provider: AiChatProvider, messages: Message[]) {
   };
 }
 
+const optionalCount = z.number().int().nonnegative().max(2_147_483_647).optional().catch(undefined);
+const reasonDetail = z.object({ reasoning_tokens: optionalCount }).optional().catch(undefined);
+const cacheDetail = z.object({ cached_tokens: optionalCount }).optional().catch(undefined);
+
 const completionSchema = z.object({
   id: z.string().nullish(),
   choices: z.array(z.object({
@@ -146,6 +151,10 @@ const completionSchema = z.object({
   usage: z.object({
     prompt_tokens: z.number().int().nonnegative().nullish(),
     completion_tokens: z.number().int().nonnegative().nullish(),
+    completion_tokens_details: reasonDetail,
+    prompt_tokens_details: cacheDetail,
+    prompt_cache_hit_tokens: optionalCount,
+    reasoning_tokens: optionalCount,
   }).nullish(),
 });
 
@@ -157,7 +166,7 @@ const nativeResponseSchema = z.object({
   incomplete_details: z.object({ reason: z.string() }).nullish(),
   content: z.array(textPart).optional(),
   output: z.array(z.object({ type: z.string(), content: z.array(textPart).optional() })).optional(),
-  usage: z.object({ input_tokens: z.number().int().nonnegative().nullish(), output_tokens: z.number().int().nonnegative().nullish() }).nullish(),
+  usage: z.object({ input_tokens: z.number().int().nonnegative().nullish(), output_tokens: z.number().int().nonnegative().nullish(), output_tokens_details: reasonDetail, input_tokens_details: cacheDetail }).nullish(),
 });
 
 function parseAnswer(raw: unknown, protocol: AiProtocol, status: number) {
@@ -170,7 +179,10 @@ function parseAnswer(raw: unknown, protocol: AiProtocol, status: number) {
     if (choice.finish_reason === "length") throw truncated();
     const value = choice.message.content;
     const content = typeof value === "string" ? value : value?.filter((part) => part.type === "text").map((part) => part.text ?? "").join("");
-    return { content, usage: parsed.data.usage, id: parsed.data.id };
+    const usage = parsed.data.usage;
+    return { content, usage, id: parsed.data.id,
+      reasoning: usage?.completion_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens,
+      cached: usage?.prompt_cache_hit_tokens ?? usage?.prompt_tokens_details?.cached_tokens };
   }
   const parsed = nativeResponseSchema.safeParse(raw);
   if (!parsed.success) throw incompatible();
@@ -180,7 +192,7 @@ function parseAnswer(raw: unknown, protocol: AiProtocol, status: number) {
   const parts = protocol === "anthropic" ? data.content : data.output?.filter((item) => item.type === "message").flatMap((item) => item.content ?? []);
   if (!parts) throw incompatible();
   const content = parts.filter((part) => part.type === (protocol === "anthropic" ? "text" : "output_text")).map((part) => part.text).join("");
-  return { content, id: data.id, usage: { prompt_tokens: data.usage?.input_tokens, completion_tokens: data.usage?.output_tokens } };
+  return { content, id: data.id, reasoning: data.usage?.output_tokens_details?.reasoning_tokens, cached: data.usage?.input_tokens_details?.cached_tokens, usage: { prompt_tokens: data.usage?.input_tokens, completion_tokens: data.usage?.output_tokens } };
 }
 
 /** Shared by the health check and Worker; timeout covers the response body too. */
@@ -188,6 +200,7 @@ export async function requestAiChatCompletion(
   provider: AiChatProvider,
   messages: Array<{ role: "system" | "user"; content: string }>,
   providerFetch: typeof fetch = fetch,
+  publish?: (accumulated: string) => Promise<void>,
 ) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), provider.generationOptions.requestTimeoutMs);
@@ -201,7 +214,10 @@ export async function requestAiChatCompletion(
       redirect: "error",
       headers,
       signal: controller.signal,
-      body: JSON.stringify(buildAiChatBody(provider, messages)),
+      body: JSON.stringify({
+        ...buildAiChatBody(provider, messages),
+        ...(publish ? { stream: true, ...(protocol === "openai_compatible" ? {stream_options: {include_usage: true}} : {}) } : {}),
+      }),
     });
     if (!response.ok) {
       const status = response.status;
@@ -212,9 +228,17 @@ export async function requestAiChatCompletion(
             : status === 429 ? "，供应商额度不足或请求过于频繁。" : "。";
       throw new AiProviderResponseError(`供应商返回 HTTP ${status}${hint}`, status, status === 408 || status === 429 || status >= 500);
     }
-    const { content, id, usage } = parseAnswer(await response.json(), protocol, response.status);
+    const raw = publish && response.headers.get("content-type")?.includes("text/event-stream")
+      ? await readCompletionStream(response, protocol, publish, provider.maxOutputTokens)
+      : await response.json();
+    const { content, id, usage, reasoning, cached } = parseAnswer(raw, protocol, response.status);
     if (!content?.trim()) throw new AiProviderResponseError("供应商未返回可用内容，请检查模型和输出 Token 配置。", response.status);
-    return { content, id: id?.slice(0, 255), usage, httpStatus: response.status };
+    // Only retain counts, never provider reasoning text. A breakdown is a
+    // subset of the receipt, so it must not be added to its parent total.
+    return { content, id: id?.slice(0, 255), usage, httpStatus: response.status,
+      ...(reasoning != null && reasoning <= (usage?.completion_tokens ?? -1) ? { reasoningTokens: reasoning } : {}),
+      ...(cached != null && cached <= (usage?.prompt_tokens ?? -1) ? { cachedInputTokens: cached } : {}),
+    };
   } catch (error) {
     if (controller.signal.aborted) throw new AiProviderResponseError("连接超时，请检查 Base URL、网络或提高请求超时。", null, true);
     if (error instanceof AiProviderResponseError) throw error;

@@ -1,5 +1,7 @@
 import { Component, type ReactNode } from "react";
-import { AlertCircle } from "lucide-react";
+import {
+  TriangleAlert,
+} from "lucide-react";
 import { Button } from "@workbench/ui";
 
 export class WorkspaceErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -12,7 +14,7 @@ export class WorkspaceErrorBoundary extends Component<{ children: ReactNode }, {
   override render() {
     if (!this.state.failed) return this.props.children;
     return <section className="workspace-recovery" role="alert">
-      <AlertCircle aria-hidden="true" size={28} />
+      <TriangleAlert aria-hidden="true" size={28} />
       <h1>当前页面暂时无法显示</h1>
       <p>已保存的数据不受影响。可以先重新打开此页面；如果仍然失败，再刷新工作台。</p>
       <div className="flex flex-wrap justify-center gap-3">

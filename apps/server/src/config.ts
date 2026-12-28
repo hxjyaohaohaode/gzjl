@@ -42,6 +42,7 @@ const serverConfigSchema = z.object({
   ZHIPU_API_BASE_URL: z.url().optional(),
   ZHIPU_MODEL: z.string().min(1).optional(),
   AI_REQUEST_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(300_000).default(60_000),
+  AI_MAX_OUTPUT_TOKENS: z.coerce.number().pipe(z.int32().min(128)).optional(),
   AI_MAX_RETRIES: z.coerce.number().int().min(1).max(5).default(2),
   /**
    * Dedicated envelope key for organization-owned AI keys. This must be the
@@ -83,7 +84,10 @@ const serverConfigSchema = z.object({
   SMTP_USER: z.string().min(1).optional(),
   SMTP_PASSWORD: z.string().min(1).optional(),
   SMTP_FROM: z.email().optional(),
-  SMS_PROVIDER: z.enum(["disabled", "twilio"]).default("disabled"),
+  SMS_PROVIDER: z.enum(["disabled", "twilio", "aliyun"]).default("disabled"),
+  ALIYUN_SMS_ACCESS_KEY_ID: z.string().trim().min(10).optional(),
+  ALIYUN_SMS_ACCESS_KEY_SECRET: z.string().min(16).optional(),
+  ALIYUN_SMS_SIGN_NAME: z.string().trim().min(2).max(40).optional(),
   TWILIO_ACCOUNT_SID: z.string().min(1).optional(),
   TWILIO_AUTH_TOKEN: z.string().min(1).optional(),
   TWILIO_FROM: z.string().regex(/^\+[1-9]\d{7,14}$/).optional(),

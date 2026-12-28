@@ -185,7 +185,15 @@ describe("notification read state", () => {
       method: "PUT", url: "/api/notification-preferences",
       payload: { category: "export_ready", inAppEnabled: true, emailEnabled },
     });
-    expect((await change(true)).statusCode).toBe(409);
+    const beforeVerification = await change(true);
+    expect(beforeVerification.statusCode).toBe(200);
+    expect(beforeVerification.json().preference).toMatchObject({
+      emailEnabled: true, emailEnabledAt: null, emailCredentialId: null, pushEnabled: true,
+      quietHours: { start: "02:00", end: "05:00", timeZone: "Asia/Shanghai" },
+    });
+    const virtual = (await app.inject({ method: "GET", url: "/api/notification-preferences" })).json();
+    expect(virtual.items).toHaveLength(17);
+    expect(virtual.items.every((row: { pushEnabled: boolean; emailEnabled: boolean }) => row.pushEnabled && row.emailEnabled)).toBe(true);
     await db.insert(userCredentials).values({
       userId: firstUser!.id, normalizedIdentifier: "verified@example.test", kind: "email", verifiedAt: new Date(), passwordHash: "unused",
     });

@@ -1,0 +1,106 @@
+/* Reserve the same space on long and short routes, including when a
+   dialog locks scrolling. Overlay scrollbars do not reserve any space. */
+html:has(.app-shell) { scrollbar-gutter: stable; }
+/* Liquid Glass Tab Bar — one floating material, one moving selection.
+   The rail owns the backdrop. Link text and icons remain in the foreground. */
+.app-shell {
+  --tab-material: linear-gradient(155deg,#ffffff21,transparent 64%),color-mix(in srgb,var(--surface) 76%,transparent);
+  --tab-focus: linear-gradient(167deg,#ffffff17,transparent 65%),color-mix(in srgb,var(--text) 10%,var(--surface));
+  --tab-shadow: 0 5px 20px rgb(18 35 59 / 9%), 0 1px 4px rgb(18 35 59 / 3%);
+}
+@media (forced-colors: none) {
+  /* A navigation click never paints a focus ring around the glass. Keyboard
+     travel has an inset marker, which does not change the button's box. */
+  .app-shell :is(.glass-rail, .glass-sidebar, .utility-buttons, .fx-pagination, .fx-step-progress) :is(a,button),
+  .app-shell .app-topbar :is(a,button) {
+    outline: 0 solid transparent !important;
+    outline-offset: 0 !important;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .app-shell :is(.glass-rail, .glass-sidebar, .utility-buttons) :is(a,button):is(:focus,:focus-visible,:active) {
+    outline: 0 solid transparent !important;
+    border: 0;
+    box-shadow: none;
+  }
+  body[data-navigation-keyboard] .app-shell :is(.glass-rail, .glass-sidebar, .app-topbar, .fx-pagination, .fx-step-progress) :is(a,button):focus-visible {
+    background-image: linear-gradient(currentColor,currentColor) !important;
+    background-size: min(55%, 2rem) 3px !important;
+    background-repeat: no-repeat !important;
+    background-position: center calc(100% - 2px) !important;
+  }
+  .app-shell :is(.glass-rail, .utility-buttons, .fx-pagination > div, .fx-step-progress > ol) {
+    border: none;
+    background: var(--tab-material);
+    box-shadow: var(--tab-shadow);
+    -webkit-backdrop-filter: saturate(155%) blur(20px);
+    backdrop-filter: saturate(155%) blur(20px);
+    border-radius: 999px;
+  }
+  .app-shell .glass-rail[data-lens]::before, .app-shell .glass-sidebar::before {
+    background: var(--tab-focus);
+    border: 0;
+    border-radius: 999px;
+    box-shadow: none;
+  }
+  .app-shell .glass-rail[data-lens]::after {
+    background: radial-gradient(ellipse 54px 16px at calc(var(--light-x,50%) - var(--lens-x,0px)) 0,#fffd,transparent),
+      linear-gradient(145deg,#ffffff59,transparent 44%,#ffffff26);
+    box-shadow: 0 6px 16px rgb(16 37 59 / 13%);
+  }
+  .app-shell .glass-rail > :is(a,button):is([aria-current=page],[aria-selected=true],[aria-pressed=true],[data-preview]) {
+    color: var(--accent-strong);
+    background: transparent;
+  }
+  .app-shell .app-sidebar .glass-sidebar .app-nav-link {
+    background: transparent !important;
+    border: 0;
+    border-radius: 999px;
+    box-shadow: none !important;
+  }
+  .app-shell .app-sidebar .glass-sidebar .app-nav-link--active::after { content: none; }
+  .app-shell .glass-sidebar::before {
+    position: absolute;
+    content: "";
+    pointer-events: none;
+    top: 0;
+    left: var(--side-x);
+    width: var(--side-w,0);
+    height: var(--side-h,0);
+    transform: translate3d(0,var(--side-y,0),0);
+    opacity: 0;
+  }
+  .app-shell .glass-sidebar[data-lens]::before { opacity: 1; }
+  .app-shell .glass-sidebar[data-lifted]::before {
+    background: linear-gradient(155deg,#ffffff35,transparent),var(--tab-focus);
+    box-shadow: 0 3px 12px rgb(19 36 57 / 9%);
+  }
+  .app-shell .glass-sidebar .app-nav-link { position: relative; }
+  .app-shell .fx-pagination > div { padding: 3px 5px; }
+  .app-shell .fx-pagination > div button { background: transparent; border: 0; border-radius: 999px; box-shadow: none; }
+  .app-shell .fx-pagination > div button:not(:disabled):hover,
+  .app-shell .fx-step-progress button[aria-current=step] { background: var(--tab-focus); border-radius: 999px; }
+  .app-shell .fx-step-progress > ol { padding: 4px; }
+}
+.app-shell .glass-rail.app-mobile-nav { padding: 4px; gap: 0; bottom: calc(.45rem + env(safe-area-inset-bottom)); }
+.app-shell .glass-rail.app-mobile-nav > a { min-height: 46px; gap: 2px; line-height: 1.1; }
+.app-shell .app-mobile-nav > a svg { width: 23px; height: 23px; flex-shrink: 0; }
+.app-shell .glass-rail.workspace-section-nav > a { flex-direction: column; gap: 3px; padding: 5px 15px; min-height: 47px; font-size: .74rem; }
+.app-shell .glass-rail.home-shortcuts { display: grid; width: 100%; gap: 0; }
+.app-shell .glass-rail.home-shortcuts > a { min-width: 0; padding-inline: 3px; min-height: 44px; font-size: .79rem; white-space: normal; }
+.app-shell .glass-rail.home-shortcuts > a:hover { background: var(--tab-focus); }
+@container (max-width: 42rem) {
+  .app-shell .glass-rail.workspace-section-nav > a { flex: 1 0 auto; padding-inline: .54rem; font-size: .72rem; }
+  .app-shell .glass-rail.workspace-section-nav:has(> :nth-child(5)) > a { padding-inline: .33rem; font-size: .69rem; }
+  .app-shell .glass-rail.home-shortcuts > a { flex-direction: column; gap: 3px; font-size: .72rem; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) .glass-sidebar::before {
+    transition: transform .32s cubic-bezier(.22,1.09,.3,1), opacity .16s, box-shadow .2s;
+  }
+}
+@media (forced-colors: active) {
+  .app-shell :is(.glass-rail,.glass-sidebar) [aria-current=page] { outline: 2px solid Highlight; }
+}
+.company-identities { list-style: none; padding: 0; margin: .5rem 0; }
+.company-identities li { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .75rem; padding: .35rem 0; }
+.company-identities small { margin-inline-start: auto; color: var(--text-muted); }

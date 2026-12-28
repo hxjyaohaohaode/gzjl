@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, preHandlerHookHandler } from "fastify";
+import { libraryQuery } from "./library.js";
 import { InvalidPart, UploadBusy } from "./upload-stage.js";
 import { Readable } from "node:stream";
 import { z } from "zod";
@@ -92,6 +93,18 @@ export async function registerEvidenceRoutes(
   service: EvidenceService,
   authenticate: preHandlerHookHandler,
 ) {
+  app.get("/api/evidence/library", { preHandler: authenticate }, async (request,reply)=>{
+    reply.header("cache-control","private, no-store");
+    return service.library(request.auth!,libraryQuery.parse(request.query));
+  });
+  app.get("/api/evidence/library/:attachmentId", { preHandler: authenticate }, async (request,reply)=>{
+    reply.header("cache-control","private, no-store");
+    try {
+      const {attachmentId}=attachmentParams.parse(request.params);
+      const {version}=z.object({version:z.coerce.number().int().positive()}).parse(request.query);
+      return await service.libraryItem(request.auth!,attachmentId,version);
+    } catch(error){return mapEvidenceError(error,reply);}
+  });
   await app.register(async (uploads) => {
     uploads.addContentTypeParser("application/octet-stream", (_request, stream, done) => done(null, stream));
     if (service.stage) {

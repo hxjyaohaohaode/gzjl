@@ -35,7 +35,7 @@ function trackDocumentReads(page: Page) {
   const pending = new Set<Request>();
   let changed = 0;
   page.on("request", request => {
-    if (request.url().startsWith(liveOrigin + "/api/")) {
+    if (["fetch", "xhr"].includes(request.resourceType()) && request.url().startsWith(liveOrigin + "/api/")) {
       pending.add(request);
       changed = Date.now();
     }
@@ -58,7 +58,11 @@ function trackDocumentReads(page: Page) {
 async function visitWorkspaceRoute(page: Page, path: string) {
   if (new URL(page.url()).pathname === path) return;
   const frame = await page.locator(".app-shell").elementHandle();
-  const contentLink = page.locator(`main a[href="${path}"]:visible`).first();
+  if (path === "/ai/reports" && page.viewportSize()!.width < 1024 && await page.locator(".ai-chat-viewport").isVisible()) {
+    await page.getByRole("button",{name:"对话记录",exact:true}).click();
+    await expect(page.getByRole("dialog").getByRole("link",{name:"报告历史",exact:true})).toBeVisible();
+  }
+  const contentLink = page.locator(`main a[href="${path}"]:visible, [role="dialog"] a[href="${path}"]:visible, dialog a[href="${path}"]:visible`).first();
   if (await contentLink.count()) {
     await contentLink.click();
   } else {
@@ -238,7 +242,10 @@ test("real API, database and file bytes connect the employee and management work
     await expect(employee.getByText(`交通发票${suffix}：128.35元`, { exact: true }).first()).toBeVisible();
     await employee.getByRole("button", { name: "提交报销审批" }).click();
     await expect(employee.locator(".reimbursement-summary")).toContainText("待审批");
-    await loadOwner("/approvals/reimbursements");
+    // The payroll page refreshes while a submission is processed. Use the
+    // actual navigation and wait for this claim, not system-wide network idle.
+    await visitWorkspaceRoute(owner, "/approvals");
+    await visitWorkspaceRoute(owner, "/approvals/reimbursements");
     await owner.locator(".reimbursement-summary").filter({ hasText: `交通报销${suffix}` }).click();
     await owner.getByLabel("计入薪资周期").selectOption(period.id);
     await owner.getByRole("button", { name: "批准并计入薪资", exact: true }).click();
@@ -279,7 +286,7 @@ test("real API, database and file bytes connect the employee and management work
 
     const inventory: unknown[] = [];
     for (const [role, page, paths] of [
-      ["owner", owner, ["/", "/work", "/calendar", "/projects", `/projects/${projectId}`, "/team", "/analytics", "/payroll", "/payroll/breakdown", "/payroll/hours", "/payroll/trends", "/payroll/history", "/payroll-management", "/payroll-management/plans", "/payroll-management/periods", "/payroll-management/settings", "/reimbursements", "/organization/work-policy", "/ai", "/ai/reports", "/ai/compose", "/ai/settings", "/approvals", "/approvals/reimbursements", "/organization", "/security", "/notification-preferences", "/imports"]],
+      ["owner", owner, ["/", "/work", "/calendar", "/projects", `/projects/${projectId}`, "/team", "/analytics", "/payroll", "/payroll/breakdown", "/payroll/hours", "/payroll/trends", "/payroll/history", "/payroll-management", "/payroll-management/plans", "/payroll-management/periods", "/payroll-management/settings", "/reimbursements", "/organization/work-policy", "/ai", "/ai/reports", "/ai/compose", "/ai/settings", "/approvals", "/approvals/returned", "/approvals/recheck", "/approvals/trail", "/approvals/reimbursements", "/organization", "/security", "/notification-preferences", "/imports"]],
       ["employee", employee, ["/", "/work", "/calendar", "/projects", `/projects/${projectId}`, "/team", "/analytics", "/payroll", "/payroll/breakdown", "/payroll/hours", "/payroll/trends", "/payroll/history", "/reimbursements", "/ai", "/ai/reports", "/ai/compose", "/security", "/notification-preferences"]],
     ] as const) {
       for (const path of paths) {

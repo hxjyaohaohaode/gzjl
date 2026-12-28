@@ -214,7 +214,7 @@ export const organizationAiSettings = pgTable(
     ),
     check(
       "organization_ai_settings_max_output_check",
-      sql`${table.maxOutputTokens} between 128 and 16000`,
+      sql`${table.maxOutputTokens} >= 128`,
     ),
   ],
 );

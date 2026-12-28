@@ -15,6 +15,7 @@ export interface AiDeploymentConfig {
   ZHIPU_API_BASE_URL?: string | undefined;
   ZHIPU_MODEL?: string | undefined;
   AI_REQUEST_TIMEOUT_MS: number;
+  AI_MAX_OUTPUT_TOKENS?: number | undefined;
   AI_MAX_RETRIES: number;
 }
 export interface EffectiveAiProvider extends AiChatProvider {
@@ -56,6 +57,10 @@ export async function resolveOrganizationAiProvider(db: Database, organizationId
   }
   const { baseUrl, model, apiKey } = deploymentAiSettings(config);
   if (!config.AI_ENABLED || !baseUrl || !model || !apiKey) return null;
-  const generationOptions = aiGenerationOptionsSchema.parse({ protocol: config.AI_API_PROTOCOL ?? aiEndpointProtocol(baseUrl), requestTimeoutMs: config.AI_REQUEST_TIMEOUT_MS, maxAttempts: config.AI_MAX_RETRIES });
-  return { source: "deployment_default", configurationVersion: 0, baseUrl, model, apiKey, maxOutputTokens: 4_096, maxAttempts: generationOptions.maxAttempts, generationOptions };
+  const protocol = config.AI_API_PROTOCOL ?? aiEndpointProtocol(baseUrl) ?? "openai_compatible";
+  const generationOptions = aiGenerationOptionsSchema.parse({
+    protocol, requestTimeoutMs: config.AI_REQUEST_TIMEOUT_MS, maxAttempts: config.AI_MAX_RETRIES,
+    responseFormat: protocol === "openai_compatible" && /^deepseek-v4-(flash|pro)$/i.test(model) ? "json_object" : "text",
+  });
+  return { source: "deployment_default", configurationVersion: 0, baseUrl, model, apiKey, maxOutputTokens: config.AI_MAX_OUTPUT_TOKENS ?? 4_096, maxAttempts: generationOptions.maxAttempts, generationOptions };
 }

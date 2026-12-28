@@ -14,6 +14,9 @@ import "./reference-interactions.css";
 import "./workspace-finish.css";
 import "./chat-controls.css";
 import "./control-motion.css";
+import "./review.css";
+import "./chat-workspace.css";
+import "./navigation-glass.css";
 
 const queryClient = new QueryClient({
   mutationCache: new MutationCache({

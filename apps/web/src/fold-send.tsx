@@ -65,7 +65,7 @@ export function FoldSend({ delivery, question, conversationId }: { delivery: Del
   const weight = reduce ? 0 : .32;
   const collapseDelay = pending ? weight * .22 : 0;
   const travel = 54;
-  const disabled = question.trim().length < 2 || status === "pending";
+  const disabled = question.trim().length < 1 || status === "pending";
   return (
     <motion.button type="submit" className="fold-send" data-stage={stage} aria-label={text}
       disabled={disabled} aria-busy={status === "pending"} initial={false}

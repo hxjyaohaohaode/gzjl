@@ -15,6 +15,8 @@ import { ZodError } from "zod";
 import type { Database } from "@workbench/db";
 import { outboxEvents } from "@workbench/db/schema";
 
+import { registerReviewRoutes } from "./review/routes.js";
+import { ReviewEngine } from "./review/engine.js";
 import { registerAiRoutes } from "./ai/routes.js";
 import { AiConfigurationService } from "./ai/configuration.js";
 import { AiService } from "./ai/service.js";
@@ -108,6 +110,38 @@ export async function buildApp({
           },
     trustProxy: true,
     requestIdHeader: "x-request-id",
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    const requestError = error instanceof Error ? error : new Error("Unknown request error");
+    if (error instanceof ZodError) {
+      return reply.code(400).send({
+        error: "validation_error",
+        message: "请求参数不符合要求。",
+        issues: error.issues.map((issue) => ({
+          path: issue.path.join("."),
+          message: issue.message,
+        })),
+        requestId: request.id,
+      });
+    }
+    const fastifyMetadata = error as { statusCode?: number; code?: string };
+    request.log.error({ error: requestError }, "request failed");
+    const statusCode =
+      fastifyMetadata.statusCode && fastifyMetadata.statusCode >= 400
+        ? fastifyMetadata.statusCode
+        : 500;
+    void reply.code(statusCode).send({
+      error:
+        statusCode >= 500
+          ? "internal_error"
+          : fastifyMetadata.code ?? "request_error",
+      message:
+        statusCode >= 500
+          ? "服务暂时无法完成请求，请稍后重试。"
+          : requestError.message,
+      requestId: request.id,
+    });
   });
 
   await app.register(
@@ -250,7 +284,7 @@ export async function buildApp({
         // Partial bytes have not changed the evidence. Notify on completion only.
         request.routeOptions.url?.startsWith("/api/attachments/:attachmentId/versions/") ||
         (path.startsWith("/api/auth/") && !isCredentialLifecycleWrite) ||
-        path === "/api/realtime"
+        path === "/api/review/presence" || path === "/api/realtime"
       ) {
         return payload;
       }
@@ -327,6 +361,14 @@ export async function buildApp({
       authService,
       authenticate,
     );
+    registerReviewRoutes(app,database,authenticate,config);
+    const reviewEngine=new ReviewEngine(database,config,aiProviderFetch);
+    let inFlight:Promise<void>|undefined;
+    const loop=setInterval(()=>{
+      if(!inFlight)inFlight=reviewEngine.tick().catch(()=>{app.log.warn("Automatic review unavailable");}).finally(()=>{inFlight=undefined;});
+    },3000);
+    loop.unref();
+    app.addHook("onClose",async()=>{clearInterval(loop);await inFlight;});
     const aiConfigurationService = new AiConfigurationService(database, config, aiProviderFetch);
     await registerAiRoutes(
       app,
@@ -368,6 +410,7 @@ export async function buildApp({
   if (config.NODE_ENV === "production" && existsSync(webRoot)) {
     await app.register(staticFiles, {
       root: webRoot,
+      preCompressed: true,
       prefix: "/",
       cacheControl: false,
       setHeaders(reply, filePath) {
@@ -403,38 +446,6 @@ export async function buildApp({
       });
     });
   }
-
-  app.setErrorHandler((error, request, reply) => {
-    const requestError = error instanceof Error ? error : new Error("Unknown request error");
-    if (error instanceof ZodError) {
-      return reply.code(400).send({
-        error: "validation_error",
-        message: "请求参数不符合要求。",
-        issues: error.issues.map((issue) => ({
-          path: issue.path.join("."),
-          message: issue.message,
-        })),
-        requestId: request.id,
-      });
-    }
-    const fastifyMetadata = error as { statusCode?: number; code?: string };
-    request.log.error({ error: requestError }, "request failed");
-    const statusCode =
-      fastifyMetadata.statusCode && fastifyMetadata.statusCode >= 400
-        ? fastifyMetadata.statusCode
-        : 500;
-    void reply.code(statusCode).send({
-      error:
-        statusCode >= 500
-          ? "internal_error"
-          : fastifyMetadata.code ?? "request_error",
-      message:
-        statusCode >= 500
-          ? "服务暂时无法完成请求，请稍后重试。"
-          : requestError.message,
-      requestId: request.id,
-    });
-  });
 
   return app;
 }
