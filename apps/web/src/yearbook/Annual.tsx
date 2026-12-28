@@ -1,5 +1,5 @@
-import { skipToken, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { annual2026, annualPhase } from "@workbench/shared";
@@ -231,6 +231,23 @@ function canInvite() {
   );
 }
 
+// Only observe the timer owned by Home/Work. A second useQuery with skipToken
+// replaces its fetcher on invalidation and can make active timer controls disappear.
+function useIdleHomeTimer(enabled: boolean) {
+  const client = useQueryClient();
+  const subscribe = useCallback((notify: () => void) => {
+    if (!enabled) return () => undefined;
+    return client.getQueryCache().subscribe(({ query }) => {
+      if (query.queryKey.length === 1 && query.queryKey[0] === "timer") notify();
+    });
+  }, [client, enabled]);
+  return useSyncExternalStore(subscribe, () => {
+    if (!enabled) return false;
+    const state = client.getQueryState<{ timer: unknown }>(["timer"]);
+    return state?.status === "success" && state.data?.timer === null;
+  }, () => false);
+}
+
 export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
   const phase = useEdition(me),
     year = annual2026.year;
@@ -245,9 +262,8 @@ export function AnnualEntry({ me, home }: { me: Me; home: boolean }) {
     },
     [key, client, seasonal],
   );
-  const timer = useQuery<{ timer: unknown }>({ queryKey: ["timer"], queryFn: skipToken });
   const inviteKey = invitationKey(me, year);
-  const busy = !home || !!timer.data?.timer || !timer.isSuccess;
+  const busy = !useIdleHomeTimer(home && seasonal);
   const [shown, setShown] = useState(false);
   const interacted = useRef(false);
   const [close] = useState(() => () => setShown(false));

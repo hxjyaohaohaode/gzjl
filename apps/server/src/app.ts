@@ -366,7 +366,7 @@ export async function buildApp({
     let inFlight:Promise<void>|undefined;
     const loop=setInterval(()=>{
       if(!inFlight)inFlight=reviewEngine.tick().catch(()=>{app.log.warn("Automatic review unavailable");}).finally(()=>{inFlight=undefined;});
-    },3000);
+    },1000);
     loop.unref();
     app.addHook("onClose",async()=>{clearInterval(loop);await inFlight;});
     const aiConfigurationService = new AiConfigurationService(database, config, aiProviderFetch);

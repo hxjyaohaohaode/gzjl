@@ -321,7 +321,14 @@ view.addEventListener(
   },
   { passive: false },
 );
-view.addEventListener("pointerdown", (e) => {
+// During a native page sweep Chromium can hit the document root instead of
+// the newly visible stage. Keep that very first swipe, but never capture UI.
+document.addEventListener("pointerdown", (e) => {
+  if (!view.contains(e.target)) {
+    if (e.target !== document.documentElement || el("preview").open) return;
+    const rect = el("stage").getBoundingClientRect();
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) return;
+  }
   if (!active || closed || !e.isPrimary || e.button !== 0 || e.target.closest("header,footer,.actions,a"))
     return;
   gesture = {

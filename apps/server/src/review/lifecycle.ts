@@ -30,7 +30,7 @@ import {
 
 export type Store = Pick<Database, "select" | "insert" | "update" | "execute">;
 export type ReviewCase = typeof cases.$inferSelect;
-type Target = { id: string; organizationId: string; membershipId: string; version: number };
+type Target = { id: string; organizationId: string; membershipId: string; version: number; submittedAt?: Date | null };
 export const active = ["queued", "running", "manual", "shadow", "returned", "appealed"];
 export class ReviewConflict extends Error {
   readonly statusCode = 409;
@@ -179,9 +179,9 @@ export async function enqueue(
       version: item.version,
       generation,
       round: (prev?.round ?? 0) + 1,
-      originalAt: prev?.originalAt ?? new Date(),
+      originalAt: prev?.originalAt ?? item.submittedAt ?? new Date(),
       eligibleAt:
-        manual || !inProject || policy.mode === "off" ? null : new Date(Date.now() + policy.delayMinutes * 60000),
+        manual || !inProject || policy.mode === "off" ? null : new Date((item.submittedAt?.getTime() ?? Date.now()) + policy.delayMinutes * 60000),
       evidenceKey: evidenceFingerprint(materials),
       state: manual || !inProject || policy.mode === "off" ? "manual" : "queued",
     })

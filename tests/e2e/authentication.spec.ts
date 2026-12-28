@@ -70,9 +70,10 @@ test("reimbursements save evidence and submit without creating fictitious work",
   await text.fill("下一条凭证尚未保存");
   releaseProof();
   await expect.poll(() => proofs.length).toBe(1);
-  await expect(page.getByRole("button", { name: "提交报销审批" })).toBeEnabled();
   await expect(text).toHaveValue("下一条凭证尚未保存");
+  await expect(page.getByRole("button", { name: "提交报销审批" })).toBeDisabled();
   await text.clear();
+  await expect(page.getByRole("button", { name: "提交报销审批" })).toBeEnabled();
   await page.getByRole("button", { name: "提交报销审批" }).click();
   await expect(page.locator(".reimbursement-summary")).toContainText("待审批");
   await expect(page.getByText("发票 TEST-001，金额 128.35 元。", { exact: true }).first()).toBeVisible();
@@ -6868,8 +6869,8 @@ test("password recovery sends a six-digit email code and confirms a new password
   });
   await page.goto("/login");
   await page.getByRole("link", { name: "忘记密码？" }).click();
-  await page.getByPlaceholder("已验证的邮箱地址").fill(email);
-  await page.getByRole("button", { name: "发送邮箱验证码" }).click();
+  await page.getByLabel("邮箱或手机号", { exact: true }).fill(email);
+  await page.getByRole("button", { name: "发送验证码", exact: true }).click();
   await expect(page.getByRole("button", { name: /秒后可重发/ })).toBeDisabled();
   await page.getByPlaceholder("6 位数字").fill("012345");
   await page.locator('input[name="new-password"]').fill(password);

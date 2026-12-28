@@ -1,6 +1,12 @@
 /* Reserve the same space on long and short routes, including when a
    dialog locks scrolling. Overlay scrollbars do not reserve any space. */
 html:has(.app-shell) { scrollbar-gutter: stable; }
+/* Full-viewport surfaces own scrolling. Keeping the workspace gutter here
+   clips the right edge of the chart and resizes the annual iframe mid-drag. */
+html:has(.analytics-chart-expanded, .annual-screen[open]) {
+  scrollbar-gutter: auto;
+  overflow: hidden;
+}
 /* Liquid Glass Tab Bar — one floating material, one moving selection.
    The rail owns the backdrop. Link text and icons remain in the foreground. */
 .app-shell {

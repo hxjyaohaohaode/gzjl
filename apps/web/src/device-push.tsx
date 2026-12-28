@@ -75,8 +75,8 @@ export function DevicePush() {
     } finally { setPending(false); }
   };
   const issue = problem || (readError ? pushFailure(readError).message : "");
-  const detail = pending ? step : checking ? "正在核对本设备的订阅…" : issue || hint ||
-    (!key ? "服务器还未启用推送。" :
+  const detail = pending ? step : checking ? "正在核对本设备的订阅…" : issue ||
+    (!key ? "服务器还未启用推送。" : hint ? hint :
       subscribed ? "已连接。此设备按下方分类和免打扰时段接收推送。" :
       "推送分类和设备授权分别生效。每台设备、每个浏览器需单独授权一次。");
   const retry = Boolean(readError || hint);

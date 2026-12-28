@@ -422,7 +422,7 @@ test("compact headers, unobstructed shortcuts and sticky browser settings at the
     await expect(page.locator(".app-topbar .chat-toolbar button")).toHaveCount(3);
     await expect(page.locator(".app-page-header")).toHaveCount(0);
   } else {
-    await expect(page.locator(".app-page-actions .workspace-section-link")).toHaveCount(3);
+    await expect(page.locator(".app-page-actions .workspace-section-link")).toHaveText(["对话", "报告历史", "新建分析", "工作记忆"]);
   }
   await expect(page.getByLabel("向 AI 提问", { exact: true })).toBeInViewport();
   await expect(page.locator(".ai-chat-card [data-ui=card-header]")).toHaveCount(0);

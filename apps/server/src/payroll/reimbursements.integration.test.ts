@@ -602,3 +602,32 @@ it("returns a verified first-round overclaim without accounting it and allows a 
   expect(restored.status).toBe("pending");
   expect(await db.select().from(payrollAdjustments)).toHaveLength(0);
 });
+
+it("recovers a legacy queue once and observes each submitted minute across two reviewers", async () => {
+  const fx = await fixture(), { db, reviewer, employee } = fx;
+  const org = employee.organizationId;
+  const older = await submitWork(fx, 4);
+  const newer = await submitWork(fx, 7);
+  const now = Date.now() + 1000;
+  await db.delete(reviewCases).where(eq(reviewCases.entityId, older.id));
+  await db.update(workSessions).set({submittedAt: new Date(now - 3600000)}).where(eq(workSessions.id, older.id));
+  await db.update(workSessions).set({submittedAt: new Date(now - 3500000)}).where(eq(workSessions.id, newer.id));
+  await db.insert(reviewPolicies).values({organizationId:org,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",delayMinutes:60,rollout:100,requireResult:true,returnMissing:true}});
+  let time = now;
+  const calls: string[] = [];
+  const engine = () => new ReviewEngine(db, reviewConfig(), fakeModel(v=>calls.push(v)), () => new Date(time));
+  await Promise.all([engine().tick(), engine().tick()]);
+  const rows = await db.select().from(reviewCases);
+  expect(rows).toHaveLength(2);
+  expect(rows.find(r=>r.entityId===older.id)).toMatchObject({state:"returned",attempts:1,eligibleAt:new Date(now)});
+  expect(rows.find(r=>r.entityId===newer.id)).toMatchObject({state:"queued",attempts:0,eligibleAt:new Date(now+100000)});
+  expect(calls).toHaveLength(2);
+  time += 99999;
+  await engine().tick();
+  expect(calls).toHaveLength(2);
+  time++;
+  await engine().tick();
+  expect(calls).toHaveLength(4);
+  expect((await db.select().from(reviewCases)).every(r=>r.state==="returned" && r.attempts===1)).toBe(true);
+});
