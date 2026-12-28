@@ -1,0 +1,73 @@
+import { expect, it } from "vitest";
+import type { Reading } from "./evidence.js";
+import { claimReferences, InvalidAssessment, referencePacket, validateReading } from "./assessment.js";
+import { timeReasons } from "./explanation.js";
+import { searchEvidence } from "./investigation.js";
+
+const files: Reading[] = [
+  { id: "a", version: 3, source: "github.com", fingerprint: "internal", weak: false, parts: [
+    { at: "原文", text: "自述不能佐证" },
+    { at: "GitHub 提交 abcdef", text: '{"title":"搜索模块改动","checks":0}' },
+  ] },
+  { id: "b", version: 2, source: "附件", fingerprint: "private", weak: false,
+    parts: [{ at: "第 9 页", text: "经过回归，空输入时已出现提示" }] },
+];
+const packet = referencePacket(files);
+const claims = claimReferences("搜索模块改动\n工作结果=空输入时已出现提示\n阻塞=\n下一步=");
+const answer = {
+  claimRef: "C2", supports: ["M1.1", "M2.1"], unknown: [], contradicts: [], bill: null,
+  explanation: "搜索模块改动与回归记录相符", workload: "consistent", decision: "supported",
+  nextStep: "", alternative: null,
+};
+const verify = (fields: Record<string, unknown>) =>
+  validateReading(JSON.stringify({ ...answer, ...fields }), files, claims, packet, true);
+
+it("resolves short references only from the current immutable packet without asking for copied JSON", () => {
+  expect(JSON.stringify(packet.materials)).not.toMatch(/internal|private|自述不能佐证/);
+  expect(verify({})).toMatchObject({
+    claim: "空输入时已出现提示", checks: [
+      { at: "GitHub 提交 abcdef", id: "a", quote: files[0]!.parts[1]!.text },
+      { at: "第 9 页", id: "b", quote: "经过回归，空输入时已出现提示" },
+    ],
+  });
+  expect(verify({ supports: [], contradicts: ["M1.1"], unknown: ["M2.1"], decision: "uncertain" })
+    .checks.map(c => c.status)).toEqual(["contradicts", "unknown"]);
+});
+
+it.each([
+  { supports: ["M1.1", "M9.1"] }, { supports: ["M1.1"] }, { supports: ["M1.1", "M1.1"] },
+  { contradicts: ["M1.1"] }, { claimRef: "C9" }, { workload: undefined },
+  { supports: [{ ref: "M1.1", decision: "supported" }] }, { explanation: "" },
+  { explanation: "具体核对依据、结论和未确认之处" }, { adminOverride: true },
+])("refuses missing, repeated, cross-packet, fabricated or malformed evidence %j", fields => {
+  expect(() => verify(fields)).toThrow(InvalidAssessment);
+});
+
+it("never quotes redactions, splits surrogate pairs or accepts a one-character corroboration", () => {
+  const text = "字".repeat(178) + "🧪" + "某" + "[已隐去]" + "甲";
+  const group = [{ ...files[1]!, parts: [{ at: "p1", text }] }];
+  const indexed = referencePacket(group);
+  const values = [...indexed.anchors.values()].map(x => x.quote);
+  expect(values.join("")).toBe(text.replace("[已隐去]", ""));
+  expect(values.every(v => !/[\uD800-\uDFFF]/u.test(v))).toBe(true);
+  expect(() => validateReading(JSON.stringify({ ...answer, supports: ["M1." + values.length] }),
+    group, claims, indexed, true)).toThrow(InvalidAssessment);
+});
+
+it("finds late text in authorized documents without treating the search as new evidence", () => {
+  const page = "内容".repeat(15000) + "验收结论已归档";
+  const source = { ...files[1]!, parts: [{ at: "第 18 页", text: page }] };
+  const hits = searchEvidence([files[0]!, source], "验收结论");
+  expect(hits).toHaveLength(1);
+  expect(hits[0]).toMatchObject({ material: 2, part: 1, at: "第 18 页" });
+  expect(hits[0]!.excerpt.length).toBeLessThan(250);
+  expect(searchEvidence([source], "不存在")).toEqual([]);
+});
+
+it("explains exact durations without rounding an excess up or inventing a break", () => {
+  const reasons = timeReasons({ flags: ["较长连续时段，未记空档", "自然日累计较长", "滚动 24 小时累计较长"],
+    continuous: 21601, days:[{seconds:50400}], rolling:51963, baselineDays:28 }, {dailyHours:14,continuousHours:6});
+  expect(reasons[0]).toContain("6 小时 1 秒");
+  expect(reasons[1]).toContain("最长 14 小时");
+  expect(reasons[2]).toContain("14 小时 26 分钟 3 秒");
+});

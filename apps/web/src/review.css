@@ -922,3 +922,9 @@ svg.lucide[data-label-only] {
 .rv-evaluation section { padding-block:10px; }
 .rv-evaluation p { margin:5px 0 0; line-height:1.65; }
 @media (max-width:400px) { .rv-lanes button { font-size:12px; padding:6px 7px; } }
+.rv-evaluation section small {
+  display: block;
+  margin-block: 0.25rem;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+}

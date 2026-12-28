@@ -12,7 +12,7 @@ import { reviewPolicySchema } from "@workbench/shared";
 import { enqueue, type ReviewCase, type Store } from "./lifecycle.js";
 
 // Restore skipped submissions. The tenant that enabled tool-based review also
-// gets one new evidence pass for pending, inconclusive v5/v6 automatic reviews.
+// gets one new pass for inconclusive automatic results or v7 protocol failures.
 // Never reopen a decision, an appeal, or an explicit human hand-off.
 export async function reconcilePending(db: Store, now: Date) {
   const policies = await db.select().from(reviewPolicies)
@@ -35,20 +35,22 @@ export async function reconcilePending(db: Store, now: Date) {
       try { upgrade = !!tenantRepository(org); } catch { /* Unusable installation: no backlog mutation. */ }
     }
     const previous = sql`(${c.state} = 'manual' and ${c.generation} = ${generation}
-      and ((${c.decision} = 'manual' and ${c.facts}->>'prompt' in ('review-v5-work-history','review-v6-tools'))
+      and ((${c.facts}->>'prompt'='review-v7-explained' and ${c.decision} is null
+            and (${c.reason}='引用位置、主张或材料覆盖无法核实' or ${c.facts}->>'serviceIncident'='true'))
+        or (${c.decision} = 'manual' and ${c.facts}->>'prompt' in ('review-v5-work-history','review-v6-tools'))
         or (${c.decision} is null and ${c.facts}->>'prompt'='review-v6-tools'
           and (${c.reason} like '%HTTP 50%' or ${c.reason} like '%连接超时%' or ${c.reason} like '%结构化核验%' or ${c.reason} like '%引用位置%')))
       and ${c.attempts} > 0 and ${c.lease} is null
-      and ${c.facts}->>'reviewFinishedAt' is not null and ${c.facts}->>'explanationVersion' is null
+      and ${c.facts}->>'reviewFinishedAt' is not null and ${c.facts}->>'referenceVersion' is null
       and coalesce(${c.facts}->>'origin', '') <> 'restored'
       and not exists (select 1 from audit_logs a where a.entity_type='review_case' and a.entity_id=${c.id}
         and a.action in ('review.appeal','review.restore','review.takeover')))`;
     async function resume(row: ReviewCase, submitted: Date) {
-      const recheck = row.decision === "manual" || (row.facts as { prompt?: string }).prompt === "review-v6-tools";
+      const recheck = row.generation === generation && row.attempts > 0;
       const prior = row.facts as Record<string, unknown>;
       const next = recheck ? {
         origin: prior.origin, submission: prior.submission, changes: prior.changes, previousReason: prior.previousReason,
-        investigationVersion: 1, explanationVersion: 1,
+        investigationVersion: 1, explanationVersion: 1, referenceVersion: 1,
         previousAssessment: { facts: prior, findings: row.findings, decision: row.decision, reason: row.reason },
       } : prior;
       await db.update(c).set({

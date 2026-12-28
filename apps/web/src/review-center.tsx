@@ -76,7 +76,7 @@ type Investigation = {
 const toolNames: Record<string, string> = {
   list_changed_files: "核对具体文件", find_my_github_commits: "按本人账号查提交", inspect_commit_changes: "查文件与检查结果",
   check_project_activity: "查项目操作", check_meeting_overlap: "查日历重合",
-  read_evidence_section: "回看材料原文",
+  read_evidence_section: "回看材料原文", search_evidence: "检索网页和附件正文",
 };
 const outcomes: Record<string, string> = { ok: "完成", partial: "部分读取", error: "未读到", empty: "无匹配" };
 function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?: boolean }) {
@@ -111,9 +111,9 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
       {data.calendar && <p>日历重合 {data.calendar.overlapMinutes} 分钟{data.calendar.partial && "（部分）"}，仅代表日程安排。</p>}
       {data.activity && <p>同期本人项目操作 {data.activity.length}{data.activity.length > 50 && "+"} 次</p>}
       {data.tools.map((step, i) => (
-        <small key={i}>{step.via === "model" ? "模型查询" : "系统补查"} · {toolNames[step.tool] ?? "其他材料"} · {outcomes[step.status]}</small>
+        <small key={i}>{step.via === "model" ? "模型查询" : "系统补查"} · {toolNames[step.tool] ?? "其他材料"} · {outcomes[step.status]}{step.count !== undefined ? " · " + step.count + " 项" : ""}</small>
       ))}
-      {["failed", "unsupported", "invalid_call", "context_bound"].includes(data.planner) &&
+      {["failed", "unsupported", "invalid_call", "context_bound", "round_limit", "duplicate", "no_calls"].includes(data.planner) &&
         <small>模型未完成自主查询，已按可用权限执行必要核对。</small>}
     </details>
   );
@@ -161,7 +161,8 @@ type Row = {
     repeated?: boolean;
     serviceIncident?: boolean;
     retryAt?: string;
-    analysis?: { pass: string; claim: string; explanation: string; nextStep?: string }[];
+    analysis?: { pass: string; claim: string; explanation: string; nextStep?: string; workload?: string;
+      citations?: { at: string; status: string }[] }[];
     investigation?: Investigation;
     upgraded?: boolean;
     evidenceLog?: { source: string; status: string; locations?: string[]; reason?: string }[];
@@ -268,6 +269,15 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
             <section key={index}>
               <strong>{v.pass === "primary" ? "初核" : "独立复查"} · {v.claim}</strong>
               <p>{v.explanation}</p>
+              {v.citations?.map((citation, i) => (
+                <small key={i}>
+                  {citation.status === "supports" ? "相符" : citation.status === "contradicts" ? "存在冲突" : "仍需核对"}
+                  {" · "}{citation.at}
+                </small>
+              ))}
+              {r.kind === "work_session" && v.workload && <small>投入与时段 · {
+                v.workload === "consistent" ? "相符" : v.workload === "conflict" ? "有明确冲突" : "现有证据不足以确认"
+              }</small>}
               {v.nextStep && <p>建议核对 · {v.nextStep}</p>}
             </section>
           ))}
@@ -322,7 +332,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
           ))}
         </ul>
       ) : null}
-      {r.facts.gaps?.length && !r.facts.analysis?.length ? (
+      {r.facts.gaps?.length && !r.facts.analysis?.length && !r.facts.serviceIncident && r.state !== "queued" && r.state !== "running" ? (
         <ul className="review-actions">
           {r.facts.gaps.map((gap, i) => (
             <li key={i}>{gap}</li>
@@ -857,7 +867,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
       <p>
         {data.policy.mode !== "off" && <span className="block">
           新提交或重新提交后，先由人工处理 {data.policy.delayMinutes} 分钟。到期仍待审批时，AI 接手核验。
-          {!data.results.length && "当前版本暂无审核任务。启用前的历史申请仍由人工处理。"}
+          {!data.results.length && "当前版本暂无审核任务。仍在等待审批的原单会按各自的提交时间检查。"}
         </span>}
         近 31 天 {data.cost.calls} 次核验 · 已用及预留 {Number(data.cost.tokens).toLocaleString()} /{" "}
         {data.policy.monthlyTokens.toLocaleString()} Token · {data.cost.unknown} 次未取得完整回执

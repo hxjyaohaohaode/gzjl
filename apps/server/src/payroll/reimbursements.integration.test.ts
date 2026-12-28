@@ -392,13 +392,18 @@ async function submitWork({employee,db,evidence}:Awaited<ReturnType<typeof fixtu
   await evidence.createReference(employee,draft!.id,{kind:"text",textContent:"绝不发送私密草稿",visibility:"private"});
   return new WorkSessionService(db).submit(employee,draft!.id,draft!.version);
 }
+function indexedDecision(packet: { materials: {parts: {excerpts:{ref:string;text:string}[]}[]}[] },
+  decision: string, explanation: string, bill: Record<string, string> | null = null, excerpt?: string) {
+  const supports = packet.materials.map(m => m.parts.flatMap(p => p.excerpts)
+    .find(entry => !excerpt || entry.text.includes(excerpt))?.ref ?? "M99.9");
+  return JSON.stringify({ claimRef:"C1", supports, unknown:[], contradicts:[], decision,
+    workload:"consistent", explanation, nextStep:"", alternative:"可核对本次交付", bill });
+}
 function fakeModel(onSend:(content:string)=>void,quote="联调已完成"):typeof fetch{
   return async(_url,init)=>{
     const prompt=JSON.parse(String(init!.body)).messages[1].content;
     onSend(prompt);
-    const id=JSON.parse(prompt).materials[0].id;
-    const content=JSON.stringify({decision:"missing_result",claim:"完成联调",alternative:"可能尚未整理",bill:null,
-      checks:[{id,at:"原文",quote,status:"supports"}]});
+    const content=indexedDecision(JSON.parse(prompt), "missing_result", "联调材料已读取，工作结果栏为空", null, quote);
     return Response.json({id:"local",choices:[{message:{role:"assistant",content},finish_reason:"stop"}],usage:{prompt_tokens:120,completion_tokens:60,total_tokens:180}});
   };
 }
@@ -479,6 +484,38 @@ it("falls back on fabricated citations and on a hard budget, without writing any
   expect((await db.select().from(workSessions)).every(w=>w.approvalStatus==="pending_review")).toBe(true);
   expect(await db.select().from(notifications)).toHaveLength(0);
 });
+it.each([true, false])("repairs a malformed packet once without replaying evidence; repair succeeds=%s", async success => {
+  const fx = await fixture(), { db, employee, reviewer } = fx;
+  await db.insert(reviewPolicies).values({organizationId:employee.organizationId, membershipId:reviewer.membershipId,
+    generation:1, policy:{mode:"active",rollout:100,requireResult:true,returnMissing:true}});
+  await submitWork(fx, 4);
+  const calls: string[] = [], systems: string[] = [];
+  const model: typeof fetch = async (_url, init) => {
+    const [system, question] = JSON.parse(String(init!.body)).messages;
+    calls.push(question.content);
+    systems.push(system.content);
+    const content = success && calls.length > 1
+      ? indexedDecision(JSON.parse(question.content), "missing_result", "联调已完成，但缺少结果栏")
+      : JSON.stringify({ supports: [{decision: "override", text: "DO_NOT_ECHO"}] });
+    return Response.json({choices:[{message:{content},finish_reason:"stop"}],usage:{prompt_tokens:120,completion_tokens:32}});
+  };
+  await new ReviewEngine(db, reviewConfig(), model, afterWindow).tick();
+  const [row] = await db.select().from(reviewCases);
+  expect(calls).toHaveLength(success ? 3 : 2);
+  expect(calls[1]).toBe(calls[0]);
+  expect(systems[1]).toContain("校验");
+  expect(systems[1]).not.toContain("DO_NOT_ECHO");
+  expect(row?.reason).not.toContain("DO_NOT_ECHO");
+  const usage = await db.select().from(reviewUsage);
+  expect(usage.filter(t => t.purpose === "repair")).toHaveLength(1);
+  expect(row).toMatchObject(success ? {state:"returned",attempts:1} :
+    {state:"manual",decision:null,attempts:1,facts:{serviceIncident:true}});
+  if (!success) {
+    expect(await db.select().from(notifications)).toHaveLength(0);
+    expect(row?.reason).toContain("字段不符合");
+  }
+});
+
 it("returns a claim for revision, rejects stale overrides and posts the corrected amount only once",async()=>{
   const {db,expense,employee,reviewer,evidence,period}=await fixture();
   const input={title:"交通凭证",description:"测试行程",expenseDate:"2026-09-08",amount:"28.50",currency:"CNY"};
@@ -533,8 +570,7 @@ function supported(beforeReply:()=>Promise<void>,bill:Record<string,string>|null
   return async(_url,init)=>{
     const body=JSON.parse(JSON.parse(String(init!.body)).messages[1].content);
     await beforeReply();
-    const content=JSON.stringify({decision:"supported",claim:body.claim.split("\n")[0],alternative:"原始资料可另行复查",bill,
-      checks:[{id:body.materials[0].id,at:"p1",quote:body.materials[0].parts[0].text,status:"supports"}]});
+    const content=indexedDecision(body, "supported", "逐项核对了原件与申报", bill);
     return Response.json({id:"local",choices:[{message:{role:"assistant",content},finish_reason:"stop"}],usage:{prompt_tokens:120,completion_tokens:60,total_tokens:180}});
   };
 }
@@ -607,8 +643,7 @@ it("inspects a content-only report and never auto-passes it even if the provider
   await new WorkSessionService(db).submit(employee,work!.id,work!.version);
   const model:typeof fetch=async(_url,init)=>{
     const packet=JSON.parse(JSON.parse(String(init!.body)).messages[1].content);
-    const content=JSON.stringify({decision:"supported",claim:"订单搜索表单联调",alternative:"本人陈述",bill:null,
-      checks:[{id:packet.materials[0].id,at:"原文",quote:"空输入提示已经显示",status:"supports"}]});
+    const content=indexedDecision(packet, "supported", "本人陈述包含搜索表单联调");
     return Response.json({choices:[{message:{content},finish_reason:"stop"}]});
   };
   await new ReviewEngine(db,reviewConfig(),model,afterWindow).tick();
@@ -664,7 +699,7 @@ it("recovers a legacy queue once and observes each submitted minute across two r
   expect((await db.select().from(reviewCases)).every(r=>r.state==="returned" && r.attempts===1)).toBe(true);
 });
 
-it("rechecks inconclusive legacy text once, follows tool calls and binds the discovered proof to the original pending request", async () => {
+it.each(["legacy", "citation", "schema"] as const)("rechecks %s once, follows tool calls and binds the discovered proof to the original pending request", async category => {
   const { db, employee, reviewer } = await fixture();
   const { organizationId: org, membershipId: member } = employee;
   const tenant = { org, repo: "company/authorized", installation: "123", repositoryId: 42 };
@@ -680,8 +715,10 @@ it("rechecks inconclusive legacy text once, follows tool calls and binds the dis
     grossSeconds:3600,netSeconds:3600,source:"manual",content:"订单搜索表单联调",result:"空输入提示已经显示",visibility:"management_only"}).returning();
   await new WorkSessionService(db).submit(employee, work!.id, work!.version);
   const [original] = await db.select().from(reviewCases);
-  await db.update(reviewCases).set({ state:"manual", decision:"manual", attempts:1, reason:"原先未检索到",
-    facts: { ...original!.facts as object, prompt:"review-v5-work-history", reviewFinishedAt:new Date().toISOString() } });
+  await db.update(reviewCases).set({ state:"manual", decision:category === "legacy" ? "manual" : null, attempts:1,
+    reason:category === "citation" ? "引用位置、主张或材料覆盖无法核实" : "原先未检索到",
+    facts: { ...original!.facts as object, prompt:category === "legacy" ? "review-v5-work-history" : "review-v7-explained",
+      serviceIncident:category === "schema", explanationVersion: category === "legacy" ? undefined : 1, reviewFinishedAt:new Date().toISOString() } });
   const { generateKeyPairSync } = await import("node:crypto");
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   vi.stubEnv("REVIEW_GITHUB_TENANT", JSON.stringify(tenant));
@@ -714,9 +751,7 @@ it("rechecks inconclusive legacy text once, follows tool calls and binds the dis
       const tool_calls = step === 1 ? [call("find_my_github_commits")] : step === 2 ? [call("inspect_commit_changes")] : [];
       return Response.json({ choices:[{message:{tool_calls}}], usage:{prompt_tokens:30,completion_tokens:10} });
     }
-    const proof = JSON.parse(messages[1].content).materials[0];
-    const content=JSON.stringify({decision:"supported",workload:"consistent",claim:"订单搜索表单联调",alternative:"可能为协作",bill:null,
-      checks:[{id:proof.id,at:proof.parts[0].at,quote:title,status:"supports"}]});
+    const content=indexedDecision(JSON.parse(messages[1].content), "supported", "订单搜索表单的空输入提示已在改动中定位", null, title);
     return Response.json({choices:[{message:{content},finish_reason:"stop"}],usage:{prompt_tokens:500,completion_tokens:120}});
   };
   try {
@@ -725,7 +760,7 @@ it("rechecks inconclusive legacy text once, follows tool calls and binds the dis
     await engine().tick();
     const [row] = await db.select().from(reviewCases);
     expect(row, JSON.stringify(row)).toMatchObject({ id: original!.id, state:"approved", decision:"approved", attempts:1,
-      facts:{ previousAssessment:{reason:"原先未检索到"}, investigation: {
+      facts:{ previousAssessment:{reason:category === "citation" ? "引用位置、主张或材料覆盖无法核实" : "原先未检索到"}, investigation: {
         github:{ count:1, inspected:1, branchCount:2, complete:true },
         tools:[{tool:"find_my_github_commits",via:"model"},{tool:"inspect_commit_changes",via:"model"}] } } });
     expect(observed.filter(p=>p.endsWith("/commits"))).toHaveLength(1);

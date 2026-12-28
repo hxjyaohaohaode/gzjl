@@ -61,6 +61,24 @@ const concise = (d: ChangeSummary) => ({
   checks: d.checks, passed: d.passed, merge: d.merge, reviewed: d.reviewed,
 });
 
+// Only search texts fetched through the organization's approved readers.
+// No employee query, credential or private code is sent to a search engine.
+export function searchEvidence(submitted: Reading[], keyword: string) {
+  const needle = keyword.trim().toLowerCase();
+  const hits: { material: number; part: number; at: string; excerpt: string }[] = [];
+  if (needle.length < 2) return hits;
+  for (const [i, reading] of submitted.entries()) {
+    for (const [j, p] of reading.parts.entries()) {
+      const at = p.text.toLowerCase().indexOf(needle);
+      if (at < 0) continue;
+      hits.push({ material: i + 1, part: j + 1, at: p.at,
+        excerpt: p.text.slice(Math.max(0, at - 100), at + needle.length + 120) });
+      if (hits.length === 8) return hits;
+    }
+  }
+  return hits;
+}
+
 export async function investigate(input: {
   db: Database; work: Work; projectIds: string[]; policy: ReviewPolicy; provider: EffectiveAiProvider;
   submitted: Reading[]; claim: string; task: string; request: RequestTurn;
@@ -123,7 +141,7 @@ export async function investigate(input: {
         log.tools.push({ tool: "list_changed_files", via, status: files?.length ? "ok" : "empty", count: files?.length ?? 0 });
         return files?.length ? { files, page, total: details.get(sha!)!.files } : { error: "该提交或页码不在本次核验范围内" };
       };
-      return { count: selected.length, partial, changes: selected.slice(0, sha ? 1 : 4).map(c => details.get(c.sha)) };
+      return { count: selected.length, partial, samplesOnly: selected.length > 4, inspected: details.size, changes: selected.slice(0, sha ? 1 : 4).map(c => details.get(c.sha)) };
     };
     return { count: commits.length, complete, branchCount, headsRead, commits: commits.slice(0, 20).map(({ sha, title, committed }) => ({ sha, title, committed })) };
   };
@@ -138,7 +156,13 @@ export async function investigate(input: {
     log.tools.push({ tool: "check_meeting_overlap", via, status: log.calendar.partial ? "partial" : log.calendar.count ? "ok" : "empty", count: log.calendar.count });
     return log.calendar;
   };
-  if (submitted.length && (binding || projectIds.length || meeting || submitted.some(m => m.parts.length > 1)))
+  const searchable = submitted.some(m => m.parts.length > 1 || m.parts.some(p => p.text.length > 500));
+  if (searchable) tools.search_evidence = async ({ keyword }) => {
+    const hits = searchEvidence(submitted, keyword!);
+    log.tools.push({ tool: "search_evidence", via, status: hits.length ? "ok" : "empty", count: hits.length });
+    return { hits, limited: hits.length === 8 };
+  };
+  if (submitted.length && (binding || projectIds.length || meeting || searchable))
     tools.read_evidence_section = async ({ material, part }) => {
       const section = submitted[material! - 1]?.parts[part! - 1];
       const status = !section ? "error" : section.text.length > 2000 ? "partial" : "ok";

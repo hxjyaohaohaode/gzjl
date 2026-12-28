@@ -11,7 +11,8 @@ import type { ServerConfig } from "../config.js";
 import { anonymousReference, contentGaps, linkedClaim, pinnedCommit, branchSnapshot } from "./corroboration.js";
 import { describe, expect, it, vi } from "vitest";
 import { githubReference, MaterialUnavailable, publicV4, type Reading } from "./evidence.js";
-import { packets, validateReading } from "./engine.js";
+import { packets } from "./engine.js";
+import { verifyAnchors, InvalidAssessment } from "./assessment.js";
 
 describe("authorised review material", () => {
   it.each([
@@ -64,31 +65,20 @@ describe("authorised review material", () => {
       id: f.id,
       quote: "已通过回归测试",
       at: "github.com #1",
-      status: "supports",
+      status: "supports" as const,
     }));
-    const read = (values: unknown) =>
-      validateReading(
-        JSON.stringify({
-          checks: values,
-          claim: "已完成",
-          decision: "supported",
-          bill: null,
-          alternative: "待独立核对",
-        }),
-        files,
-        "已完成回归测试",
-      );
-    expect(read(checks).checks).toHaveLength(2);
+    const read = (values: (typeof checks)[number][]) => verifyAnchors(values, files);
+    expect(() => read(checks)).not.toThrow();
     for (const first of [
       { at: "原文", quote: "自述已上线" },
       { quote: "[已隐去]" },
       { quote: "已上线" },
       { at: "p2" },
     ]) {
-      expect(() => read([{ ...checks[0], ...first }, checks[1]])).toThrow(MaterialUnavailable);
+      expect(() => read([{ ...checks[0]!, ...first }, checks[1]!])).toThrow(InvalidAssessment);
     }
-    expect(() => read([checks[0]])).toThrow(MaterialUnavailable);
-    expect(() => read([checks[0], checks[0]])).toThrow(MaterialUnavailable);
+    expect(() => read([checks[0]!])).toThrow(InvalidAssessment);
+    expect(() => read([checks[0]!, checks[0]!])).toThrow(InvalidAssessment);
   });
 });
 
