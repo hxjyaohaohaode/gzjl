@@ -1,5 +1,5 @@
 import { liveOrigin } from "./runtime.js";
-import { expect, test, type Page, type Request, type APIRequestContext } from "@playwright/test";
+import { expect, test, type Page, type APIRequestContext } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { openApprovalCards, openWorkCards, wizardStep } from "../e2e/workspace-flows.js";
 import { workspaceRouteFamily } from "../../apps/web/src/workspace-route-family.js";
@@ -28,38 +28,47 @@ async function login(page: Page, email: string) {
   await expect(invitation).toHaveCount(0);
 }
 
-// WebKit reports a page error if the test replaces a document during a
-// same-origin fetch. Let the actual API responses finish before deep links
-// and reloads. Keep collecting page errors, failed assertions and HTTP 5xx.
-function trackDocumentReads(page: Page) {
-  const pending = new Set<Request>();
-  let changed = 0;
-  page.on("request", request => {
-    const previous = request.redirectedFrom();
-    if (previous && pending.delete(previous)) changed = Date.now();
-    if (["fetch", "xhr"].includes(request.resourceType()) && request.url().startsWith(liveOrigin + "/api/")) {
-      pending.add(request);
-      changed = Date.now();
-    }
+// Track the current document's fetch lifetime, including body completion and
+// cancellation. A protocol-level Request can outlive the document that issued
+// it, particularly after rapid refetches of /api/me. This observer lives and
+// dies with the document. No request, response, status or deadline is mocked.
+async function trackDocumentReads(page: Page) {
+  await page.addInitScript(() => {
+    const active = new Map<number, string>();
+    let sequence = 0, changed = performance.now();
+    const track = (label: string) => {
+      const number = ++sequence;
+      active.set(number, label);
+      changed = performance.now();
+      return () => {
+        if (active.delete(number)) changed = performance.now();
+      };
+    };
+    const original = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const req = input instanceof Request ? input : null;
+      const url = new URL(req?.url ?? String(input), location.href);
+      const response = original(input, init);
+      if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return response;
+      const done = track((init?.method ?? req?.method ?? "GET") + " " + url.pathname);
+      void response.then(res => res.clone().arrayBuffer()).then(done, done);
+      return response;
+    };
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (body) {
+      const done = track("XHR");
+      this.addEventListener("loadend", done, { once: true });
+      try { send.call(this, body); }
+      catch (error) { done(); throw error; }
+    };
+    Object.defineProperty(window, "__currentApiReads", {
+      value: () => active.size ? [...active.values()] : performance.now() - changed >= 300 ? [] : ["finishing refresh"],
+    });
   });
-  const finished = (request: Request) => {
-    if (pending.delete(request)) changed = Date.now();
-  };
-  // A redirect to object storage can replace the original API request.
-  // Track the response body too: under headless Chromium the first leg may
-  // complete without a separate page-level requestfinished notification.
-  page.on("response", response => {
-    const request = response.request();
-    if (pending.has(request)) void response.finished().then(() => finished(request), () => finished(request));
-  });
-  page.on("requestfinished", finished);
-  page.on("requestfailed", finished);
   return async (path?: string) => {
     await page.bringToFront();
-    await expect.poll(() => {
-      if (pending.size) return [...pending].map(r => r.method() + " " + new URL(r.url()).pathname);
-      return Date.now() - changed >= 300 ? [] : ["finishing refresh"];
-    }, {
+    await expect.poll(() => page.evaluate(() =>
+      (window as Window & typeof globalThis & { __currentApiReads: () => string[] }).__currentApiReads()), {
       message: "Finish current API reads before replacing the workspace document",
       intervals: [100, 150, 200],
     }).toEqual([]);
@@ -100,7 +109,7 @@ test("real API, database and file bytes connect the employee and management work
     page.on("response", (response) => { if (response.status() >= 500 && response.url().includes("/api/")) errors.push(`${response.status()} ${response.url()}`); });
   };
   inspectErrors(owner);
-  const loadOwner = trackDocumentReads(owner);
+  const loadOwner = await trackDocumentReads(owner);
   await login(owner, "owner@acceptance.test");
   const suffix = testInfo.project.name.replaceAll("-", "");
   const employeeEmail = `${suffix}@acceptance.test`;
@@ -108,7 +117,7 @@ test("real API, database and file bytes connect the employee and management work
   const employeeContext = await browser.newContext({ baseURL: liveOrigin, viewport: owner.viewportSize(), timezoneId: "Asia/Shanghai", isMobile: testInfo.project.use.isMobile ?? false, hasTouch: testInfo.project.use.hasTouch ?? false });
   const employee = await employeeContext.newPage();
   inspectErrors(employee);
-  const loadEmployee = trackDocumentReads(employee);
+  const loadEmployee = await trackDocumentReads(employee);
   const relayedPaths = new Set<string>();
   const uploadSuffix = process.env.TEST_RESUMABLE === "1" ? "parts/0" : "upload";
   employee.on("response", (response) => {
