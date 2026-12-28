@@ -83,13 +83,13 @@ export function CompanyRepositories({
           <li key={login}><strong>{name}</strong><span>@{login}</span>
             <small>{identityVerified ? "已核对账号 ID" : "待核对身份"}</small></li>)}
       </ul>}
-      <p>提交链接，或在工作内容中注明已更新的分支。简称重复时由人工确认，其他材料不触发查库。</p>
+      <p>研发工时未附链接时，按本人账号和申报时段查找提交。指定分支会单独核对，重名时由人工确认。</p>
     </details>
   );
   return (
     <details className="company-repositories" onToggle={(event) => setExpanded(event.currentTarget.open)}>
       <summary>公司 GitHub 私库 · {status.repos ? status.repos + " 个已绑定" : "未绑定"}</summary>
-      <p>仅核对本单提交的分支、提交记录、合并请求或议题。提交其他材料时不会访问仓库。</p>
+      <p>在已授权项目中按本人和申报时段核对提交、文件和检查结果。纯会议、文档等工作不查仓库。</p>
       {!ready && (
         <div className="company-setup">
           <h4>接入公司仓库</h4>

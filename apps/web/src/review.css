@@ -894,3 +894,22 @@ svg.lucide[data-label-only] {
 .rv-amendment .work-editor-actions > p { flex:1 1 100% }
 .rv-case > summary em[data-state="manual"] { white-space:nowrap }
 @media (max-width:600px) { .rv-amendment { grid-template-columns:minmax(0,1fr) } .rv-amendment .work-editor-actions > button { width:100% } }
+
+.review-investigation {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.review-investigation summary {
+  cursor: pointer;
+  padding-block: 0.45rem;
+}
+.review-investigation small {
+  display: block;
+  font-size: 0.8rem;
+  line-height: 1.65;
+  color: var(--text-muted);
+}
+.review-investigation time {
+  font-weight: 600;
+}

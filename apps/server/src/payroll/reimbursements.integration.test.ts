@@ -631,3 +631,76 @@ it("recovers a legacy queue once and observes each submitted minute across two r
   expect(calls).toHaveLength(4);
   expect((await db.select().from(reviewCases)).every(r=>r.state==="returned" && r.attempts===1)).toBe(true);
 });
+
+it("rechecks inconclusive legacy text once, follows tool calls and binds the discovered proof to the original pending request", async () => {
+  const { db, employee, reviewer } = await fixture();
+  const { organizationId: org, membershipId: member } = employee;
+  const tenant = { org, repo: "company/authorized", installation: "123", repositoryId: 42 };
+  const sha = "abcd".repeat(10);
+  const title = "订单搜索表单联调，空输入提示已经显示";
+  const when = "2026-09-08T04:21:01Z";
+  const entry = { sha, author: { login: "alice", id: 201 },
+    commit: { message: title, author: { date: when }, committer: { date: when } } };
+  await db.insert(reviewPolicies).values({ organizationId: org, membershipId: reviewer.membershipId,
+    generation: 1, policy: { mode: "active", external: true, approve: true, rollout: 100, contextTokens: 100000 } });
+  const [work] = await db.insert(workSessions).values({organizationId: org, membershipId: member,
+    startAt: new Date("2026-09-08T04:00Z"), endAt: new Date("2026-09-08T05:00Z"), timezone:"UTC",
+    grossSeconds:3600,netSeconds:3600,source:"manual",content:"订单搜索表单联调",result:"空输入提示已经显示",visibility:"management_only"}).returning();
+  await new WorkSessionService(db).submit(employee, work!.id, work!.version);
+  const [original] = await db.select().from(reviewCases);
+  await db.update(reviewCases).set({ state:"manual", decision:"manual", attempts:1, reason:"原先未检索到",
+    facts: { ...original!.facts as object, prompt:"review-v5-work-history", reviewFinishedAt:new Date().toISOString() } });
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  vi.stubEnv("REVIEW_GITHUB_TENANT", JSON.stringify(tenant));
+  vi.stubEnv("REVIEW_GITHUB_INSTALLATIONS", JSON.stringify([{ org, installation: "123" }]));
+  vi.stubEnv("REVIEW_GITHUB_BINDINGS", JSON.stringify([{ ...tenant, project:org, accounts:{[member]:"alice"}, accountIds:{[member]:201} }]));
+  vi.stubEnv("REVIEW_GITHUB_APP_ID", "1234");
+  vi.stubEnv("REVIEW_GITHUB_KEY_PATH", "");
+  vi.stubEnv("REVIEW_GITHUB_APP_KEY_BASE64", Buffer.from(privateKey.export({ type: "pkcs8", format: "pem" })).toString("base64"));
+  const observed: string[] = [];
+  const api = vi.fn(async (url: string) => {
+    const u = new URL(url);
+    observed.push(u.pathname);
+    if (u.pathname.endsWith("/access_tokens")) return Response.json({token:"mock-credential",permissions:{contents:"read",checks:"read"}});
+    if (u.pathname.endsWith("/company/authorized")) return Response.json({id:42,full_name:tenant.repo,private:true,archived:false,disabled:false});
+    if (u.pathname.endsWith("/branches")) return Response.json([{name:"main",commit:{sha}},{name:"feature/form",commit:{sha}}]);
+    if (u.pathname.endsWith("/commits") && u.searchParams.get("author")==="alice") return Response.json([entry]);
+    if (u.pathname.endsWith("/check-runs")) return Response.json({total_count:1,check_runs:[{conclusion:"success"}]});
+    if (u.pathname.endsWith("/"+sha)) return Response.json({...entry,files:[{filename:"orders.ts",patch:"+订单搜索 SECRET_SOURCE",status:"modified",additions:1,deletions:0}]});
+    throw new Error("unexpected request");
+  });
+  vi.stubGlobal("fetch", api);
+  const bodies: string[] = [];
+  const model: typeof fetch = async (_url, init) => {
+    const body = String(init!.body);
+    bodies.push(body);
+    const { tools, messages } = JSON.parse(body);
+    const step = bodies.length;
+    const call = (name: string) => ({id:"step"+step,type:"function",function:{name,arguments:"{}"}});
+    if (tools) {
+      const tool_calls = step === 1 ? [call("find_my_github_commits")] : step === 2 ? [call("inspect_commit_changes")] : [];
+      return Response.json({ choices:[{message:{tool_calls}}], usage:{prompt_tokens:30,completion_tokens:10} });
+    }
+    const proof = JSON.parse(messages[1].content).materials[0];
+    const content=JSON.stringify({decision:"supported",workload:"consistent",claim:"订单搜索表单联调",alternative:"可能为协作",bill:null,
+      checks:[{id:proof.id,at:proof.parts[0].at,quote:title,status:"supports"}]});
+    return Response.json({choices:[{message:{content},finish_reason:"stop"}],usage:{prompt_tokens:500,completion_tokens:120}});
+  };
+  try {
+    const engine = () => new ReviewEngine(db, reviewConfig(), model, afterWindow);
+    await Promise.all(Array.from({length: 6}, () => engine().tick()));
+    await engine().tick();
+    const [row] = await db.select().from(reviewCases);
+    expect(row, JSON.stringify(row)).toMatchObject({ id: original!.id, state:"approved", decision:"approved", attempts:1,
+      facts:{ previousAssessment:{reason:"原先未检索到"}, investigation: {
+        github:{ count:1, inspected:1, branchCount:2, complete:true },
+        tools:[{tool:"find_my_github_commits",via:"model"},{tool:"inspect_commit_changes",via:"model"}] } } });
+    expect(observed.filter(p=>p.endsWith("/commits"))).toHaveLength(1);
+    expect(bodies.join("")).not.toMatch(/SECRET_SOURCE|mock-credential/);
+    expect(JSON.parse(bodies[1]!).messages.at(-1)).toMatchObject({role:"tool", tool_call_id:"step1"});
+    expect(await db.select().from(reviewUsage)).toHaveLength(4);
+    expect(await db.select().from(approvalRequests)).toHaveLength(1);
+    expect(await db.select().from(workSessions)).toMatchObject([{id:work!.id,approvalStatus:"approved"}]);
+  } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+}, 30000);

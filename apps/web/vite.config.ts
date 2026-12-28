@@ -1,6 +1,8 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
+import { readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { brotliCompressSync, constants, gzipSync } from "node:zlib";
 
 function compressedAssets(): Plugin {
@@ -8,15 +10,21 @@ function compressedAssets(): Plugin {
     name: "precompress-static-assets",
     apply: "build",
     enforce: "post",
-    generateBundle(_, bundle) {
+    // Vite finalizes preload dependencies after generateBundle. Compress the
+    // bytes actually served by Fastify, never an intermediate chunk object.
+    async writeBundle(options, bundle) {
+      if (!options.dir) throw new Error("Missing static asset output directory");
       for (const item of Object.values(bundle)) {
         if (!/^assets\/.+\.(js|css|svg)$/.test(item.fileName)) continue;
-        const bytes = Buffer.from(item.type === "chunk" ? item.code : item.source);
+        const path = resolve(options.dir, item.fileName);
+        const bytes = await readFile(path);
         if (bytes.length < 1024) continue;
-        this.emitFile({ type: "asset", fileName: item.fileName + ".br", source: brotliCompressSync(bytes, {
-          params: { [constants.BROTLI_PARAM_QUALITY]: 7 },
-        }) });
-        this.emitFile({ type: "asset", fileName: item.fileName + ".gz", source: gzipSync(bytes, { level: 9 }) });
+        await Promise.all([
+          writeFile(path + ".br", brotliCompressSync(bytes, {
+            params: { [constants.BROTLI_PARAM_QUALITY]: 7 },
+          })),
+          writeFile(path + ".gz", gzipSync(bytes, { level: 9 })),
+        ]);
       }
     },
   };

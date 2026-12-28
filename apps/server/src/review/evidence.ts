@@ -1,3 +1,4 @@
+import { analyzeChanges, readChanges } from "./github-files.js";
 import { spawn } from "node:child_process";
 import { tencentDocument, tencentConfigured } from "./tencent-docs.js";
 import { branchName, gitMarker, matchBranch, submittedUrls } from "./submitted-references.js";
@@ -270,17 +271,19 @@ export async function github(
   const checks: string[] = runs?.check_runs?.map((r: { conclusion: string }) => r.conclusion) ?? [];
   const reviews = kind === "pull" ? await api(path + "pulls/" + ref + "/reviews?per_page=100", accessToken) : [];
   const extras: string[] = kind === "pull" ? reviews.map((r: { state: string }) => r.state) : checks;
-  const files =
-    kind === "pull" ? await api(path + "pulls/" + ref + "/files?per_page=100", accessToken) : (obj.files ?? []);
-  // Summarize file names and changes. Never send raw patches, tokens or repository credentials to a model.
-  const changes = files
-    .slice(0, 25)
-    .map((file: { filename: string; status: string; additions: number; deletions: number }) => ({
-      file: file.filename,
-      change: file.status,
-      added: file.additions,
-      removed: file.deletions,
-    }));
+  const { files, complete } = commit || kind === "pull"
+    ? await readChanges(
+        (suffix) => api(path + suffix, accessToken),
+        kind === "pull" ? { pull: ref } : { sha, initial: obj.files ?? [] },
+      )
+    : { files: [], complete: true };
+  // File metadata only. Never forward repository patches.
+  const changes = files.map(file => ({
+    file: file.filename,
+    change: file.status,
+    added: file.additions,
+    removed: file.deletions,
+  }));
   let activity: { inWindow: number; truncated: boolean; timestamps: string[] } | undefined;
   if (identity && window && sha) {
     const query = new URLSearchParams({
@@ -319,7 +322,7 @@ export async function github(
     window &&
     (!Number.isFinite(actual) || actual < +window.startAt - 86400000 || actual > +window.endAt + 86400000);
   const incomplete =
-    (obj.changed_files ?? files.length) > changes.length ||
+    !complete || (obj.changed_files ?? files.length) !== changes.length ||
     reviews.length >= 100 ||
     runs?.total_count > checks.length;
   const label = kind === "branch" ? "分支" : kind === "pull" ? "合并请求" : kind === "issues" ? "议题" : "提交";
@@ -352,7 +355,8 @@ export async function github(
       state: obj.state,
       checksOrReviews: extras,
       checks,
-      changes,
+      changes: changes.length <= 48 ? changes : undefined,
+      changeSummary: analyzeChanges(files, ""),
       incomplete,
       activity,
       distant,

@@ -1,3 +1,4 @@
+import { tenantRepository } from "./company-github.js";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import {
   approvalRequests as request,
@@ -10,8 +11,9 @@ import {
 import { reviewPolicySchema } from "@workbench/shared";
 import { enqueue, type ReviewCase, type Store } from "./lifecycle.js";
 
-// Recover only unprocessed submissions. An appeal, a human hand-off or an
-// actual model verdict must never turn back into an automatic decision.
+// Restore skipped submissions. The tenant that enabled tool-based review also
+// gets one new evidence pass for pending, inconclusive v5 automatic reviews.
+// Never reopen a decision, an appeal, or an explicit human hand-off.
 export async function reconcilePending(db: Store, now: Date) {
   const policies = await db.select().from(reviewPolicies)
     .where(sql`not exists (select 1 from review_policies newer
@@ -28,14 +30,32 @@ export async function reconcilePending(db: Store, now: Date) {
         or ${c.reason} in ('策略已变更，转人工核验','审核策略已变更','模型未返回完整的结构化核验结果，转人工复核',
           '模型未启用，请人工核验','核验超时，转人工复核'))
     ))`;
+    let upgrade = false;
+    if (parsed.data.mode === "active" && parsed.data.external) {
+      try { upgrade = !!tenantRepository(org); } catch { /* Unusable installation: no backlog mutation. */ }
+    }
+    const previous = sql`(${c.state} = 'manual' and ${c.decision} = 'manual' and ${c.generation} = ${generation}
+      and ${c.attempts} > 0 and ${c.lease} is null and ${c.facts}->>'prompt' = 'review-v5-work-history'
+      and ${c.facts}->>'reviewFinishedAt' is not null and ${c.facts}->>'investigationVersion' is null
+      and coalesce(${c.facts}->>'origin', '') <> 'restored'
+      and not exists (select 1 from audit_logs a where a.entity_type='review_case' and a.entity_id=${c.id}
+        and a.action in ('review.appeal','review.restore','review.takeover')))`;
     async function resume(row: ReviewCase, submitted: Date) {
+      const recheck = row.decision === "manual";
+      const prior = row.facts as Record<string, unknown>;
+      const next = recheck ? {
+        origin: prior.origin, submission: prior.submission, changes: prior.changes, previousReason: prior.previousReason,
+        investigationVersion: 1,
+        previousAssessment: { facts: prior, findings: row.findings, decision: row.decision, reason: row.reason },
+      } : prior;
       await db.update(c).set({
         state: "queued", generation, attempts: 0, reason: null, lease: null, updatedAt: now,
         eligibleAt: new Date(+submitted + delayMinutes * 60000),
-        facts: { ...(row.facts as object), resumed: {
+        decision: null, findings: [],
+        facts: { ...next, submittedAt: submitted.toISOString(), resumed: {
           generation: row.generation, attempts: row.attempts, reason: row.reason, at: now.toISOString(),
         } },
-      }).where(and(eq(c.id, row.id), eq(c.state, "manual"), eq(c.generation, row.generation), isNull(c.decision)));
+      }).where(and(eq(c.id, row.id), eq(c.state, "manual"), eq(c.generation, row.generation), recheck ? previous : isNull(c.decision)));
     }
     const sessions = await db.select({ item: work, row: c, requestId: request.id })
       .from(work)
@@ -45,7 +65,9 @@ export async function reconcilePending(db: Store, now: Date) {
       .leftJoin(c, and(eq(c.organizationId, org), eq(c.kind, "work_session"), eq(c.entityId, work.id), eq(c.version, work.version)))
       .where(and(eq(work.organizationId, org), eq(work.approvalStatus, "pending_review"),
         eq(work.submissionStatus, "submitted"), eq(work.recordKind, "fact"), isNull(work.deletedAt),
-        sql`${work.submittedAt} is not null`, missing,
+        sql`${work.submittedAt} is not null`, upgrade
+          ? sql`(${missing} or (${previous} and ${c.requestId} = ${request.id} and ${c.membershipId} = ${work.membershipId}))`
+          : missing,
         projectId ? sql`exists (select 1 from ${links} where ${links.workSessionId} = ${work.id}
           and ${links.projectId} = ${projectId})` : undefined))
       .orderBy(asc(work.submittedAt), asc(work.id)).limit(20)

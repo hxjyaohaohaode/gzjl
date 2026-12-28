@@ -61,6 +61,63 @@ type Baseline = {
   submissions?: { mean: number; p90: number };
   lag?: { count: number; median: number };
 };
+type Investigation = {
+  planner: string;
+  tools: { tool: string; via: "model" | "required"; status: string; count?: number }[];
+  github?: {
+    branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number; reason?: string;
+    commits: { sha: string; authored: string; committed: string; branches: string[]; tests: number;
+      files: number; additions: number; deletions: number; generated: number; passed: number; checks: number;
+      merge: boolean; reviewed: boolean }[];
+  };
+  calendar?: { count: number; overlapMinutes: number; partial: boolean };
+  activity?: { type: string; at: string }[];
+};
+const toolNames: Record<string, string> = {
+  list_changed_files: "核对具体文件", find_my_github_commits: "按本人账号查提交", inspect_commit_changes: "查文件与检查结果",
+  check_project_activity: "查项目操作", check_meeting_overlap: "查日历重合",
+  read_evidence_section: "回看材料原文",
+};
+const outcomes: Record<string, string> = { ok: "完成", partial: "部分读取", error: "未读到", empty: "无匹配" };
+function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?: boolean }) {
+  const gh = data.github;
+  if (!data.tools.length && data.planner === "not_needed") return null;
+  const totals = gh?.commits.reduce((t, c) => ({
+    files: t.files + c.files, additions: t.additions + c.additions, deletions: t.deletions + c.deletions,
+  }), { files: 0, additions: 0, deletions: 0 });
+  return (
+    <details className="review-investigation">
+      <summary>{upgraded ? "补充查证" : "主动查证"}{gh
+        ? " · GitHub " + (gh.reason && !gh.branchCount ? "未能读取" :
+          gh.branchCount + " 个分支 · " + (gh.complete ? "" : "已找到 ") + gh.count + " 次本人提交" + (gh.complete ? "" : " · 未读全"))
+        : " · " + data.tools.length + " 项查询"}</summary>
+      {gh && totals && (
+        <>
+          {gh.reason && <p className="rv-caution">{gh.reason}</p>}
+          {gh.count > 0 ? <p>已查 {gh.inspected} / {gh.count} 次提交 · 累计 {totals.files} 个文件变更 · +{totals.additions} / −{totals.deletions}</p>
+            : gh.complete && <p>申报时段内没有匹配到本人的提交。未提交、离线工作或协作都可能出现这种情况。</p>}
+          {gh.commits.map(c => (
+            <p key={c.sha}>
+              <time dateTime={c.committed}>{exactTime(c.committed)}</time> · <code>{c.sha.slice(0, 12)}</code>
+              {c.merge && " · 合并"}{c.authored !== c.committed && " · 作者时间 " + exactTime(c.authored)}
+              <br />{c.branches.join(" / ")} · {c.files} 个文件 · +{c.additions} / −{c.deletions}
+              {!!c.tests && " · 测试 " + c.tests} {!!c.generated && " · 生成及依赖 " + c.generated}
+              {c.checks ? " · 检查通过 " + c.passed + "/" + c.checks : " · 无检查记录"}{!c.reviewed && " · 未读全"}
+            </p>
+          ))}
+          {!!gh.count && <small>提交跨分支去重。时间来自 Git 记录，文件数按提交累计，不能直接换算工时。</small>}
+        </>
+      )}
+      {data.calendar && <p>日历重合 {data.calendar.overlapMinutes} 分钟{data.calendar.partial && "（部分）"}，仅代表日程安排。</p>}
+      {data.activity && <p>同期本人项目操作 {data.activity.length}{data.activity.length > 50 && "+"} 次</p>}
+      {data.tools.map((step, i) => (
+        <small key={i}>{step.via === "model" ? "模型查询" : "系统补查"} · {toolNames[step.tool] ?? "其他材料"} · {outcomes[step.status]}</small>
+      ))}
+      {["failed", "unsupported", "invalid_call", "context_bound"].includes(data.planner) &&
+        <small>模型未完成自主查询，已按可用权限执行必要核对。</small>}
+    </details>
+  );
+}
 type Row = {
   id: string;
   entityId: string;
@@ -102,6 +159,8 @@ type Row = {
     secondary?: string;
     automation?: boolean;
     repeated?: boolean;
+    investigation?: Investigation;
+    upgraded?: boolean;
     evidenceLog?: { source: string; status: string; locations?: string[]; reason?: string }[];
     gaps?: string[];
     expected?: number;
@@ -228,12 +287,13 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
       {r.note && <p>复核申请 · {r.note}</p>}
       {r.facts.model && (
         <p>
-          模型 {r.facts.model} · 材料已读 {r.facts.read} / {r.facts.expected}
+          模型 {r.facts.model}{r.facts.expected ? " · 提交材料已读 " + r.facts.read + " / " + r.facts.expected : ""}
           {r.facts.secondary
             ? " · " + (r.facts.secondary === r.facts.model ? "同模型独立复查" : "复核 " + r.facts.secondary)
             : ""}
         </p>
       )}
+      {r.facts.investigation && <InvestigationTrail data={r.facts.investigation} upgraded={!!r.facts.upgraded} />}
       {r.facts.evidenceLog?.length ? (
         <ul className="review-readings" aria-label="证据读取记录">
           {r.facts.evidenceLog.map((item, i) => (

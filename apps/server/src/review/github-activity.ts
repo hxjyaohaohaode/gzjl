@@ -1,0 +1,176 @@
+import { z } from "zod";
+import { and, eq, isNull } from "drizzle-orm";
+import type { Database } from "@workbench/db";
+import { projects, projectMembers } from "@workbench/db/schema";
+import type { CompanyRepository, ReviewPolicy } from "@workbench/shared";
+import { githubRequest, repositoryAccess, resolveBindings, tenantRepository } from "./company-github.js";
+import { analyzeChanges, maskEvidence, readChanges, shaSchema, type RepositoryReader } from "./github-files.js";
+import { MaterialUnavailable } from "./material-unavailable.js";
+
+type Scope = {
+  organizationId: string;
+  membershipId: string;
+  startAt: Date;
+  endAt: Date;
+};
+type Actor = { login: string; id: number };
+const branchSchema = z.array(z.object({ name: z.string(), commit: z.object({ sha: shaSchema }) }));
+const gitTime = z.object({ date: z.iso.datetime({ offset: true }) });
+const commitSchema = z.object({
+  sha: shaSchema,
+  author: z.object({ login: z.string(), id: z.int().positive() }).nullable(),
+  commit: z.object({ message: z.string(), author: gitTime, committer: gitTime }),
+});
+const checkSchema = z.object({
+  total_count: z.int().nonnegative(),
+  check_runs: z.array(z.object({ conclusion: z.string().nullable() })),
+});
+
+export async function authorizedBinding(
+  db: Pick<Database, "select">,
+  work: Scope,
+  projectIds: string[],
+  policy: ReviewPolicy,
+) {
+  if (!policy.external || (policy.projectId && !projectIds.includes(policy.projectId))) return null;
+  const { organizationId: org, membershipId: member } = work;
+  const tenant = policy.githubBindings === null ? tenantRepository(org) : null;
+  const permitted = resolveBindings(org, policy.githubBindings).filter(b =>
+    b.repositoryId && b.accounts[member] && b.accountIds?.[member] &&
+    ((b.project === org && tenant?.repositoryId === b.repositoryId && tenant.installation === b.installation &&
+      tenant.repo.toLowerCase() === b.repo.toLowerCase()) ||
+     (projectIds.includes(b.project) && (!policy.projectId || b.project === policy.projectId))));
+  if (permitted.length !== 1) return null;
+  const binding = permitted[0]!;
+  if (binding.project !== org || tenant?.repositoryId !== binding.repositoryId) {
+    const [active] = await db.select({ id: projectMembers.id }).from(projectMembers)
+      .innerJoin(projects, eq(projects.id, projectMembers.projectId))
+      .where(and(eq(projects.organizationId, org), eq(projects.id, binding.project),
+        isNull(projects.archivedAt), isNull(projects.deletedAt), eq(projectMembers.membershipId, member),
+        isNull(projectMembers.leftAt))).limit(1);
+    if (!active) return null;
+  }
+  return binding;
+}
+
+export function actorScope(b: CompanyRepository, member: string) {
+  return [b.repositoryId, b.installation, b.project, b.repo, b.accounts[member], b.accountIds?.[member]];
+}
+
+type Commit = {
+  sha: string;
+  title: string;
+  authored: string;
+  committed: string;
+  branches: string[];
+  committedInWindow: boolean;
+};
+export type CommitIndex = {
+  branchCount: number;
+  headsRead: number;
+  complete: boolean;
+  commits: Commit[];
+};
+
+const byActor = (entry: z.infer<typeof commitSchema>, actor: Actor) =>
+  entry.author?.id === actor.id && entry.author.login.toLowerCase() === actor.login.toLowerCase();
+const inside = (date: string, w: Scope) => Date.parse(date) >= +w.startAt && Date.parse(date) < +w.endAt;
+
+// The model never controls the tenant, author, interval, request URL or token.
+// Query immutable heads. The same commit on N branches counts exactly once.
+export async function indexCommits(get: RepositoryReader, actor: Actor, window: Scope): Promise<CommitIndex> {
+  const heads = new Map<string, string[]>();
+  let complete = true, branchCount = 0, headsRead = 0;
+  for (let page = 1; page <= 5; page++) {
+    const rows = branchSchema.parse(await get("branches?per_page=100&page=" + page));
+    for (const { name, commit } of rows) {
+      branchCount++;
+      const names = heads.get(commit.sha) ?? [];
+      names.push(maskEvidence(name).slice(0, 96));
+      heads.set(commit.sha, names);
+    }
+    if (rows.length < 100) break;
+    if (page === 5) complete = false;
+  }
+  const indexed = new Map<string, Commit>();
+  const source = [...heads.keys()];
+  if (source.length > 80) complete = false;
+  const scan = async (sha: string) => {
+    for (let page = 1; page <= 5; page++) {
+      const params = new URLSearchParams({
+        author: actor.login, sha, since: window.startAt.toISOString(), until: window.endAt.toISOString(),
+        per_page: "100", page: String(page),
+      });
+      const rows = z.array(commitSchema).parse(await get("commits?" + params.toString()));
+      for (const row of rows) {
+        if (!byActor(row, actor)) continue;
+        const authored = row.commit.author.date, committed = row.commit.committer.date;
+        if (!inside(authored, window) && !inside(committed, window)) continue;
+        const found = indexed.get(row.sha);
+        const branches = [...new Set([...(found?.branches ?? []), ...heads.get(sha)!])].slice(0, 6);
+        indexed.set(row.sha, {
+          sha: row.sha, title: maskEvidence(row.commit.message.split("\n")[0]!).slice(0, 160),
+          authored, committed, branches, committedInWindow: inside(committed, window),
+        });
+      }
+      if (rows.length < 100) {
+        headsRead++;
+        break;
+      }
+      if (page === 5) complete = false;
+    }
+  };
+  // Bound API pressure within one case, and wait for both reads before rethrow.
+  for (let i = 0; i < Math.min(source.length, 80); i += 2) {
+    const responses = await Promise.allSettled(source.slice(i, i + 2).map(scan));
+    for (const response of responses) {
+      if (response.status === "rejected") {
+        if (!(response.reason instanceof MaterialUnavailable)) throw response.reason;
+        complete = false;
+      }
+    }
+  }
+  const commits = [...indexed.values()].sort((a, b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
+  return { branchCount, headsRead, complete: complete && branchCount > 0, commits };
+}
+
+export type FileFact = { path: string; status: string; additions: number; deletions: number; patchRead: boolean };
+export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: Commit, claim: string,
+  recordFiles?: (files: FileFact[]) => void) {
+  const path = "commits/" + entry.sha;
+  const row = commitSchema.extend({ files: z.array(z.unknown()), parents: z.array(z.unknown()).optional() }).parse(await get(path));
+  if (row.sha !== entry.sha || !byActor(row, actor) || entry.authored !== row.commit.author.date ||
+      entry.committed !== row.commit.committer.date) throw new MaterialUnavailable("提交身份或版本已变化");
+  const { files, complete } = await readChanges(get, { sha: entry.sha, initial: row.files });
+  const metrics = analyzeChanges(files, claim);
+  recordFiles?.(files.map(f => ({ path: maskEvidence(f.filename).slice(0, 200), status: f.status,
+    additions: f.additions, deletions: f.deletions, patchRead: !!f.patch })));
+  const checks = checkSchema.parse(await get(path + "/check-runs?per_page=100"));
+  const passed = checks.check_runs.filter(c => c.conclusion === "success").length;
+  const merge = (row.parents?.length ?? 0) > 1;
+  const reviewed = complete && checks.total_count === checks.check_runs.length;
+  const strong = reviewed && !merge && entry.committedInWindow && passed > 0 && passed === checks.total_count &&
+    metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
+  return { ...entry, ...metrics, passed, checks: checks.total_count, merge, reviewed, strong };
+}
+export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
+
+export async function openReadOnlyRepository(binding: CompanyRepository, work: Scope) {
+  const login = binding.accounts[work.membershipId], id = binding.accountIds?.[work.membershipId];
+  if (!id || !login || !binding.repositoryId) throw new MaterialUnavailable("未绑定唯一的 GitHub 账号和仓库");
+  const token = await repositoryAccess(binding, "commit");
+  const actor = { login, id };
+  const deadline = Date.now() + 90_000;
+  let requests = 0;
+  const get: RepositoryReader = async path => {
+    if (++requests > 140 || Date.now() > deadline) throw new MaterialUnavailable("本次查询未覆盖全部变更");
+    return githubRequest("/repos/" + binding.repo + "/" + path, token);
+  };
+  const index = await indexCommits(get, actor, work);
+  const summaries = new Map<string, FileFact[]>();
+  return {
+    index,
+    inspect: (commit: Commit, claim: string) => inspectCommit(get, actor, commit, claim, files => summaries.set(commit.sha, files)),
+    page: (sha: string, page: number) => summaries.get(sha)?.slice((page - 1) * 25, page * 25),
+  };
+}

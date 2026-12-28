@@ -2,8 +2,6 @@ import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { enqueue, currentCase, resolveCase, validateResolution, type Automatic, evidenceFor, evidenceFingerprint } from "../review/lifecycle.js";
 import type { Database } from "@workbench/db";
 import {
-  attachmentLinks,
-  attachments,
   approvalActions,
   approvalRequests,
   reviewCases,
@@ -198,29 +196,6 @@ export class ApprovalService {
         reviewable.session.anomalyFlags.includes("overlapping_work_requires_review") && (!reason || reason.trim().length < 2)) {
       throw new ApprovalConflictError("该计时记录与其他工作时段重叠，请填写核对说明后再批准；重叠秒数不会重复计薪。");
     }
-    if (decision === "approved") {
-      const [reviewableEvidence] = await this.db
-        .select({ id: attachments.id })
-        .from(attachmentLinks)
-        .innerJoin(attachments, eq(attachments.id, attachmentLinks.attachmentId))
-        .where(
-          and(
-            eq(attachmentLinks.entityType, "work_session"),
-            eq(attachmentLinks.entityId, reviewable.session.id),
-            eq(attachments.organizationId, actor.organizationId),
-            eq(attachments.status, "available"),
-            inArray(attachments.visibility, ["management_only", "project_visible"]),
-            isNull(attachments.deletedAt),
-          ),
-        )
-        .limit(1);
-      if (!reviewableEvidence) {
-        throw new ApprovalConflictError(
-          "该记录缺少审核人可见且已完成核验的证据，请退回补充后再批准。",
-        );
-      }
-    }
-
     if (decision === "approved" && reviewable.session.endAt > new Date()) throw new ApprovalConflictError("工作结束时间尚未到，不能批准未来事实；请退回核对时间，未来安排应保存为计划。");
 
     return this.db.transaction(async (tx) => {
@@ -231,9 +206,12 @@ export class ApprovalService {
       let row=await currentCase(tx,actor.organizationId,"work_session",locked.id);
       if(!row && !restore && !automatic) row=await enqueue(tx,"work_session",locked,requestId,true);
       if(!row||row.requestId!==requestId)throw new ApprovalConflictError();
-      await validateResolution(tx,row,locked,restore,automatic);
+      // Use the same evidence snapshot under the work lock for manual and
+      // automatic decisions. A verified immutable discovery can stand in for an attachment.
+      const verifiedReference = await validateResolution(tx,row,locked,restore,automatic);
       const proof=await evidenceFor(tx,actor.organizationId,"work_session",locked.id);
-      if(decision==="approved"&&!proof.some(r=>r.status==="available"))throw new ApprovalConflictError("证据已失效。");
+      if (decision === "approved" && !verifiedReference && !proof.some(r => r.status === "available" && ["management_only", "project_visible"].includes(r.visibility)))
+        throw new ApprovalConflictError("该记录缺少审核人可见且已完成核验的证据，请退回补充后再批准。");
       if(restore||decision==="approved"){
         const [closed]=await tx.select().from(payPeriods).where(and(eq(payPeriods.organizationId,actor.organizationId),
           inArray(payPeriods.status,["locked","settled"]),sql`${payPeriods.startsAt} < ${locked.endAt} and ${payPeriods.endsAt} > ${locked.startAt}`));

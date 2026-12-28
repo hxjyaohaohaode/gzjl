@@ -1,3 +1,4 @@
+import { actorScope, authorizedBinding } from "./github-activity.js";
 import { reviewMemory } from "../memory/review.js";
 import { pinnedCommit, branchSnapshot } from "./corroboration.js";
 import { createHash } from "node:crypto";
@@ -169,6 +170,7 @@ export async function enqueue(
       requestId,
       membershipId: item.membershipId,
       facts: {
+        submittedAt: item.submittedAt?.toISOString(),
         submission,
         changes,
         previousReason: prev?.reason,
@@ -331,6 +333,29 @@ export async function resolveCase(
     );
 }
 
+async function verifiedDiscovery(db: Store, row: ReviewCase, item: Target, policy: ReviewPolicy) {
+  const org = item.organizationId;
+  const facts = row.facts as {
+    scopeKey?: string;
+    discoveryProof?: string;
+    materials?: { fingerprint: string; weak: boolean; source: string }[];
+  };
+  let verifiedLookup = false;
+  if (row.kind === "work_session" && policy.external && facts.scopeKey) {
+    const work = item as typeof workSessions.$inferSelect;
+    const projects = await db.select({ id: workSessionProjectLinks.projectId }).from(workSessionProjectLinks)
+      .where(eq(workSessionProjectLinks.workSessionId, work.id));
+    const binding = await authorizedBinding(db, work, projects.map(p => p.id), policy);
+    if (!binding || digest(actorScope(binding, item.membershipId)) !== facts.scopeKey)
+      throw new ReviewConflict("本次查证的项目或账号授权已变更");
+    const current = facts.materials?.at(-1);
+    verifiedLookup = !!current && !current.weak && current.source === "github.com" &&
+      facts.discoveryProof === digest([org, work.membershipId, work.id, work.version, work.startAt, work.endAt, facts.scopeKey, current.fingerprint]);
+    if (facts.discoveryProof && !verifiedLookup) throw new ReviewConflict("本次查证的材料指纹已变更");
+  }
+  return verifiedLookup;
+}
+
 // Only a live, generation-bound pipeline lease may stand in for a human. Never accepted from HTTP.
 export type Automatic = { caseId: string; lease: string; proof: string; modelVersion: number };
 export async function validateResolution(
@@ -349,7 +374,12 @@ export async function validateResolution(
       key !== row.evidenceKey)
   )
     throw new ReviewConflict("原单或材料已有更改，请等待成员重提，不能覆盖新版本。");
-  if (!auto) return;
+  if (!auto) {
+    if (materials.length || restore || row.kind !== "work_session" || key !== row.evidenceKey ||
+        row.membershipId !== item.membershipId || row.version !== item.version) return false;
+    const current = await policyFor(db, item.organizationId);
+    return current.generation === row.generation && verifiedDiscovery(db, row, item, current.policy);
+  }
   const { generation, policy } = await policyFor(db, item.organizationId);
   if (
     policy.mode !== "active" ||
@@ -386,6 +416,8 @@ export async function validateResolution(
     modelVersion: number;
     inlineHead?: string;
     inlineProof?: string;
+    scopeKey?: string;
+    discoveryProof?: string;
     materials?: { fingerprint: string; weak: boolean; source: string }[];
   };
   const pinned =
@@ -397,17 +429,18 @@ export async function validateResolution(
   const verifiedInline =
     pinned &&
     read &&
-    facts.materials?.length === 1 &&
+    (facts.materials?.length === 1 || (facts.materials?.length === 2 && !!facts.discoveryProof)) &&
     !read.weak &&
     read.source === "github.com" &&
     facts.inlineProof === digest([pinned, item.version, read.fingerprint]);
+  const verifiedLookup = await verifiedDiscovery(db, row, item, policy);
   if (
     !member ||
     settings?.enabled === false ||
     (settings?.version ?? 0) !== auto.modelVersion ||
     facts.modelVersion !== auto.modelVersion ||
     row.membershipId !== item.membershipId ||
-    (materials.length === 0 && !verifiedInline) ||
+    (materials.length === 0 && !verifiedInline && !verifiedLookup) ||
     materials.some((r) => r.status !== "available") ||
     (await duplicate(
       db,
@@ -454,6 +487,7 @@ export async function validateResolution(
     entityId: item.id,
     after: { caseId: row.id, generation, proof: auto.proof, modelVersion: auto.modelVersion },
   });
+  return verifiedLookup || !!verifiedInline;
 }
 
 export async function workContext(

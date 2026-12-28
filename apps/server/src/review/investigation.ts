@@ -1,0 +1,200 @@
+import { randomUUID } from "node:crypto";
+import { and, asc, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
+import { type Database, type EffectiveAiProvider } from "@workbench/db";
+import { assistantMeetings as meetings, projects, projectActivityLog as events, projectMembers, type workSessions } from "@workbench/db/schema";
+import type { ReviewPolicy } from "@workbench/shared";
+import { actorScope, authorizedBinding, openReadOnlyRepository, type ChangeSummary } from "./github-activity.js";
+import { repositoryAccess } from "./company-github.js";
+import type { Reading } from "./evidence.js";
+import { digest } from "./lifecycle.js";
+import { MaterialUnavailable } from "./material-unavailable.js";
+import { runTools, type RequestTurn, type ToolSet, type Trace } from "./tool-loop.js";
+
+type Work = typeof workSessions.$inferSelect;
+type Session = Awaited<ReturnType<typeof openReadOnlyRepository>>;
+type Lookup = { tools: Trace[]; planner: string; calendar?: { count: number; overlapMinutes: number; partial: boolean };
+  activity?: { type: string; at: string }[];
+  github?: {
+    branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
+    commits: Pick<ChangeSummary, "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
+    reason?: string;
+  };
+};
+export function classifyWork(text: string) {
+  const unlinked = text.replace(/https?:\/\/\S+/gi, " ");
+  if (/不涉及(?:代码|开发)|(?:无需|未|没有|不需|不用)(?:更新|改动|提交|推送)(?:任何)?(?:代码|分支)/.test(unlinked) &&
+      !/github\.com\//i.test(text)) return "other";
+  if (/github\.com\/|代码|编程|分支|私库|仓库|提[交了]{1,2}.{0,4}(?:git|版本)|开发|接口|前端|后端|联调|调试|修复|重构|部署|构建|工程化|数据库|脚本|单元测试|回归测试|编译|组件|功能实现|编写.*程序|上线|合并请求|\b(?:git(?:hub)?|commit|pr|ci|bug|api|push|sql|react|css|python|typescript|java)\b|\.(?:tsx?|jsx?|py|vue)\b/i.test(text))
+    return "code";
+  if (/会议|开会|例会|访谈|录制|授课|报销|发票|剪辑|文档|表格|课件|课程|培训|宣传|招募|文案|拍摄|海报|手册|协议|合同|图片|排版|资料|报告|直播|教学|笔记|文章|运营|整理|排班|腾讯文档|docs\.qq\.com/i.test(text)) return "other";
+  return "unknown";
+}
+
+async function projectEvents(db: Database, work: Work, projectIds: string[]) {
+  const rows = await db.select({ type: events.activityType, at: events.createdAt }).from(events)
+    .innerJoin(projects, eq(projects.id, events.projectId))
+    .innerJoin(projectMembers, and(eq(projectMembers.projectId, projects.id), eq(projectMembers.membershipId, work.membershipId)))
+    .where(and(eq(projects.organizationId, work.organizationId), isNull(projects.deletedAt), isNull(projects.archivedAt),
+      isNull(projectMembers.leftAt), inArray(events.projectId, projectIds), eq(events.actorMembershipId, work.membershipId),
+      gte(events.createdAt, work.startAt), lt(events.createdAt, work.endAt)))
+    .orderBy(asc(events.createdAt)).limit(51);
+  return rows.map(row => ({ type: row.type, at: row.at.toISOString() }));
+}
+
+async function calendar(db: Database, work: Work) {
+  const rows = await db.select({ start: meetings.startAt, end: meetings.endAt }).from(meetings)
+    .where(and(eq(meetings.organizationId, work.organizationId), eq(meetings.membershipId, work.membershipId),
+      isNull(meetings.cancelledAt), gt(meetings.endAt, work.startAt), lt(meetings.startAt, work.endAt)))
+    .orderBy(asc(meetings.startAt)).limit(51);
+  let through = +work.startAt, overlap = 0;
+  for (const row of rows) {
+    const end = Math.min(+work.endAt, +row.end);
+    overlap += Math.max(0, end - Math.max(through, +row.start));
+    through = Math.max(through, end);
+  }
+  return { count: rows.length, overlapMinutes: Math.floor(overlap / 60000), partial: rows.length > 50 };
+}
+
+const concise = (d: ChangeSummary) => ({
+  sha: d.sha, authored: d.authored, committed: d.committed, branches: d.branches,
+  files: d.files, additions: d.additions, deletions: d.deletions, tests: d.tests, generated: d.generated,
+  checks: d.checks, passed: d.passed, merge: d.merge, reviewed: d.reviewed,
+});
+
+export async function investigate(input: {
+  db: Database; work: Work; projectIds: string[]; policy: ReviewPolicy; provider: EffectiveAiProvider;
+  submitted: Reading[]; claim: string; task: string; request: RequestTurn;
+}) {
+  const { db, work, policy, provider, submitted, claim } = input;
+  const projectIds = input.projectIds.filter(id => !policy.projectId || id === policy.projectId);
+  const intent = classifyWork(input.task);
+  const meeting = /会议|例会|开会|沟通|讨论|评审|同步会|碰头|meeting/i.test(input.task);
+  const binding = intent !== "other" && policy.external ? await authorizedBinding(db, work, projectIds, policy) : null;
+  const log: Lookup = { tools: [], planner: "not_needed" };
+  const tools: ToolSet = {};
+  let via: Trace["via"] = "model";
+  let session: Session | undefined;
+  let partial = false;
+  const details = new Map<string, ChangeSummary>();
+  const attempted = new Set<string>();
+  const warnings: string[] = [];
+  const unreadable = (e: unknown) => {
+    if ((e as { retryable?: boolean })?.retryable || e instanceof TypeError ||
+        (e as Error)?.name === "TimeoutError") throw e;
+    partial = true;
+    return e instanceof MaterialUnavailable ? e.message : "仓库响应未能通过完整性核对";
+  };
+
+  if (binding) tools.find_my_github_commits = async () => {
+    if (log.github) return log.github;
+    try {
+      session = await openReadOnlyRepository(binding, work);
+    } catch (e) {
+      const reason = unreadable(e);
+      log.github = { count: 0, complete: false, branchCount: 0, headsRead: 0, commits: [], inspected: 0, reason };
+      log.tools.push({ tool: "find_my_github_commits", via, status: "error" });
+      return { reason };
+    }
+    const { commits, complete, branchCount, headsRead } = session.index;
+    log.github = { count: commits.length, complete, branchCount, headsRead, commits: [], inspected: 0 };
+    log.tools.push({ tool: "find_my_github_commits", via, count: commits.length, status: !complete ? "partial" : commits.length ? "ok" : "empty" });
+    if (commits.length) tools.inspect_commit_changes = async ({ sha }) => {
+      const selected = commits.filter(c => !sha || c.sha === sha);
+      if (!selected.length) return { error: "仅允许检查本次实际检索到的提交" };
+      let newReads = 0;
+      for (const commit of selected) {
+        if (attempted.has(commit.sha)) continue;
+        if (attempted.size >= 40) { partial = true; break; }
+        attempted.add(commit.sha);
+        try {
+          const result = await session!.inspect(commit, claim);
+          details.set(commit.sha, result);
+          newReads++;
+          if (!result.reviewed) partial = true;
+        } catch (e) {
+          log.github!.reason = unreadable(e);
+        }
+      }
+      if (newReads || selected.some(c => !details.has(c.sha))) {
+        log.tools.push({ tool: "inspect_commit_changes", via, status: partial ? "partial" : "ok", count: newReads });
+      }
+      if (details.size) tools.list_changed_files = async ({ sha, page }) => {
+        const files = sha && details.has(sha) ? session?.page(sha, page!) : undefined;
+        log.tools.push({ tool: "list_changed_files", via, status: files?.length ? "ok" : "empty", count: files?.length ?? 0 });
+        return files?.length ? { files, page, total: details.get(sha!)!.files } : { error: "该提交或页码不在本次核验范围内" };
+      };
+      return { count: selected.length, partial, changes: selected.slice(0, sha ? 1 : 4).map(c => details.get(c.sha)) };
+    };
+    return { count: commits.length, complete, branchCount, headsRead, commits: commits.slice(0, 20).map(({ sha, title, committed }) => ({ sha, title, committed })) };
+  };
+  if (projectIds.length) tools.check_project_activity = async () => {
+    const rows = await projectEvents(db, work, projectIds);
+    log.activity = rows;
+    log.tools.push({ tool: "check_project_activity", via, status: rows.length > 50 ? "partial" : rows.length ? "ok" : "empty", count: rows.length });
+    return { events: rows.slice(0, 50), truncated: rows.length > 50 };
+  };
+  if (meeting) tools.check_meeting_overlap = async () => {
+    log.calendar = await calendar(db, work);
+    log.tools.push({ tool: "check_meeting_overlap", via, status: log.calendar.partial ? "partial" : log.calendar.count ? "ok" : "empty", count: log.calendar.count });
+    return log.calendar;
+  };
+  if (submitted.length && (binding || projectIds.length || meeting || submitted.some(m => m.parts.length > 1)))
+    tools.read_evidence_section = async ({ material, part }) => {
+      const section = submitted[material! - 1]?.parts[part! - 1];
+      const status = !section ? "error" : section.text.length > 2000 ? "partial" : "ok";
+      log.tools.push({ tool: "read_evidence_section", via, status });
+      return section ? { at: section.at, excerpt: section.text.slice(0, 2000), clipped: status === "partial" } : { error: "材料或位置不在本次授权范围" };
+    };
+  const query = {
+    task: claim.slice(0, 2400), start: work.startAt, end: work.endAt, netSeconds: work.netSeconds,
+    materials: submitted.map((m, i) => ({ material: i + 1, source: m.source, parts: m.parts.length, preview: m.parts[0]?.text.slice(0, 140) })),
+  };
+  try {
+    log.planner = await runTools(provider, policy.contextTokens, query, tools, input.request);
+  } catch (e) {
+    if (e instanceof MaterialUnavailable || (e as { retryable?: boolean })?.retryable ||
+        (e as Error)?.name === "TimeoutError" || e instanceof TypeError) throw e;
+    log.planner = "failed";
+  }
+  // Minimum coverage is enforced even if a provider declines a tool, repeats
+  // it, or only returns a final answer. Reuse completed lookups across rounds.
+  via = "required";
+  if ((intent === "code" || (intent === "unknown" && !submitted.some(m => !m.weak) && log.planner !== "complete")) &&
+      !log.github && tools.find_my_github_commits) await tools.find_my_github_commits({});
+  if (intent === "code" && policy.external && !binding)
+    warnings.push("未能匹配本人已授权的唯一业务仓库，需管理员核对账号和项目绑定");
+  if (tools.inspect_commit_changes && attempted.size < (session?.index.commits.length ?? 0)) await tools.inspect_commit_changes({});
+  if (tools.check_meeting_overlap && !log.calendar) await tools.check_meeting_overlap({});
+  if (tools.check_project_activity && !log.activity) await tools.check_project_activity({});
+
+  let reading: Reading | undefined;
+  let scopeKey: string | undefined;
+  let confirm: (() => Promise<void>) | undefined;
+  const gh = log.github;
+  if (gh && binding) {
+    const rows = [...details.values()].sort((a,b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
+    gh.complete = gh.complete && !partial && rows.length === gh.count;
+    gh.inspected = rows.length;
+    gh.commits = rows.map(concise);
+    if (!gh.complete) warnings.push(gh.reason || "部分分支或文件未能读完，当前统计只覆盖已查到的改动");
+    if (rows.length) {
+      scopeKey = digest(actorScope(binding, work.membershipId));
+      const parts = rows.map(row => ({
+        at: "GitHub 提交 " + row.sha.slice(0, 12),
+        text: JSON.stringify({ ...row, pathsAreSamples: row.paths.length < row.files, groupsAreSamples: row.groups.length < row.moduleCount }),
+      }));
+      reading = {
+        id: randomUUID(), version: work.version, source: "github.com", parts,
+        weak: !gh.complete || !rows.every(d => d.strong),
+        fingerprint: digest([scopeKey, work.startAt, work.endAt, parts]),
+      };
+      confirm = async () => {
+        const current = await authorizedBinding(db, work, projectIds, policy);
+        if (!current || digest(actorScope(current, work.membershipId)) !== scopeKey)
+          throw new MaterialUnavailable("项目、仓库或账号授权已变化");
+        await repositoryAccess(current, "commit");
+      };
+    }
+  }
+  return { log, reading, scopeKey, confirm, warnings };
+}

@@ -35,6 +35,8 @@ function trackDocumentReads(page: Page) {
   const pending = new Set<Request>();
   let changed = 0;
   page.on("request", request => {
+    const previous = request.redirectedFrom();
+    if (previous && pending.delete(previous)) changed = Date.now();
     if (["fetch", "xhr"].includes(request.resourceType()) && request.url().startsWith(liveOrigin + "/api/")) {
       pending.add(request);
       changed = Date.now();
@@ -43,13 +45,24 @@ function trackDocumentReads(page: Page) {
   const finished = (request: Request) => {
     if (pending.delete(request)) changed = Date.now();
   };
+  // A redirect to object storage can replace the original API request.
+  // Track the response body too: under headless Chromium the first leg may
+  // complete without a separate page-level requestfinished notification.
+  page.on("response", response => {
+    const request = response.request();
+    if (pending.has(request)) void response.finished().then(() => finished(request), () => finished(request));
+  });
   page.on("requestfinished", finished);
   page.on("requestfailed", finished);
   return async (path?: string) => {
-    await expect.poll(() => pending.size === 0 && Date.now() - changed >= 300, {
+    await page.bringToFront();
+    await expect.poll(() => {
+      if (pending.size) return [...pending].map(r => r.method() + " " + new URL(r.url()).pathname);
+      return Date.now() - changed >= 300 ? [] : ["finishing refresh"];
+    }, {
       message: "Finish current API reads before replacing the workspace document",
       intervals: [100, 150, 200],
-    }).toBe(true);
+    }).toEqual([]);
     if (path) await page.goto(path);
     else await page.reload();
   };
