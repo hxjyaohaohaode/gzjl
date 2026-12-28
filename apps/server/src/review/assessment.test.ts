@@ -34,6 +34,15 @@ it("resolves short references only from the current immutable packet without ask
     .checks.map(c => c.status)).toEqual(["contradicts", "unknown"]);
 });
 
+it("keeps distinct references to the same source, including an unresolved section", () => {
+  const group = [{ ...files[1]!, parts: [{at:"第 1 页", text:"订单搜索已完成"}, {at:"第 2 页", text:"验收进度未知"}] }];
+  const indexed = referencePacket(group);
+  const output = validateReading(JSON.stringify({ ...answer, bill:undefined, supports:["M1.1"], unknown:["M1.2"] }),
+    group, claims, indexed, true);
+  expect(output.checks).toMatchObject([{at:"第 1 页",status:"supports"},{at:"第 2 页",status:"unknown"}]);
+  expect(output.bill).toBeNull();
+});
+
 it.each([
   { supports: ["M1.1", "M9.1"] }, { supports: ["M1.1"] }, { supports: ["M1.1", "M1.1"] },
   { contradicts: ["M1.1"] }, { claimRef: "C9" }, { workload: undefined },

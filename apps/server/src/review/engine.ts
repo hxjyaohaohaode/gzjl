@@ -44,7 +44,7 @@ import {
 import { readMaterial, MaterialUnavailable, type Reading, type BranchGuard } from "./evidence.js";
 
 import {
-  claimReferences, InvalidAssessment, promptVersion, referencePacket, reviewInstruction,
+  claimReferences, InvalidAssessment, promptVersion, referencePacket, reviewPrompt,
   validateReading, type Result,
 } from "./assessment.js";
 
@@ -334,7 +334,7 @@ export class ReviewEngine {
     p: ReviewPolicy,
     provider: EffectiveAiProvider,
     claim: string,
-    facts: unknown,
+    facts: { resultProvided: boolean | undefined },
     items: Reading[],
     second = false,
   ) {
@@ -342,8 +342,10 @@ export class ReviewEngine {
     const { jsonOnly, maxOutputTokens } = outputBudget(provider, p, model, items.length);
     const claims = claimReferences(claim);
     if (!claims.length) throw new MaterialUnavailable("申报正文只有链接或隐去的内容，暂时无法定位工作主张");
-    const header = { claims, facts, requireResult: p.requireResult };
-    const instruction = reviewInstruction + (second ? "\n独立核对原始片段，查找反证、漏项和其他可能解释，不参考首轮结论。" : "");
+    const requiredEmpty = c.kind === "work_session" && p.requireResult && facts.resultProvided === false;
+    const header = { claims, facts, requireResult: p.requireResult,
+      resultField: requiredEmpty ? "required_empty" : facts.resultProvided ? "filled" : "optional" };
+    const instruction = reviewPrompt(requiredEmpty, second);
     const base = Buffer.byteLength(instruction) + maxOutputTokens + 512;
     const room = p.contextTokens - base - packetCost(header);
     if (room <= 0) throw new MaterialUnavailable("审核上下文不足以容纳本单的时段和历史摘要，请管理员调高审核预算");
@@ -396,7 +398,7 @@ export class ReviewEngine {
           if (e instanceof InvalidAssessment) {
             if (turn) throw e;
             correction = "\n上次输出未通过校验，原因是" + e.hint.slice(0, 96) +
-              "。请按原始材料重新核对。每份材料仅选一个现有片段编号，字段不得嵌套。";
+              "。请按原始材料重新核对。每份材料至少选一个存在的片段编号，同一编号不可重复，字段不得嵌套。";
             continue;
           }
           await this.db.update(reviewUsage).set({ status: "failed", elapsed: Date.now() - t })
