@@ -1,7 +1,9 @@
+import { confirmedImages, missingRequiredResult, needsHumanTimeCheck } from "./adjudication.js";
 import { describeFinding, plainReview, readingIssue, reviewSummary, timeReasons, type ReadLog } from "./explanation.js";
 import { investigate } from "./investigation.js";
 import { requestToolTurn } from "./tool-loop.js";
 import { maskEvidence as safeText } from "./github-files.js";
+import { recoveryPlan, ReviewCapacity } from "./recovery.js";
 import { reconcilePending } from "./queue.js";
 import { materialPlan } from "./material-plan.js";
 import { branchSnapshot, comparableWork, contentGaps, linkedClaim, pinnedCommit } from "./corroboration.js";
@@ -21,7 +23,6 @@ import {
   payPeriods,
 } from "@workbench/db/schema";
 import {
-  AiProviderResponseError,
   exactAmount,
   normalizeReviewText,
   expenseCheck,
@@ -39,13 +40,14 @@ import {
   policyFor,
   type ReviewCase,
   workContext,
+  ReviewConflict,
   duplicate,
 } from "./lifecycle.js";
 import { readMaterial, MaterialUnavailable, type Reading, type BranchGuard } from "./evidence.js";
 
 import {
   claimReferences, InvalidAssessment, promptVersion, referencePacket, reviewPrompt,
-  validateReading, type Result,
+  validateReading, verifyScope, type Result,
 } from "./assessment.js";
 
 function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number) {
@@ -96,7 +98,7 @@ async function reserve(
       Number(usage!.tokens) + remaining.reduce((sum, n) => sum + n, 0) > p.monthlyTokens ||
       Number(usage!.daily) + remaining.length > p.dailyCalls
     )
-      throw new MaterialUnavailable("审核预算已达上限，等待人工核验");
+      throw new ReviewCapacity("本期审核预算已用完，等待滚动额度恢复");
     const renewed = await tx
       .update(cases)
       .set({ updatedAt: now })
@@ -225,7 +227,10 @@ export class ReviewEngine {
       // or a database connection during any external call.
       await tx.execute(sql`select pg_advisory_xact_lock(497331, 7102)`);
       await tx.update(cases)
-        .set({ state: "manual", lease: null, reason: "核验超时，转人工复核", updatedAt: now })
+        .set({ state: "queued", lease: null, reason: "上次核验意外中断，系统将在 30 秒后自动重试",
+          decision: null, findings: [], updatedAt: now,
+          facts: sql`(${cases.facts} - 'analysis') || ${JSON.stringify({ reviewFinishedAt: null,
+            retryAt: new Date(+now + 30000).toISOString(), serviceIncident: true })}::jsonb` })
         .where(and(eq(cases.state, "running"), lt(cases.updatedAt, new Date(+now - 300000))));
       const running = await tx.select({ id: cases.id }).from(cases).where(eq(cases.state, "running")).limit(1);
       if (running.length) return null;
@@ -240,7 +245,7 @@ export class ReviewEngine {
           and(
             eq(cases.state, "queued"),
             sql`coalesce(${cases.eligibleAt}, ${cases.createdAt} + interval '60 minutes') <= ${now.toISOString()}::timestamptz`,
-            sql`${cases.updatedAt} <= ${now.toISOString()}::timestamptz`,
+            sql`coalesce((${cases.facts}->>'retryAt')::timestamptz, ${cases.updatedAt}) <= ${now.toISOString()}::timestamptz`,
           ),
         )
         .orderBy(asc(cases.eligibleAt), asc(cases.updatedAt), asc(cases.id))
@@ -271,39 +276,21 @@ export class ReviewEngine {
     try {
       await this.review(c);
     } catch (err) {
-      const malformed = err instanceof z.ZodError || err instanceof SyntaxError;
-      const retry =
-        c.attempts < 3 &&
-        !(err instanceof MaterialUnavailable) &&
-        ((malformed && c.attempts === 1) ||
-          (err as { retryable?: boolean }).retryable === true ||
-          err instanceof TypeError ||
-          (err as { name?: string }).name === "TimeoutError");
-      const problem = err instanceof InvalidAssessment
-        ? "模型两次返回的判断均无法定位到本单，" + err.hint
-        : err instanceof AiProviderResponseError
-        ? (err.httpStatus === 504 ? "模型网关超时（HTTP 504）" : err.message)
-        : malformed ? "模型返回格式不完整" : "外部读取或核验中断";
+      const { reason, retryAt } = err instanceof ReviewConflict
+        ? { reason: err.message, retryAt: null } : recoveryPlan(err, c.attempts, this.clock());
       await this.finish(c, {
-        state: retry ? "queued" : "manual",
-        lease: null,
-        reason: retry
-          ? problem + "，稍后自动重试，无需重新提交"
-          : err instanceof MaterialUnavailable
-            ? err.message
-            : "服务异常 · " + problem + "。本次没有形成有效结论，原单已保留，员工无需修改。",
-        updatedAt: new Date(+this.clock() + (retry ? c.attempts * 30000 : 0)),
-      });
+        state: retryAt ? "queued" : "manual", lease: null, decision: null, findings: [], reason,
+      }, retryAt);
     } finally {
       clearInterval(heartbeat);
     }
   }
-  private async finish(c: ReviewCase, values: Partial<ReviewCase>) {
+  private async finish(c: ReviewCase, values: Partial<ReviewCase>, retryAt: Date | null = null) {
     const ended = this.clock();
     const completion = {
-      reviewFinishedAt: values.state === "queued" ? null : ended.toISOString(),
-      retryAt: values.state === "queued" ? values.updatedAt?.toISOString() : null,
-      serviceIncident: values.state === "manual" && values.decision == null && values.reason?.startsWith("服务异常") === true,
+      reviewFinishedAt: retryAt ? null : ended.toISOString(),
+      retryAt: retryAt?.toISOString() ?? null,
+      serviceIncident: !!retryAt,
     };
     const [saved] = await this.db
       .update(cases)
@@ -314,7 +301,7 @@ export class ReviewEngine {
         // failure. Human corrections have a separate updatedAt.
         facts: values.facts
           ? { ...(values.facts as object), ...completion }
-          : sql`${cases.facts} || ${JSON.stringify(completion)}::jsonb`,
+          : sql`(${cases.facts} - 'analysis') || ${JSON.stringify(completion)}::jsonb`,
       })
       .where(and(eq(cases.id, c.id), eq(cases.lease, c.lease!), eq(cases.state, "running")))
       .returning();
@@ -334,7 +321,7 @@ export class ReviewEngine {
     p: ReviewPolicy,
     provider: EffectiveAiProvider,
     claim: string,
-    facts: { resultProvided: boolean | undefined },
+    facts: { resultProvided: boolean | undefined; investigation?: { scope: string } | undefined },
     items: Reading[],
     second = false,
   ) {
@@ -392,7 +379,7 @@ export class ReviewEngine {
             input: payload.usage?.prompt_tokens ?? null, output: payload.usage?.completion_tokens ?? null,
             providerId: payload.id ?? null,
           }).where(eq(reviewUsage.id, id));
-          results.push(validateReading(payload.content, group, claims, packet, c.kind === "work_session"));
+          results.push(verifyScope(validateReading(payload.content, group, claims, packet, c.kind === "work_session"), facts.investigation?.scope));
           break;
         } catch (e) {
           if (e instanceof InvalidAssessment) {
@@ -426,7 +413,7 @@ export class ReviewEngine {
       );
     if (!owner || !member) throw new MaterialUnavailable("组织成员权限已变化");
     const provider = await resolveOrganizationAiProvider(this.db, org, this.config);
-    if (!provider) throw new MaterialUnavailable("模型未启用，请人工核验");
+    if (!provider) throw new ReviewCapacity("组织模型暂未启用，请管理员检查模型设置");
     const [work] =
       c.kind === "work_session"
         ? await this.db
@@ -521,12 +508,15 @@ export class ReviewEngine {
           p.githubBindings,
           (guard) => branchGuards.push(guard),
         );
-        const r = { ...reading, parts: reading.parts.map((v) => ({ ...v, text: safeText(v.text) })) };
+        const r = { ...reading, parts: reading.parts.map((v, index) => ({
+          ...v, text: safeText(v.text),
+          at: v.score === undefined ? v.at : (v.at === "image" ? "截图" : v.at) + " · 第 " + (index + 1) + " 行",
+        })) };
         readings.push(r);
         evidenceLog.push({
           source: r.source,
-          status: r.weak ? "已读 · 需佐证" : "已读取",
-          locations: r.parts.map((part) => part.at).slice(0, 5),
+          status: r.parts.some(v => v.score !== undefined) ? "已识别图片" : r.weak ? "已读 · 辅助" : "已读取",
+          locations: r.parts.some(v => v.score !== undefined) ? ["识别到 " + r.parts.filter(v => v.score !== undefined).length + " 行文字"] : r.parts.map((part) => part.at).slice(0, 5),
         });
       } catch (err) {
         const detail = err instanceof MaterialUnavailable ? err.message : "读取失败，请核对此材料是否可访问";
@@ -535,7 +525,7 @@ export class ReviewEngine {
           transient = true;
       }
     }
-    if (transient && c.attempts < 3) throw Object.assign(new Error("读取暂时失败"), { retryable: true });
+    if (transient) throw Object.assign(new Error("读取暂时失败"), { retryable: true });
     const unread = readingIssue(evidenceLog, sources.length);
     gaps.push(...unread);
     const submittedRead = readings.length;
@@ -550,6 +540,7 @@ export class ReviewEngine {
     );
     const investigation = work ? await investigate({
       db: this.db, work, projectIds: projects, policy: p, provider, submitted: readings, claim,
+      supplied: sources.some(s => s.kind === "file" || !!s.externalUrl),
       task: [work.content, work.result, ...sources.map(v => v.externalUrl ?? v.textContent ?? "")].join("\n"),
       request: async (body, cost) => {
         const id = await reserve(this.db, c, p, provider.model, "investigate", cost, [cost, 0], this.clock());
@@ -662,29 +653,26 @@ export class ReviewEngine {
       scopeKey: undefined, discoveryProof: undefined, inlineProof: undefined, materials: undefined,
     };
     const first = await this.inspect(c, p, provider, claim, context, readings);
-    const high = !!(
-      timeline?.flags.length ||
-      timeline?.same ||
-      timeline?.adjacent ||
-      (timeline && timeline.bulk > 3) ||
-      repeated ||
-      bill ||
-      (Array.isArray(work?.anomalyFlags) && work.anomalyFlags.length)
-    );
+    const high = !!(bill || repeated || (timeline && needsHumanTimeCheck(timeline)) ||
+      (Array.isArray(work?.anomalyFlags) && work.anomalyFlags.length));
+    const unusual = !!(timeline && (timeline.flags.length || timeline.adjacent || timeline.bulk > 3));
     const missing = !!work && p.requireResult && !work.result.trim();
     const supports = (r: Result) => r.decision === "supported" &&
       (!work || r.workload === "consistent") && r.checks.every((v) => v.status === "supports");
     const noChecks = gh?.commits.some(v => !v.checks) ?? false;
     const hasOcr = readings.some(r => r.parts.some(part => part.score !== undefined));
-    const needsIndependentPass = (!!verifiedCode && (noChecks || writingHints.length > 0)) || hasOcr;
+    const needsIndependentPass = unusual || (!!verifiedCode && (noChecks || writingHints.length > 0)) || hasOcr;
     const second =
-      first.length && read && (missing || (!gaps.length && (high || needsIndependentPass || !first.every(supports))))
+      first.length && (missing || (read && !unread.length && (high || needsIndependentPass || !first.every(supports))))
         ? await this.inspect(c, p, provider, claim, context, readings, true)
         : [];
     let verdict = "manual",
       reason = "证据或工作背景仍有待核实项，请人工复核。";
     const all = [...first, ...second];
     const independent = new Set(readings.filter((r) => !r.weak).map((r) => r.id));
+    if (work && hasOcr && !high) {
+      for (const id of confirmedImages(readings, first, second, work.content, work.result)) independent.add(id);
+    }
     const strong =
       !!first.length &&
       read > 0 &&
@@ -700,12 +688,12 @@ export class ReviewEngine {
             work.content,
             work.result,
             pass.flatMap((r) =>
-              r.checks.filter((v) => independent.has(v.id) && v.quote.trim().length >= 6).map((v) => v.quote),
+              r.checks.filter((v) => independent.has(v.id) && v.quote.trim().length >= 4).map((v) => v.quote),
             ),
           ),
       );
     if (!missing && work && !independent.size && !unread.length) {
-      if (hasOcr) gaps.push("本单的识别文字只能辅助核对，未找到能独立确认交付的原文或版本");
+      if (hasOcr) gaps.push("两轮核对尚未从清晰的截图行同时定位到本次任务和实际结果，请核对图中对应界面或反馈");
       else if (gh?.count) gaps.push("已查到 " + gh.count + " 次提交，但代码改动、提交时间或检查状态尚不能独立印证本次交付");
       else if (readings.some(r => r.source.includes(".") || r.source === "腾讯文档"))
         gaps.push("已读取的网页未固定到可复验的版本，请核对发布记录或带版本的原件");
@@ -720,9 +708,9 @@ export class ReviewEngine {
       gaps.push(gh?.reason || (gh?.count === 0 ? "该时段未查到本人提交" : "仍有仓库引用未关联到本人可核对的版本"));
     if (repeated) gaps.push("相同附件已用于其他申请，请说明对应范围");
     if (timeline?.same) gaps.push("发现相同填写，请注明本轮新增的工作");
-    if (timeline?.flags.length) gaps.push(...timeReasons(timeline, p));
-    if (timeline?.adjacent) gaps.push("相邻时段 " + timeline.adjacent + " 段，请核对起止边界");
-    if (timeline && timeline.bulk > 3) gaps.push("同期集中补填 " + timeline.bulk + " 条，请核对各段实际时间");
+    if (timeline?.flags.length && high) gaps.push(...timeReasons(timeline, p));
+    if (timeline?.adjacent && high) gaps.push("相邻时段 " + timeline.adjacent + " 段，请核对起止边界");
+    if (timeline && timeline.bulk > 3 && high) gaps.push("同期集中补填 " + timeline.bulk + " 条，请核对各段实际时间");
     if (missing) gaps.unshift("工作结果栏为空，请在原单写明实际进展、排查结果或未完成原因");
     if (work && Array.isArray(work.anomalyFlags) && work.anomalyFlags.length)
       gaps.push("本单另有 " + work.anomalyFlags.length + " 项提交规则提示，请核对原始时段");
@@ -732,13 +720,9 @@ export class ReviewEngine {
     let reconciliation: ReturnType<typeof expenseCheck> | null = null;
     if (
       missing &&
-      read > 0 &&
       !investigation?.warnings.length &&
-      !all.some(r => r.workload === "conflict") &&
       unread.length === 0 &&
-      first.length > 0 &&
-      second.length > 0 &&
-      all.every((r) => r.decision === "missing_result" && r.checks.every((v) => v.status === "supports")) &&
+      missingRequiredResult(first, second) &&
       !high &&
       c.round === 1
     ) {

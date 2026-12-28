@@ -1,3 +1,4 @@
+import { needsHumanTimeCheck } from "./adjudication.js";
 import { actorScope, authorizedBinding } from "./github-activity.js";
 import { reviewMemory } from "../memory/review.js";
 import { pinnedCommit, branchSnapshot } from "./corroboration.js";
@@ -288,6 +289,8 @@ export async function resolveCase(
       : {}),
     ...(row.decision ? { recommendation: row.decision } : {}),
     ...(item.startAt ? { startAt: item.startAt, endAt: item.endAt } : {}),
+    retryAt: null,
+    serviceIncident: false,
     resolvedVersion: item.version,
     automation,
   };
@@ -440,7 +443,8 @@ export async function validateResolution(
     (settings?.version ?? 0) !== auto.modelVersion ||
     facts.modelVersion !== auto.modelVersion ||
     row.membershipId !== item.membershipId ||
-    (materials.length === 0 && !verifiedInline && !verifiedLookup) ||
+    (materials.length === 0 && !verifiedInline && !verifiedLookup &&
+      !(row.kind === "work_session" && row.decision === "returned")) ||
     materials.some((r) => r.status !== "available") ||
     (await duplicate(
       db,
@@ -453,13 +457,12 @@ export async function validateResolution(
     const context = await workContext(db, item as typeof workSessions.$inferSelect, member.timezone, policy);
     if (
       context.versionKey !== facts.timeline?.versionKey ||
-      context.flags.length ||
-      context.adjacent ||
-      context.same ||
-      context.bulk > 3 ||
+      needsHumanTimeCheck(context) ||
       !(row.decision === "approved"
-        ? policy.approve
-        : row.decision === "returned" && policy.returnMissing && policy.requireResult)
+        ? policy.approve && (!policy.requireResult || !!(item as typeof workSessions.$inferSelect).result.trim()) &&
+          (!(context.adjacent || context.bulk > 3 || context.flags.length) || !!(row.facts as { secondary?: string }).secondary)
+        : row.decision === "returned" && row.round === 1 && policy.returnMissing && policy.requireResult &&
+          !(item as typeof workSessions.$inferSelect).result.trim() && !!(row.facts as { secondary?: string }).secondary)
     )
       throw new ReviewConflict("工时背景或权限已改变。");
   } else {

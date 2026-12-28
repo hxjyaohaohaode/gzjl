@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { aiGenerationOptionsSchema, type AiChatProvider } from "@workbench/shared";
 import { runTools } from "./tool-loop.js";
-import { classifyWork } from "./investigation.js";
+import { classifyWork, sourceScope } from "./investigation.js";
 import { indexCommits, inspectCommit } from "./github-activity.js";
 import { analyzeChanges, readChanges } from "./github-files.js";
 
@@ -90,4 +90,15 @@ it("requires scoped parameters, deduplicates calls and returns real tool results
   expect(bad).toBe("invalid_call");
   expect(search).toHaveBeenCalledTimes(1);
   expect(await runTools(provider, 8, {}, { [name]: search }, async () => { throw new Error(); })).toBe("context_bound");
+});
+
+it("uses the submitted material even on technical tasks and honors local or no-push statements", () => {
+  for (const task of ["前端联调，截图见附件", "修复订单接口", "未新建分支，调试本地数据库", "正在做另一个项目的功能模块",
+    "我根本就没有新建分支或者提交新的分支", "调整其他分支的方案和布局", "检查用户端构建失败记录"])
+    expect(sourceScope(task, true),task).toBe("submitted");
+  for (const task of ["未推送代码，修复订单接口", "编写前端部署手册文档", "开会评审前端组件", "仅在本地调试接口", "录制课程"])
+    expect(sourceScope(task, false), task).toBe("context");
+  expect(sourceScope("修复订单接口",false)).toBe("discovery");
+  for (const task of ["更新了课程分支", "已推送代码", "https://github.com/team/private/commit/abcdef12", "分支：release/v2"])
+    expect(sourceScope(task,true),task).toBe("repository");
 });

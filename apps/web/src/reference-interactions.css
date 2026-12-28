@@ -215,6 +215,12 @@
   .project-node-inspector { max-height: min(52rem, var(--project-inspector-space, calc(100dvh - 5.5rem))); }
 }
 .project-node-inspector-head { position: sticky; top: 0; z-index: 2; background: var(--surface); }
+.project-node-inspector-head > div:nth-child(2) { display: flex; flex-wrap: wrap; max-width: 100%; }
+.project-version-conflict { flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; font-size: .8rem; line-height: 1.4; }
+.project-version-conflict p { flex: 1 1 10rem; }
+@media (max-height: 520px) {
+  .project-node-inspector-head:has(.project-version-conflict) { position: static; }
+}
 .project-assignment-list { max-height: none !important; overflow: visible !important; }
 .fx-dialog .project-team-panel { border: 0 !important; box-shadow: none !important; margin: 0; }
 .fx-dialog .project-team-panel [data-ui="card-header"] { display: none; }

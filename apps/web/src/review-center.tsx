@@ -63,6 +63,7 @@ type Baseline = {
 };
 type Investigation = {
   planner: string;
+  scope?: "submitted" | "repository" | "discovery" | "context";
   tools: { tool: string; via: "model" | "required"; status: string; count?: number }[];
   github?: {
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number; reason?: string;
@@ -91,6 +92,7 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
         ? " · GitHub " + (gh.reason && !gh.branchCount ? "未能读取" :
           gh.branchCount + " 个分支 · " + (gh.complete ? "" : "已找到 ") + gh.count + " 次本人提交" + (gh.complete ? "" : " · 未读全"))
         : " · " + data.tools.length + " 项查询"}</summary>
+      {data.scope === "submitted" && <p>核对本单所附材料与实际产出。</p>}
       {gh && totals && (
         <>
           {gh.reason && <p className="rv-caution">{gh.reason}</p>}
@@ -659,7 +661,7 @@ export function ReviewCenter({
                 {r.facts.previousReason && <small>上次处理 · {r.facts.previousReason}</small>}
                 <small>
                   {r.state === "queued" && r.eligibleAt
-                    ? r.facts.retryAt ? "自动重试时间 " + exactTime(r.facts.retryAt)
+                    ? r.facts.retryAt ? (r.reason || "") + " 下次重试 " + exactTime(r.facts.retryAt)
                       : "人工优先至 " + exactTime(r.eligibleAt)
                     : r.reason || "第 " + r.round + " 轮 · " + date(r.originalAt)}
                 </small>
@@ -820,7 +822,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
   });
   const counts = [
     ["contextTokens", "单次上下文预算（Token）", "审核和对话共用此上限，包含输入、思考和输出。对话按问题挑选资料，实际容量还受模型限制。", 4096, 2000000],
-    ["dailyCalls", "24 小时内最多调用次数", "全组织共用。分批读取和二次复核分别计次，达到上限后转人工。", 0, 10000],
+    ["dailyCalls", "24 小时内最多调用次数", "全组织共用。分批读取和独立复查分别计次，用尽后暂停并自动检查额度。", 0, 10000],
     ["monthlyTokens", "31 天审核总预算（Token）", "统计最近 31 天已用和预留的用量。与普通 AI 对话分开计算。", 0, 1000000000],
     ["continuousHours", "连续工作多久需要复核（小时）", "达到阈值时结合个人习惯和休息记录加查，不直接判定异常。", 1, 16],
     ["dailyHours", "单日累计多久需要复核（小时）", "结合成员时区和跨天记录核对当日工作量。", 1, 24],
@@ -873,7 +875,7 @@ function EditPolicy({ data }: { data: PolicyResponse }) {
         {data.policy.monthlyTokens.toLocaleString()} Token · {data.cost.unknown} 次未取得完整回执
       </p>
       {Number(data.cost.tokens) >= 0.8 * p.monthlyTokens && (
-        <p className="rv-caution">审核预算已接近或达到上限，请核对额度。超出时交由人工处理。</p>
+        <p className="rv-caution">审核预算已接近或达到上限，请核对额度。用尽后将暂停调用，额度恢复后自动续审。</p>
       )}
       <progress
         value={Math.min(Number(data.cost.tokens), data.policy.monthlyTokens)}

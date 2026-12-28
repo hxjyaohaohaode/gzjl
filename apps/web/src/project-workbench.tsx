@@ -1591,6 +1591,10 @@ function NodeInspectorContent({
   const visibleContributors = new Set(
     linkedWorkItems.map((session) => session.membershipId),
   ).size;
+  const busy = update.isPending || updateAssignees.isPending || moveNode.isPending || remove.isPending || rollback.isPending || claim.isPending || createRelation.isPending || deleteRelation.isPending;
+  const conflicts = ([
+    ["内容", contentDraft], ["负责人", assigneeDraft], ["位置", moveDraft],
+  ] as const).filter(([, draft]) => draft.conflict);
   const scheduleProgress = calculateNodeScheduleProgress(node);
   const plannedHours = calculatePlannedHours(node);
   return (
@@ -1631,14 +1635,18 @@ function NodeInspectorContent({
             关闭
           </Button>
         </div>
+        {conflicts.length > 0 && (
+          <section role="alert" className="project-version-conflict">
+            <p>该节点已有较新版本。已保留草稿，重新加载将放弃对应的本地修改。</p>
+            {conflicts.map(([label, draft]) => (
+              <Button key={label} disabled={busy} size="compact" variant="secondary" onClick={() => {
+                if (window.confirm(`放弃未保存的${label}修改，并加载最新版本？`)) draft.acceptLatest();
+              }}>重新加载{label}</Button>
+            ))}
+          </section>
+        )}
       </div>
-      <fieldset className="project-node-inspector-scroll" style={{ minWidth: 0 }} disabled={update.isPending || updateAssignees.isPending || moveNode.isPending || remove.isPending || rollback.isPending || claim.isPending || createRelation.isPending || deleteRelation.isPending}>
-        {contentDraft.conflict || assigneeDraft.conflict || moveDraft.conflict ? <div role="alert" className="mb-3 text-sm">
-          <p>该节点已有较新版本。正在编辑的草稿仍已保留，保存前请核对最新内容。</p>
-          {([
-            ["内容", contentDraft], ["负责人", assigneeDraft], ["位置", moveDraft],
-          ] as const).map(([label, draft]) => draft.conflict ? <Button key={label} size="compact" variant="secondary" onClick={() => { if (window.confirm(`放弃未保存的${label}修改，并加载最新版本？`)) draft.acceptLatest(); }}>重新加载{label}</Button> : null)}
-        </div> : null}
+      <fieldset className="project-node-inspector-scroll" style={{ minWidth: 0 }} disabled={busy}>
         <section>
           <div className="project-node-readout">
             <Badge tone={statusTone(node.status)}>

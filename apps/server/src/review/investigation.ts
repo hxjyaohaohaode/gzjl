@@ -1,3 +1,4 @@
+import { submittedGitMarkers, submittedUrls } from "./submitted-references.js";
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
 import { type Database, type EffectiveAiProvider } from "@workbench/db";
@@ -12,7 +13,7 @@ import { runTools, type RequestTurn, type ToolSet, type Trace } from "./tool-loo
 
 type Work = typeof workSessions.$inferSelect;
 type Session = Awaited<ReturnType<typeof openReadOnlyRepository>>;
-type Lookup = { tools: Trace[]; planner: string; calendar?: { count: number; overlapMinutes: number; partial: boolean };
+type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; tools: Trace[]; planner: string; calendar?: { count: number; overlapMinutes: number; partial: boolean };
   activity?: { type: string; at: string }[];
   github?: {
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
@@ -28,6 +29,24 @@ export function classifyWork(text: string) {
     return "code";
   if (/会议|开会|例会|访谈|录制|授课|报销|发票|剪辑|文档|表格|课件|课程|培训|宣传|招募|文案|拍摄|海报|手册|协议|合同|图片|排版|资料|报告|直播|教学|笔记|文章|运营|整理|排班|腾讯文档|docs\.qq\.com/i.test(text)) return "other";
   return "unknown";
+}
+
+// Routing depends only on what the applicant actually submitted. Neither
+// OCR, earlier projects, plans nor external text may opt a user into a repo.
+export function sourceScope(task: string, supplied: boolean): Lookup["scope"] {
+  const links = submittedUrls(task);
+  if (links.some(link => URL.parse(link)?.hostname === "github.com") || submittedGitMarkers(task).length)
+    return "repository";
+  const text = task.replace(/https?:\/\/\S+/gi, " ");
+  const clauses = text.split(/[，,。；;！\n]/);
+  const negative = /(?:未|没|无须|无需|不(?:用|曾|需|涉及|打算)|仅在本地|尚未|并非|暂不|计划|打算|准备|下次|稍后|明天|预计|如果|待提交|待推送|本地调试|仅本地|not (?:pushed|committed)|no (?:commit|push))/i;
+  const gitAction = /(?:提交|推送|合并|更新|创建|新建|推至|推到).{0,14}(?:代码|分支|仓库|github|\bpr\b)|(?:分支|代码|仓库).{0,8}(?:已提交|已合并|已推送)|\b(?:git (?:push|commit)|pushed|committed|merged|pr\s*#?\d+)\b/i;
+  if (clauses.some(c => !negative.test(c) && gitAction.test(c))) return "repository";
+  if (supplied || links.length) return "submitted";
+  if (clauses.some(c => negative.test(c) && /分支|提交|仓库|推送|本地|git|commit|push/i.test(c))) return "context";
+  if (/文档|截图|课件|讲义|会议|开会|例会|沟通|讨论|手册|指南|授课|录制|流程图|原型设计|设计稿|访谈|拍摄|运营|排版/.test(text) && !/编写代码|写入代码|代码改动|实现了接口/.test(text))
+    return "context";
+  return classifyWork(task) === "code" ? "discovery" : "context";
 }
 
 async function projectEvents(db: Database, work: Work, projectIds: string[]) {
@@ -81,14 +100,15 @@ export function searchEvidence(submitted: Reading[], keyword: string) {
 
 export async function investigate(input: {
   db: Database; work: Work; projectIds: string[]; policy: ReviewPolicy; provider: EffectiveAiProvider;
-  submitted: Reading[]; claim: string; task: string; request: RequestTurn;
+  submitted: Reading[]; claim: string; task: string; supplied: boolean; request: RequestTurn;
 }) {
   const { db, work, policy, provider, submitted, claim } = input;
   const projectIds = input.projectIds.filter(id => !policy.projectId || id === policy.projectId);
-  const intent = classifyWork(input.task);
+  const scope = sourceScope(input.task, input.supplied);
+  const checkRepository = scope === "repository" || scope === "discovery";
   const meeting = /会议|例会|开会|沟通|讨论|评审|同步会|碰头|meeting/i.test(input.task);
-  const binding = intent !== "other" && policy.external ? await authorizedBinding(db, work, projectIds, policy) : null;
-  const log: Lookup = { tools: [], planner: "not_needed" };
+  const binding = checkRepository && policy.external ? await authorizedBinding(db, work, projectIds, policy) : null;
+  const log: Lookup = { scope, tools: [], planner: "not_needed" };
   const tools: ToolSet = {};
   let via: Trace["via"] = "model";
   let session: Session | undefined;
@@ -170,7 +190,7 @@ export async function investigate(input: {
       return section ? { at: section.at, excerpt: section.text.slice(0, 2000), clipped: status === "partial" } : { error: "材料或位置不在本次授权范围" };
     };
   const query = {
-    task: claim.slice(0, 2400), start: work.startAt, end: work.endAt, netSeconds: work.netSeconds,
+    scope, task: claim.slice(0, 2400), start: work.startAt, end: work.endAt, netSeconds: work.netSeconds,
     materials: submitted.map((m, i) => ({ material: i + 1, source: m.source, parts: m.parts.length, preview: m.parts[0]?.text.slice(0, 140) })),
   };
   try {
@@ -183,9 +203,8 @@ export async function investigate(input: {
   // Minimum coverage is enforced even if a provider declines a tool, repeats
   // it, or only returns a final answer. Reuse completed lookups across rounds.
   via = "required";
-  if ((intent === "code" || (intent === "unknown" && !submitted.some(m => !m.weak) && log.planner !== "complete")) &&
-      !log.github && tools.find_my_github_commits) await tools.find_my_github_commits({});
-  if (intent === "code" && policy.external && !binding)
+  if (!log.github && tools.find_my_github_commits) await tools.find_my_github_commits({});
+  if (scope === "repository" && policy.external && !binding)
     warnings.push("未能匹配本人已授权的唯一业务仓库，需管理员核对账号和项目绑定");
   if (tools.inspect_commit_changes && attempted.size < (session?.index.commits.length ?? 0)) await tools.inspect_commit_changes({});
   if (tools.check_meeting_overlap && !log.calendar) await tools.check_meeting_overlap({});

@@ -453,7 +453,8 @@ export function registerReviewRoutes(
         .returning();
       const paused = await tx
         .update(cases)
-        .set({ state: "manual", lease: null, updatedAt: new Date(), reason: "策略已变更，转人工核验" })
+        .set({ state: "manual", lease: null, updatedAt: new Date(), reason: "策略已变更，转人工核验",
+          facts: sql`${cases.facts} - 'retryAt' - 'serviceIncident'` })
         .where(
           and(eq(cases.organizationId, a.organizationId), inArray(cases.state, ["queued", "running", "shadow"])),
         )
@@ -539,9 +540,9 @@ export function registerReviewRoutes(
             : q.filter === "returned"
               ? inArray(cases.state, ["returned", "appealed"])
               : q.filter === "queue"
-                ? inArray(cases.state, ["queued", "running"])
+                ? and(inArray(cases.state, ["queued", "running"]), sql`coalesce(${cases.facts}->>'serviceIncident','false') <> 'true'`)
                 : q.filter === "service"
-                  ? and(eq(cases.state, "manual"), sql`(${cases.facts}->>'serviceIncident')='true'`)
+                  ? and(inArray(cases.state, ["manual", "queued"]), sql`(${cases.facts}->>'serviceIncident')='true'`)
                   : q.filter === "manual"
                     ? and(inArray(cases.state, ["manual", "appealed", "shadow"]),
                       sql`coalesce(${cases.facts}->>'serviceIncident','false') <> 'true'`)

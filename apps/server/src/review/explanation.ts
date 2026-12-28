@@ -82,7 +82,7 @@ export function reviewSummary(input: {
     if (!outcome.trim()) parts.push("「" + plainReview(subject, 48) + "」的工作结果栏为空");
     else if (subject.trim() === outcome.trim()) parts.push("两栏填写了相同内容，已对照当次交付核验");
     if (!input.independent && !input.unread.length) {
-      const why = input.gaps.find(g => /识别文字|代码改动|已读取的网页|无独立来源/.test(g));
+      const why = input.gaps.find(g => /识别文字|截图行|代码改动|已读取的网页|无独立来源/.test(g));
       parts.push(why || "缺少独立材料，现有记录不足以确认「" + plainReview(subject, 48) + "」的实际产出");
     }
   }

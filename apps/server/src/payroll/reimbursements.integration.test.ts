@@ -463,10 +463,22 @@ it("keeps a gateway 504 out of employee corrections and backs off without approv
   await engine.tick();
   expect(calls).toBe(3);
   expect(await db.select().from(reviewCases)).toMatchObject([
-    { state: "manual", decision: null, attempts: 3, facts: { serviceIncident: true, retryAt: null } },
+    { state: "queued", decision: null, attempts: 3,
+      facts: { serviceIncident: true, retryAt: new Date(now + 300000).toISOString() } },
   ]);
   expect(await db.select().from(workSessions)).toMatchObject([{ approvalStatus: "pending_review" }]);
   expect(await db.select().from(notifications)).toHaveLength(0);
+  const retry = new ReviewEngine(db, reviewConfig(), fakeModel(() => { calls++; }), () => new Date(now));
+  now += 299999;
+  await retry.tick();
+  expect(calls).toBe(3);
+  now++;
+  await Promise.all([retry.tick(), retry.tick()]);
+  expect(calls).toBe(5);
+  expect(await db.select().from(reviewCases)).toMatchObject([
+    { state: "returned", decision: "returned", attempts: 4, facts: { serviceIncident: false, retryAt: null } },
+  ]);
+  expect(await db.select().from(notifications)).toHaveLength(1);
 });
 it("falls back on fabricated citations and on a hard budget, without writing any decision",async()=>{
   const fx=await fixture(),{db,employee,reviewer}=fx;
@@ -479,7 +491,7 @@ it("falls back on fabricated citations and on a hard budget, without writing any
   await submitWork(fx,7);await engine.tick();
   expect(calls).toHaveLength(1);
   const cases=await db.select().from(reviewCases);
-  expect(cases.every(c=>c.state==="manual")).toBe(true);
+  expect(cases.every(c=>c.state==="queued" && c.decision===null && !!(c.facts as {retryAt?: string}).retryAt)).toBe(true);
   expect(cases.some(c=>c.reason?.includes("预算"))).toBe(true);
   expect((await db.select().from(workSessions)).every(w=>w.approvalStatus==="pending_review")).toBe(true);
   expect(await db.select().from(notifications)).toHaveLength(0);
@@ -509,7 +521,7 @@ it.each([true, false])("repairs a malformed packet once without replaying eviden
   const usage = await db.select().from(reviewUsage);
   expect(usage.filter(t => t.purpose === "repair")).toHaveLength(1);
   expect(row).toMatchObject(success ? {state:"returned",attempts:1} :
-    {state:"manual",decision:null,attempts:1,facts:{serviceIncident:true}});
+    {state:"queued",decision:null,attempts:1,facts:{serviceIncident:true,retryAt:expect.any(String)}});
   if (!success) {
     expect(await db.select().from(notifications)).toHaveLength(0);
     expect(row?.reason).toContain("字段不符合");
@@ -771,3 +783,58 @@ it.each(["legacy", "citation", "schema"] as const)("rechecks %s once, follows to
     expect(await db.select().from(workSessions)).toMatchObject([{id:work!.id,approvalStatus:"approved"}]);
   } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
 }, 30000);
+
+it.each([0.98, 0.52])("uses the submitted screenshot without a repository and verifies both cited lines, OCR=%s", async score => {
+  const { db, employee, reviewer } = await fixture();
+  const { organizationId, membershipId } = employee;
+  await db.insert(reviewPolicies).values({ organizationId, membershipId:reviewer.membershipId, generation:1,
+    policy:{mode:"active", rollout:100, external:true, approve:true, requireResult:true, returnMissing:true} });
+  const [work] = await db.insert(workSessions).values({organizationId,membershipId,startAt:new Date("2026-09-08T04:00Z"),
+    endAt:new Date("2026-09-08T05:00Z"),timezone:"UTC",grossSeconds:3600,netSeconds:3600,source:"manual",
+    content:"订单搜索表单前端联调",result:"空输入提示已经显示",visibility:"management_only"}).returning();
+  await checkedDocument(db, employee, "work_session", work!.id, "界面联调截图");
+  const [proof] = await db.select().from(attachments);
+  const parts = ["订单搜索表单", "空输入提示已经显示"].map(text => ({ at: "image", text, score }));
+  await db.update(evidenceReadings).set({reading:{ id:proof!.id, version:proof!.version, source:"附件正文或识别结果",
+    weak:true, parts, fingerprint:digest(parts) }});
+  await new WorkSessionService(db).submit(employee,work!.id,work!.version);
+  const tools:string[] = [], scopes:string[] = [];
+  const model:typeof fetch = async (_url, init) => {
+    const packet = JSON.parse(String(init!.body));
+    if (packet.tools) {
+      tools.push(...packet.tools.map((t:{function:{name:string}}) => t.function.name));
+      return Response.json({choices:[{message:{tool_calls:[]}}]});
+    }
+    const parsed = JSON.parse(packet.messages[1].content);
+    scopes.push(parsed.facts.investigation.scope);
+    const content = JSON.stringify({...JSON.parse(indexedDecision(parsed,"supported","订单搜索表单出现了空输入提示")),
+      supports:["M1.1","M1.2"]});
+    return Response.json({choices:[{message:{content},finish_reason:"stop"}],usage:{prompt_tokens:50,completion_tokens:12}});
+  };
+  await new ReviewEngine(db,reviewConfig(),model,afterWindow).tick();
+  expect(tools).toContain("search_evidence");
+  expect(tools).not.toContain("find_my_github_commits");
+  expect(scopes).toEqual(["submitted","submitted"]);
+  const [event]=await db.select().from(reviewCases);
+  expect(event,JSON.stringify(event)).toMatchObject({state:score>0.9?"approved":"manual"});
+  expect(event!.reason).not.toMatch(/分支|GitHub/i);
+});
+
+it("does not restart after human approval during provider backoff", async () => {
+  const fx = await fixture(), { db, employee, reviewer } = fx;
+  await db.insert(reviewPolicies).values({ organizationId:employee.organizationId,membershipId:reviewer.membershipId,
+    generation:1,policy:{mode:"active",rollout:100,returnMissing:true,requireResult:true} });
+  const work=await submitWork(fx,7);
+  let now = +afterWindow();
+  const send=vi.fn(async()=>new Response(null,{status:503}));
+  const engine=new ReviewEngine(db,reviewConfig(),send,()=>new Date(now));
+  await engine.tick();
+  const [row]=await db.select().from(reviewCases);
+  expect(row!.state).toBe("queued");
+  const human:AuthContext={...reviewer,grants:[{permission:"work.review",scopeKind:"organization",scopeId:null}]};
+  await new ApprovalService(db).decide(human,row!.requestId!,"approved","人工已核实",{expectedVersion:work.version});
+  now+=86400000;
+  await engine.tick();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(await db.select().from(reviewCases)).toMatchObject([{state:"approved",facts:{automation:false,retryAt:null}}]);
+});

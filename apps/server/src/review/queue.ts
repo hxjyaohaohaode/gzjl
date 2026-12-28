@@ -1,4 +1,3 @@
-import { tenantRepository } from "./company-github.js";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import {
   approvalRequests as request,
@@ -11,8 +10,8 @@ import {
 import { reviewPolicySchema } from "@workbench/shared";
 import { enqueue, type ReviewCase, type Store } from "./lifecycle.js";
 
-// Restore skipped submissions. The tenant that enabled tool-based review also
-// gets one new pass for inconclusive automatic results or v7 protocol failures.
+// Restore skipped submissions. Recover only earlier protocol failures and
+// inconclusive automated passes on a still-pending, unchanged version.
 // Never reopen a decision, an appeal, or an explicit human hand-off.
 export async function reconcilePending(db: Store, now: Date) {
   const policies = await db.select().from(reviewPolicies)
@@ -30,14 +29,11 @@ export async function reconcilePending(db: Store, now: Date) {
         or ${c.reason} in ('策略已变更，转人工核验','审核策略已变更','模型未返回完整的结构化核验结果，转人工复核',
           '模型未启用，请人工核验','核验超时，转人工复核'))
     ))`;
-    let upgrade = false;
-    if (parsed.data.mode === "active" && parsed.data.external) {
-      try { upgrade = !!tenantRepository(org); } catch { /* Unusable installation: no backlog mutation. */ }
-    }
+    const upgrade = parsed.data.mode === "active";
     const previous = sql`(${c.state} = 'manual' and ${c.generation} = ${generation}
       and ((${c.facts}->>'prompt'='review-v7-explained' and ${c.decision} is null
             and (${c.reason}='引用位置、主张或材料覆盖无法核实' or ${c.facts}->>'serviceIncident'='true'))
-        or (${c.decision} = 'manual' and ${c.facts}->>'prompt' in ('review-v5-work-history','review-v6-tools'))
+        or (${c.decision} = 'manual' and ${c.kind} = 'work_session' and ${c.facts}->>'prompt' in ('review-v5-work-history','review-v6-tools','review-v7-explained'))
         or (${c.decision} is null and ${c.facts}->>'prompt'='review-v6-tools'
           and (${c.reason} like '%HTTP 50%' or ${c.reason} like '%连接超时%' or ${c.reason} like '%结构化核验%' or ${c.reason} like '%引用位置%')))
       and ${c.attempts} > 0 and ${c.lease} is null
@@ -57,7 +53,7 @@ export async function reconcilePending(db: Store, now: Date) {
         state: "queued", generation, attempts: 0, reason: null, lease: null, updatedAt: now,
         eligibleAt: new Date(+submitted + delayMinutes * 60000),
         decision: null, findings: [],
-        facts: { ...next, submittedAt: submitted.toISOString(), resumed: {
+        facts: { ...next, retryAt: null, serviceIncident: false, submittedAt: submitted.toISOString(), resumed: {
           generation: row.generation, attempts: row.attempts, reason: row.reason, at: now.toISOString(),
         } },
       }).where(and(eq(c.id, row.id), eq(c.state, "manual"), eq(c.generation, row.generation), recheck ? previous : isNull(c.decision)));
@@ -85,7 +81,9 @@ export async function reconcilePending(db: Store, now: Date) {
     const bills = await db.select({ item: expense, row: c }).from(expense)
       .leftJoin(c, and(eq(c.organizationId, org), eq(c.kind, "reimbursement"), eq(c.entityId, expense.id), eq(c.version, expense.version)))
       .where(and(eq(expense.organizationId, org), eq(expense.status, "pending"),
-        sql`${expense.submittedAt} is not null`, missing))
+        sql`${expense.submittedAt} is not null`, upgrade
+          ? sql`(${missing} or (${previous} and ${c.membershipId} = ${expense.membershipId} and ${c.decision} is null))`
+          : missing))
       .orderBy(asc(expense.submittedAt), asc(expense.id)).limit(20)
       .for("update", { of: expense, skipLocked: true });
     for (const { item, row } of bills) {

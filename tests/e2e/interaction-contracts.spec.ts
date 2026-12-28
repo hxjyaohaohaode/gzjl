@@ -81,8 +81,13 @@ test("project live refresh preserves drafts and saves dates in organization time
   await expect(page.getByText("该节点已有较新版本。", { exact: false })).toBeVisible();
   await expect(page.getByLabel("标题", { exact: true })).toHaveValue("本地未保存草稿");
   await expect(page.getByRole("button", { name: "保存节点版本" })).toBeDisabled();
+  const reload = page.getByRole("button", { name: "重新加载内容" });
+  await expect(reload).toBeInViewport();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await reload.click();
+  await expect(page.getByLabel("标题", { exact: true })).toHaveValue("本地未保存草稿");
   page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "重新加载内容" }).click();
+  await reload.click();
   await expect(page.getByLabel("标题", { exact: true })).toHaveValue("其他端的新版本");
   await page.getByLabel("标题", { exact: true }).fill("核对后保存");
   await page.getByLabel("截止时间", { exact: true }).fill("2026-09-22T18:00");

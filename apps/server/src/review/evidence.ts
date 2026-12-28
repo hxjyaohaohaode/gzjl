@@ -111,6 +111,11 @@ async function publicPage(url: URL, org: string, hosts: string[]) {
       },
       (res) => {
         const mime = (res.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+        if (res.statusCode === 408 || res.statusCode === 429 || (res.statusCode ?? 0) >= 500) {
+          res.destroy();
+          no(Object.assign(new Error("站点暂时不可用"), { retryable: true }));
+          return;
+        }
         if (
           res.statusCode !== 200 ||
           res.headers["content-range"] ||
