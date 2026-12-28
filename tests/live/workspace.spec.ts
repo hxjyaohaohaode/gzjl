@@ -145,7 +145,15 @@ test("real API, database and file bytes connect the employee and management work
     const secondProject = await call(owner.request, "POST", "/api/projects", { key: "Q" + suffix, name: "第二项目" + suffix });
     const secondNode = (await call(owner.request, "POST", "/api/projects/" + secondProject.project.id + "/nodes", { branchId: secondProject.branch.id, parentId: secondProject.root.id, title: "跨项目同步验收", type: "task", progressMode: "manual", sortOrder: 1 })).node;
     await call(employee.request, "POST", "/api/projects/" + secondProject.project.id + "/members/self", {});
-    await loadEmployee("/work");
+    // Joining a project broadcasts a refresh. Navigate like a member instead
+    // of unloading the old document while that refresh is arriving in WebKit.
+    await employee.bringToFront();
+    const closeDetails = employee.getByRole("button", { name: "关闭节点详情", exact: true });
+    if (await closeDetails.isVisible()) {
+      await employee.keyboard.press("Escape");
+      await expect(closeDetails).toBeHidden();
+    }
+    await visitWorkspaceRoute(employee, "/work");
     await employee.getByRole("button", { name: "手工录入" }).click();
     await wizardStep(employee, 1);
     await employee.getByLabel("工作内容").fill(`真实验收交付${suffix}`);

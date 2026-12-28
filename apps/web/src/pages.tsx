@@ -3,7 +3,7 @@ import { StreamingReply } from "./streaming-reply.js";
 import { createPortal } from "react-dom";
 import { ListRestart, MessageCirclePlus, Ellipsis } from "lucide-react";
 import { useChatToolbar } from "./use-chat-toolbar.js";
-import { submissionLabel } from "./review-utils.js";
+import { processingLabel, submissionLabel } from "./review-utils.js";
 import { ReviewCenter,ReviewSettings,WorkHint,WorkloadPanel,type Workload } from "./review-center.js";
 import { useTopics } from "./review-utils.js";
 import { Planner,History } from "./assistant.js";
@@ -6992,6 +6992,9 @@ interface ApprovalItem {
   reviewRound?: number | null;
   reviewOrigin?: string | null;
   reviewState?: string | null;
+  reviewEligibleAt?: string | null;
+  reviewRetryAt?: string | null;
+  reviewIncident?: boolean;
   previousReason?: string | null;
   changedFields?: string[];
   displayName?: string;
@@ -7185,7 +7188,7 @@ export function ApprovalsPage() {
                     </div>
                     <div className="review-submission-line">
                       <strong>{submissionLabel(item.reviewRound, item.reviewOrigin, item.previousReason)}</strong>
-                      {item.reviewState === "manual" && <span>待人工复核</span>}
+                      {item.reviewState && <span>{processingLabel(item.reviewState, item.reviewEligibleAt, item.reviewRetryAt, item.reviewIncident)}</span>}
                       {!!item.changedFields?.length && <span>已改 {item.changedFields.join("、")}</span>}
                     </div>
                     {item.previousReason && <p className="review-last-reason">上次处理 · {item.previousReason}</p>}

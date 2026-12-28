@@ -6869,7 +6869,8 @@ test("password recovery sends a six-digit email code and confirms a new password
   });
   await page.goto("/login");
   await page.getByRole("link", { name: "忘记密码？" }).click();
-  await page.getByLabel("邮箱或手机号", { exact: true }).fill(email);
+  await expect(page.getByRole("heading", { name: "重置密码", exact: true })).toBeVisible();
+  await page.getByLabel("邮箱或手机号", { exact: true }).and(page.locator('input[name="identifier"]')).fill(email);
   await page.getByRole("button", { name: "发送验证码", exact: true }).click();
   await expect(page.getByRole("button", { name: /秒后可重发/ })).toBeDisabled();
   await page.getByPlaceholder("6 位数字").fill("012345");

@@ -15,7 +15,7 @@ import { zonedInputToDate, getOrganizationTimezone } from "./timezone.js";
 import { WorkspaceDialog } from "./reference-primitives.js";
 import { ReadOnlyEvidenceList } from "./pages.js";
 
-import { duration, submissionLabel } from "./review-utils.js";
+import { duration, processingLabel, submissionLabel } from "./review-utils.js";
 const date = (time: string) =>
   new Date(time).toLocaleString("zh-CN", {
     timeZone: getOrganizationTimezone(),
@@ -159,6 +159,9 @@ type Row = {
     secondary?: string;
     automation?: boolean;
     repeated?: boolean;
+    serviceIncident?: boolean;
+    retryAt?: string;
+    analysis?: { pass: string; claim: string; explanation: string; nextStep?: string }[];
     investigation?: Investigation;
     upgraded?: boolean;
     evidenceLog?: { source: string; status: string; locations?: string[]; reason?: string }[];
@@ -237,13 +240,13 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
               <time>{exactTime(r.reviewStartedAt)}</time>
             </span>
           )}
-          {r.reviewFinishedAt && (
+          {r.reviewFinishedAt && !r.facts.serviceIncident && r.state !== "queued" && (
             <span>
               AI 完成核验 <time>{exactTime(r.reviewFinishedAt)}</time>
             </span>
           )}
           {r.state === "queued" ? (
-            <span>{r.attempts ? "等待重新核验" : "到时仍待审才交给 AI"}</span>
+            <span>{r.facts.retryAt ? "下次重试 " + exactTime(r.facts.retryAt) : processingLabel(r.state, r.eligibleAt)}</span>
           ) : r.state === "running" ? (
             <span>正在核验材料</span>
           ) : r.handledAt &&
@@ -257,7 +260,19 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
           )}
         </div>
       )}
-      {r.reason && <p>{r.reason}</p>}
+      {r.reason && <p role="status">{r.reason}</p>}
+      {r.facts.analysis?.length ? (
+        <details className="rv-evaluation">
+          <summary>查看 AI 逐轮判断</summary>
+          {r.facts.analysis.map((v, index) => (
+            <section key={index}>
+              <strong>{v.pass === "primary" ? "初核" : "独立复查"} · {v.claim}</strong>
+              <p>{v.explanation}</p>
+              {v.nextStep && <p>建议核对 · {v.nextStep}</p>}
+            </section>
+          ))}
+        </details>
+      ) : null}
       {r.facts.priorReturn && (
         <p>
           原{r.facts.priorReturn.automatic ? "自动" : ""}退回依据 · {r.facts.priorReturn.reason}
@@ -307,7 +322,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
           ))}
         </ul>
       ) : null}
-      {r.facts.gaps?.length ? (
+      {r.facts.gaps?.length && !r.facts.analysis?.length ? (
         <ul className="review-actions">
           {r.facts.gaps.map((gap, i) => (
             <li key={i}>{gap}</li>
@@ -537,14 +552,17 @@ export function ReviewCenter({
   const [page, setPage] = useState(0),
     [search, setSearch] = useState(""),
     [history, setHistory] = useState("history");
+  const [lane, setLane] = useState("manual");
+  const selection = filter === "manual" ? lane : filter === "history" ? history : filter;
   const query = useQuery({
-    queryKey: ["review-cases", mine, filter, page, entity, history],
+    queryKey: ["review-cases", mine, selection, page, entity],
+    refetchInterval: selection === "queue" || selection === "active" ? 30000 : false,
     queryFn: () =>
       api<{ items: Row[]; more: boolean }>(
         "/api/review/cases?mine=" +
           Number(mine) +
           "&filter=" +
-          (filter === "history" ? history : filter) +
+          selection +
           "&offset=" +
           page * 50 +
           (entity ? "&entity=" + entity : ""),
@@ -562,6 +580,14 @@ export function ReviewCenter({
   </p>;
   return (
     <section className="rv rv-list" aria-label="审核记录">
+      {!mine && !entity && filter === "manual" && (
+        <div className="rv-lanes" role="group" aria-label="审核进度">
+          {Object.entries({ manual: "需要人工", queue: "等待与核验", service: "服务异常" }).map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={lane === key}
+              onClick={() => { setLane(key); setPage(0); setExpanded(new Set()); setSearch(""); }}>{label}</button>
+          ))}
+        </div>
+      )}
       {!mine && !entity && (
         <div className="rv-line">
           <input
@@ -623,16 +649,17 @@ export function ReviewCenter({
                 {r.facts.previousReason && <small>上次处理 · {r.facts.previousReason}</small>}
                 <small>
                   {r.state === "queued" && r.eligibleAt
-                    ? "第 " + r.round + " 轮 · " + date(r.eligibleAt) + " 后 AI 接手待审项"
+                    ? r.facts.retryAt ? "自动重试时间 " + exactTime(r.facts.retryAt)
+                      : "人工优先至 " + exactTime(r.eligibleAt)
                     : r.reason || "第 " + r.round + " 轮 · " + date(r.originalAt)}
                 </small>
               </span>
               <em data-state={r.state}>
-                {!mine && filter === "manual" ? (expanded.has(r.id) ? "收起复核" : "立即复核") : r.facts.automation && r.state === "approved"
+                {!mine && selection === "manual" ? (expanded.has(r.id) ? "收起复核" : "立即复核") : r.facts.automation && r.state === "approved"
                   ? "自动通过"
                   : r.facts.automation && r.state === "returned"
                     ? "自动退回"
-                    : (states[r.state] ?? r.state)}
+                    : (processingLabel(r.state, r.eligibleAt, r.facts.retryAt, r.facts.serviceIncident) || states[r.state] || r.state)}
               </em>
             </summary>
             {(expanded.has(r.id) || (!!entity && filter !== "history")) && (

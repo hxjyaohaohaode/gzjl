@@ -476,7 +476,7 @@ export function registerReviewRoutes(
         .object({
           mine: z.enum(["1", "0"]).default("0"),
           entity: z.uuid().optional(),
-          filter: z.enum(["active", "returned", "manual", "history", "automatic"]).default("active"),
+          filter: z.enum(["active", "returned", "manual", "queue", "service", "history", "automatic"]).default("active"),
           offset: z.coerce.number().int().min(0).default(0),
         })
         .parse(req.query);
@@ -523,7 +523,7 @@ export function registerReviewRoutes(
           mine ? eq(cases.membershipId, a.membershipId) : and(ne(cases.membershipId, a.membershipId), manager),
           q.entity ? eq(cases.entityId, q.entity) : undefined,
           // Never surface an old round as a second actionable application.
-          ["active", "manual", "returned"].includes(q.filter)
+          ["active", "manual", "queue", "service", "returned"].includes(q.filter)
             ? and(
                 sql`not exists (select 1 from review_cases newer where newer.organization_id=${cases.organizationId}
                   and newer.kind=${cases.kind} and newer.entity_id=${cases.entityId} and newer.version>${cases.version})`,
@@ -538,8 +538,13 @@ export function registerReviewRoutes(
             ? inArray(cases.state, ["running", "queued", "manual", "shadow", "appealed", "returned"])
             : q.filter === "returned"
               ? inArray(cases.state, ["returned", "appealed"])
-              : q.filter === "manual"
-                ? inArray(cases.state, ["manual", "appealed", "shadow", "queued", "running"])
+              : q.filter === "queue"
+                ? inArray(cases.state, ["queued", "running"])
+                : q.filter === "service"
+                  ? and(eq(cases.state, "manual"), sql`(${cases.facts}->>'serviceIncident')='true'`)
+                  : q.filter === "manual"
+                    ? and(inArray(cases.state, ["manual", "appealed", "shadow"]),
+                      sql`coalesce(${cases.facts}->>'serviceIncident','false') <> 'true'`)
                 : q.filter === "automatic"
                   ? sql`(${cases.facts}->>'automation'='true' or ${cases.facts}->'priorReturn'->>'automatic'='true')`
                   : undefined,
@@ -601,6 +606,9 @@ export function registerReviewRoutes(
             timeline: facts.timeline,
             historyCoverage: facts.historyCoverage,
             ...(!mine && facts.comparable ? { comparable: facts.comparable } : {}),
+            analysis: facts.analysis,
+            serviceIncident: facts.serviceIncident,
+            retryAt: facts.retryAt,
             evidenceLog: facts.evidenceLog,
             investigation: facts.investigation,
             upgraded: !!facts.previousAssessment,

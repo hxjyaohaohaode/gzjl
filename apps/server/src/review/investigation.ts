@@ -185,7 +185,7 @@ export async function investigate(input: {
       }));
       reading = {
         id: randomUUID(), version: work.version, source: "github.com", parts,
-        weak: !gh.complete || !rows.every(d => d.strong),
+        weak: !gh.complete || !rows.every(d => d.strong || d.corroborated),
         fingerprint: digest([scopeKey, work.startAt, work.endAt, parts]),
       };
       confirm = async () => {

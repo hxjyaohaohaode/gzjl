@@ -151,7 +151,11 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
   const reviewed = complete && checks.total_count === checks.check_runs.length;
   const strong = reviewed && !merge && entry.committedInWindow && passed > 0 && passed === checks.total_count &&
     metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
-  return { ...entry, ...metrics, passed, checks: checks.total_count, merge, reviewed, strong };
+  // A repository with no check runs can still corroborate a concrete change.
+  // This is weaker than passing CI and requires independent adjudication.
+  const corroborated = reviewed && !merge && entry.committedInWindow && checks.total_count === 0 &&
+    metrics.matches.length > 0 && metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
+  return { ...entry, ...metrics, passed, checks: checks.total_count, merge, reviewed, strong, corroborated };
 }
 export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
 
