@@ -63,6 +63,9 @@ it("reopens new original locations only once and never tries to erase an explici
     {...uncertain,checks:[{...uncertain.checks[0]!,status:"contradicts" as const}]}])
     expect(focusEvidence([material],[[uncertain],[other]],"课程切换")).toBeUndefined();
   expect(focusEvidence([material],[[parse(example)],[parse(example)]],"课程切换")).toBeUndefined();
+  const unbound = { ...parse(example), checks:parse(example).checks.slice(0,1) };
+  expect(focusEvidence([material],[[unbound],[unbound]],"课程切换",()=>false)?.tasks).toEqual(["T1","T2"]);
+  expect(focusEvidence([material],[[unbound],[unbound]],"课程切换",()=>true)).toBeUndefined();
 });
 
 it("coalesces adjacent short log records without dropping data or mixing files, OCR or redactions", () => {

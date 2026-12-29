@@ -67,17 +67,22 @@ function words(text: string) {
 
 // Identify previously uncited places to re-open. A search hit is a locator,
 // never a vote. Do not use prior model explanations as system instructions.
-export function focusEvidence(readings: Reading[], passes: Result[][], subject: string) {
+export function focusEvidence(readings: Reading[], passes: Result[][], subject: string,
+  verified?: (check: Result["checks"][number]) => boolean) {
   if (passes.length !== 2 || passes.some(pass => !pass.length)) return;
   const decisions = passes.flat();
   if (decisions.some(r => r.gap === "dispute" || r.decision === "missing_result" || r.workload === "conflict" ||
       r.checks.some(check => check.status === "contradicts") || r.tasks?.some(t => t.status === "contradicts"))) return;
+  // Two positive opinions can still rely on the same self-report. Reopen
+  // uncited primary material for that specific task without changing its vote.
+  const needsSource = (t: NonNullable<Result["tasks"]>[number]) => t.status === "unknown" ||
+    (!!verified && t.status === "supports" && !t.checks.some(c => c.status === "supports" && verified(c)));
   const uncertain = decisions.filter(r => r.decision === "uncertain" || r.workload === "uncertain" ||
-    r.tasks?.some(t => t.status === "unknown"));
+    r.tasks?.some(needsSource));
   if (!uncertain.length) return;
   const terms = words(subject + " " + uncertain.map(v => v.nextStep).join(" "));
   const seen = new Set(decisions.flatMap(v => v.checks.map(check => check.id + ":" + check.at)));
-  const refs = new Set(uncertain.flatMap(r => r.tasks?.filter(t => t.status === "unknown").map(t => t.ref) ?? []));
+  const refs = new Set(uncertain.flatMap(r => r.tasks?.filter(needsSource).map(t => t.ref) ?? []));
   const hits = readings.flatMap((r,i) => {
     if (r.source === "申报正文" || r.source === "本人提供的文字") return [];
     return r.parts.flatMap((p,j) => {
@@ -91,5 +96,5 @@ export function focusEvidence(readings: Reading[], passes: Result[][], subject: 
   }).sort((a,b) => b.score-a.score || a.material-b.material).slice(0,16);
   if (!hits.length) return;
   return { tasks:[...refs], locations:hits.map(({material,at}) => ({ material, at })),
-    instructions:"重点回查这些此前未引用的原件位置，逐项验证是否真有交付缺口、与投入不符或实际反证。不能把定位提示当证据。区分本地实现、用例改动、真实执行和上线，未申报的阶段不要求验收。" };
+    instructions:"逐项回查未引用的原件位置。每项都要找能直接核对该任务的原件。本人自述或汇总不能独立作证。查到对应改动时将其具体片段关联到该任务，找不到就指出缺哪步。定位提示本身不是证据。区分实现、执行和上线，未申报的阶段不要求验收。" };
 }

@@ -732,8 +732,13 @@ export class ReviewEngine {
     let second = first.length && needsIndependentPass
       ? await this.inspect(c, p, provider, claim, context, readings, progress, true)
       : [];
+    const eligible = gh?.commits.filter(c => c.strong || c.corroborated)
+      .map(c => "GitHub 提交 " + c.sha.slice(0,12)) ?? [];
+    const eligibleCheck = (check: Result["checks"][number]) => check.id !== discovery?.id ||
+      check.status !== "supports" || eligible.some(where => check.at.startsWith(where));
     const focusedCheck = work && !hard && !missing && !transient && first.length === 1 && second.length === 1
-      ? focusEvidence(readings, [first, second], claim) : undefined;
+      ? focusEvidence(readings, [first, second], claim, verifiedCode && eligible.length
+        ? check => eligibleCheck(check) && readings.some(r => r.id === check.id && !r.weak) : undefined) : undefined;
     const priorReadings = focusedCheck ? [...first, ...second].map(r => ({
       decision:r.decision, gap:r.gap, workload:r.workload, reason:plainReview(r.explanation,240),
       checks:r.checks.map(v => ({ at:plainReview(v.at,80), status:v.status, quoteHash:digest(v.quote) })),
@@ -772,10 +777,6 @@ export class ReviewEngine {
     // A verified change elsewhere in the project must not lend its authority
     // to a merge, a generated file or another SHA cited by the model.
     if (discovery && gh && independent.has(discovery.id)) {
-      const eligible = gh.commits.filter(c => c.strong || c.corroborated)
-        .map(c => "GitHub 提交 " + c.sha.slice(0,12));
-      const eligibleCheck = (check: Result["checks"][number]) => check.id !== discovery.id ||
-        check.status !== "supports" || eligible.some(where => check.at.startsWith(where));
       // Restrict each task separately. Retain the full original for the audit log.
       passes = observed.map(pass => pass.map(r => ({
         ...r, checks: r.checks.filter(eligibleCheck),
@@ -815,8 +816,14 @@ export class ReviewEngine {
     }
     if (!missing && work && !anchored && independent.size)
       gaps.push("已定位的内容没有同时说明本次操作和实际结果，请核对本轮验证到哪一步");
-    if (work && !passes.every(pass => coveredTasks(tasks, pass, independent)))
-      gaps.push("部分工作还未核实，请查看分项核对中的具体差异");
+    if (work && !passes.every(pass => coveredTasks(tasks, pass, independent))) {
+      const item = tasks.find(t => passes.some(pass => !coveredTasks([t],pass,independent)));
+      const subject = item && plainReview(safeText(item.text),42);
+      const conflict = all.some(r => r.tasks?.some(t => t.status === "contradicts"));
+      gaps.push(conflict ? "两轮核对发现相反证据，请先核对原件版本和时间" :
+        (subject ? "「" + subject + "」这项" : "这项") +
+        "任务未在两轮中都找到能独立印证的原件。请先核对已有材料中与该项直接对应的操作和结果，无需整单重交");
+    }
     if (work && thin && !other)
       gaps.push("本次申报 " + durationLabel(work.netSeconds) + "，已核对的改动时间点不足以单独说明整段投入");
     if (work && !missing && !anchored && !tasks.length && !work.result.replace(/https?:\/\/\S+/gi, "").trim())
