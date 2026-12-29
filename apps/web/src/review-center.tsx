@@ -242,6 +242,24 @@ function decisionText(row: Row) {
   return keep.join("。") || "旧版记录的时间请以本单复算为准。";
 }
 
+function reviewQuestion(row: Row) {
+  return row.focus?.question.replace(/[。；，、\s]+」/gu, "」");
+}
+
+// The closed card describes this version only. Previous decisions belong
+// beside the field-by-field comparison, never above the current finding.
+function reviewHeadline(row: Row) {
+  if (row.state === "queued" && row.eligibleAt) {
+    return row.facts.retryAt
+      ? "下次重试 " + exactTime(row.facts.retryAt) + " · " + (row.reason || "系统将自动重试")
+      : "人工优先至 " + exactTime(row.eligibleAt);
+  }
+  const current = (row.state === "manual" && reviewQuestion(row)) || decisionText(row);
+  if (!current) return "第 " + row.round + " 轮 · " + date(row.originalAt);
+  const chars = Array.from(current);
+  return chars.length > 82 ? chars.slice(0, 80).join("") + "…" : current;
+}
+
 function AssessmentDetails({ row }: {row:Row}) {
   const f = row.facts;
   const latest = hasLocatedFindings(f);
@@ -338,8 +356,8 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
         <strong>{r.facts.serviceIncident ? "系统将在稍后重试" : returned ? "退回原因与补法" :
           r.state === "approved" ? "通过依据" : r.state === "manual" ? "需要核对" : "处理说明"}</strong>
         {r.focus && r.state === "manual" ? <>
-          <p>{r.focus.question}</p>
-          <p><strong>已核实</strong>{" "}{r.focus.verified}</p>
+          <p>{reviewQuestion(r)}</p>
+          <p><strong>核对结果</strong>{" "}{r.focus.verified}</p>
           <p><strong>审批人下一步</strong>{" "}{r.focus.action}</p>
           <details><summary>查看原始核对意见</summary><p>{verdict}</p></details>
         </> : <p>{split < 0 ? verdict : verdict.slice(0, split)}</p>}
@@ -400,7 +418,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
           ))}
         </details>
       )}
-      {r.round > 1 && (
+      {(r.round > 1 || r.facts.previousReason) && (
         <details>
           <summary>与上一轮比较 · {r.facts.changes?.length ?? 0} 项变化</summary>
           {r.facts.previousReason && <p>上一轮 · {r.facts.previousReason}</p>}
@@ -756,13 +774,7 @@ export function ReviewCenter({
                     : r.title + " · " + r.amount + " " + r.currency}
                 </b>
                 <small className="review-origin">{submissionLabel(r.round, r.facts.origin, r.facts.previousReason)}{r.facts.changes?.length ? " · 已改 " + r.facts.changes.map(c => c.field).join("、") : ""}</small>
-                {r.facts.previousReason && <small>上次处理 · {r.facts.previousReason}</small>}
-                <small>
-                  {r.state === "queued" && r.eligibleAt
-                    ? r.facts.retryAt ? (r.reason || "") + " 下次重试 " + exactTime(r.facts.retryAt)
-                      : "人工优先至 " + exactTime(r.eligibleAt)
-                    : decisionText(r) || "第 " + r.round + " 轮 · " + date(r.originalAt)}
-                </small>
+                <small>{reviewHeadline(r)}</small>
               </span>
               <em data-state={r.state}>
                 {!mine && selection === "manual" ? (expanded.has(r.id) ? "收起复核" : "立即复核") : r.facts.automation && r.state === "approved"

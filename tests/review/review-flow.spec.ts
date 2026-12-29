@@ -338,7 +338,10 @@ test("return, amend the original and approve from the same manual queue with no 
     expect(recheck.items).toHaveLength(0);
     await expect(row).toHaveCount(1,{timeout:18000});
     await expect(row).toContainText("退回后补交");
+    await expect(row.locator("summary").first()).not.toContainText("上次处理");
     await row.locator("summary").first().click();
+    await expect(row.getByText(/与上一轮比较/)).toBeVisible();
+    await expect(row).toContainText("上一轮 · 请补充比对结果并标注修订处");
     await page.screenshot({path:info.outputPath("manual-approval.png")});
     await row.getByRole("button",{name:"复核通过"}).click();
     await page.getByRole("button",{name:"确认通过",exact:true}).click();
