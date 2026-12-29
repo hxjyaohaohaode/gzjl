@@ -6503,13 +6503,20 @@ test("resilience: sending an AI turn preserves edits and drafts in another conve
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect.poll(() => sent).toBe(true);
   await question.fill("第一对话里继续写的新草稿");
+  // Native input can already be in flight when the router commits. The
+  // transcript may reset but the keyboard's target must survive the switch.
+  const editor = await question.evaluateHandle((node) => node);
   await page.getByRole("button", { name: "新建对话", exact: true }).click();
   await question.fill("第二对话尚未发送的草稿");
   release();
   await expect(page.getByRole("button", { name: "发送", exact: true })).toBeEnabled();
   await expect(question).toHaveValue("第二对话尚未发送的草稿");
+  expect(await question.evaluate((node, original) => node === original, editor)).toBe(true);
   await page.goBack();
   await expect(question).toHaveValue("第一对话里继续写的新草稿");
+  await page.goForward();
+  await expect(question).toHaveValue("第二对话尚未发送的草稿");
+  await editor.dispose();
 });
 
 test("resilience: page Copilot keeps text typed while a previous request is submitting", async ({ page }) => {

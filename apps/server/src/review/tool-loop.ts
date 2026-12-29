@@ -6,6 +6,7 @@ const descriptions = {
   inspect_commit_changes: "逐项查已找到的提交、改动文件、测试与检查状态。可选择本轮返回的某一个完整 SHA 深入核对，留空查全部。",
   list_changed_files: "按已核实提交的完整 SHA 和页码查看逐文件统计。每页 25 项，从 1 开始，不传输源码。",
   check_project_activity: "核对本单关联项目中申报人当时的操作记录，不能用作精确计时。",
+  check_project_releases: "核对明确提交仓库在申报时段内的发布成功回执。它只能证明项目发布，不能单独证明操作者、具体功能或工时。",
   check_meeting_overlap: "查询本人申报时段内的日历安排，不代表实际参加或产出。",
   search_evidence: "在本单已联网读取的授权网页、腾讯文档、附件原文和截图识别文字中检索关键词，返回材料编号、位置和上下文。不要传链接、密钥或人名。",
   read_evidence_section: "按当前材料编号和段落编号重新查看原文。仅可读本单已授权的片段。",

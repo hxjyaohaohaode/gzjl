@@ -11982,7 +11982,7 @@ export function AiPage({ me, view = "chat" }: { me: Me; view?: "chat" | "reports
 </aside>}
           <section className="min-w-0">
             {view === "chat" && (
-              <AiChatViewport key={scope + "/" + conversationId + "/" + older} composer={(jump) => (
+              <AiChatViewport threadKey={scope + "/" + conversationId + "/" + older} composer={(jump) => (
                 <form
                   className="ai-chat-compose"
                   onSubmit={(event) => {

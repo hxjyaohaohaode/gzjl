@@ -1,4 +1,5 @@
 import { memberUsage } from "./member-usage.js";
+import { reviewFocus } from "./review-focus.js";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { ServerConfig } from "../config.js";
@@ -599,6 +600,8 @@ export function registerReviewRoutes(
           attempts: c.attempts,
           changed: !!facts.legacy || current !== (facts.resolvedVersion ?? version),
           findings: mine ? undefined : findings,
+          focus: kind === "work_session" && state === "manual" && decision === "manual" &&
+            current === version && !facts.legacy ? reviewFocus(facts, findings) : undefined,
           facts: {
             origin: facts.origin,
             submission: facts.submission,

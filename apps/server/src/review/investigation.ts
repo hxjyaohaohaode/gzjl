@@ -1,4 +1,5 @@
 import { reportMatches, submittedReport } from "./submitted-report.js";
+import { claimsRelease, releaseReading, verifiedReleases, type ReleaseTrace } from "./release-evidence.js";
 import { commitExcerpts } from "./focused-evidence.js";
 import { linkedClaim } from "./corroboration.js";
 import { submittedGitMarkers, submittedUrls } from "./submitted-references.js";
@@ -20,6 +21,7 @@ type Session = Awaited<ReturnType<typeof openReadOnlyRepository>>;
 type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; tools: Trace[]; planner: string; calendar?: { count: number; overlapMinutes: number; partial: boolean; notes?: number; related?: number; resultMatches?: number };
   activity?: { type: string; at: string; subject: string; action: string; version: number | null }[];
   repositories?: string[];
+  releases?: ReleaseTrace;
   github?: {
     pace?: CodeTimeline;
     report?: ReturnType<typeof reportMatches> | undefined;
@@ -228,6 +230,24 @@ export async function investigate(input: {
     };
     return { count: commits.length, complete, branchCount, headsRead, commits: commits.slice(0, 20).map(({ sha, title, committed }) => ({ sha, title, committed })) };
   };
+  // Only a single, explicit, currently authorized repository can opt in.
+  // Neither an OCR result, a default coding project nor a branch guess can.
+  if (binding && binding.repositoryId && selected.length === 1 && bindings.length === 1 &&
+      selected[0] === binding.repo.toLowerCase() && claimsRelease(work.content + "\n" + work.result)) {
+    tools.check_project_releases = async () => {
+      if (log.releases) return log.releases;
+      if (!log.github) await tools.find_my_github_commits!({});
+      if (!repositories.has(binding.repo)) {
+        log.tools.push({ tool:"check_project_releases", via, status:"error" });
+        return { unavailable:true };
+      }
+      const trace = await verifiedReleases(db,work,binding);
+      log.releases = trace;
+      log.tools.push({ tool:"check_project_releases", via, status:trace.partial ? "partial" :
+        trace.observed.length ? "ok" : "empty", count:trace.observed.length });
+      return trace;
+    };
+  }
   if (projectIds.length) tools.check_project_activity = async () => {
     const rows = await projectEvents(db, work, projectIds);
     log.activity = rows;
@@ -283,6 +303,8 @@ export async function investigate(input: {
   if (tools.inspect_commit_changes && attempted.size < (session?.index.commits.length ?? 0)) await tools.inspect_commit_changes({});
   if (tools.check_meeting_overlap && !log.calendar) await tools.check_meeting_overlap({});
   if (tools.check_project_activity && !log.activity) await tools.check_project_activity({});
+  if (tools.check_project_releases && !log.tools.some(t => t.tool === "check_project_releases"))
+    await tools.check_project_releases({});
 
   let reading: Reading | undefined;
   let scopeKey: string | undefined;
@@ -313,7 +335,18 @@ export async function investigate(input: {
     }
   }
   const activity = activityReading(work, log.activity ?? []);
-  return { log, reading, activity, scopeKey, confirm, warnings };
+  const release = releaseReading(work, log.releases);
+  if (binding && release) {
+    const confirmOrigin = confirm;
+    confirm = async () => {
+      await confirmOrigin?.();
+      const now = await authorizedBinding(db, work, projectIds, policy, binding.repo);
+      if (!now || now.project !== binding.project || now.repositoryId !== binding.repositoryId ||
+          releaseReading(work, await verifiedReleases(db,work,now))?.fingerprint !== release.fingerprint)
+        throw new MaterialUnavailable("项目授权或发布回执发生变化，请重新核对");
+    };
+  }
+  return { log, reading, activity, release, scopeKey, confirm, warnings };
 }
 
 export function activityReading(work: Work, rows: NonNullable<Lookup["activity"]>): Reading | undefined {

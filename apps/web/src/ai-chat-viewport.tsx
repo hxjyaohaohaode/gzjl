@@ -3,7 +3,8 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 /** One continuous reading surface, underneath the independently floating controls.
  * Only keep following an answer while the reader is at the end of the thread. */
-export function AiChatViewport({ children, composer }: {
+export function AiChatViewport({ threadKey, children, composer }: {
+  threadKey: string;
   children: ReactNode;
   composer: (jump: ReactNode) => ReactNode;
 }) {
@@ -20,6 +21,9 @@ export function AiChatViewport({ children, composer }: {
   };
 
   useLayoutEffect(() => {
+    // Reset the reading position, not the editor. Replacing the textarea
+    // during navigation can discard input already dispatched by a mobile IME.
+    pinned.current = true;
     const element = root.current!;
     const transcript = feed.current!;
     const controls = dock.current!;
@@ -67,7 +71,10 @@ export function AiChatViewport({ children, composer }: {
     // This also covers streaming deltas, expanding citations, delayed fonts and
     // the final replacement of a stream with the verified, formatted answer.
     const content = new ResizeObserver(() => {
-      if (pinned.current) transcript.scrollTop = transcript.scrollHeight;
+      if (pinned.current) {
+        transcript.scrollTop = transcript.scrollHeight;
+        setAway(false);
+      }
     });
     content.observe(messages.current!);
     measure();
@@ -87,10 +94,10 @@ export function AiChatViewport({ children, composer }: {
       screen?.removeEventListener("resize", schedule);
       screen?.removeEventListener("scroll", schedule);
     };
-  }, []);
+  }, [threadKey]);
 
   return <div className="ai-chat-viewport" ref={root}>
-    <div className="ai-chat-transcript" ref={feed} tabIndex={0} aria-label="对话内容" role="region" aria-live="polite"
+    <div key={threadKey} className="ai-chat-transcript" ref={feed} tabIndex={0} aria-label="对话内容" role="region" aria-live="polite"
       onScroll={({ currentTarget: node }) => {
         const distance = node.scrollHeight - node.scrollTop - node.clientHeight;
         pinned.current = distance < 40;

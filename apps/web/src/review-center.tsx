@@ -67,6 +67,7 @@ type Baseline = {
 };
 type Investigation = {
   planner: string;
+  releases?: { observed: string[]; partial: boolean };
   scope?: "submitted" | "repository" | "discovery" | "context";
   tools: { tool: string; via: "model" | "required"; status: string; count?: number }[];
   github?: {
@@ -82,6 +83,7 @@ type Investigation = {
   activity?: { type: string; at: string }[];
 };
 const toolNames: Record<string, string> = {
+  check_project_releases: "核对项目发布回执",
   list_changed_files: "核对具体文件", find_my_github_commits: "按本人账号查提交", inspect_commit_changes: "查文件与检查结果",
   check_project_activity: "查项目操作", check_meeting_overlap: "查日历重合",
   read_evidence_section: "回看材料原文", search_evidence: "检索网页和附件正文",
@@ -129,6 +131,9 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
           {!!gh.count && <small>提交跨分支去重。时间来自 Git 记录，文件数按提交累计，不能直接换算工时。</small>}
         </>
       )}
+      {!!data.releases?.observed.length && (
+        <p>项目发布核验通过{data.releases.partial ? "（部分记录）" : ""} · {data.releases.observed.map(exactTime).join("、")}。回执未标注个人贡献或具体功能。</p>
+      )}
       {data.calendar && <p>日历重合 {data.calendar.overlapMinutes} 分钟{data.calendar.partial && "（部分）"}，仅代表日程安排。</p>}
       {data.activity && <p>同期本人项目操作 {data.activity.length}{data.activity.length > 50 && "+"} 次</p>}
       {data.tools.map((step, i) => (
@@ -153,6 +158,7 @@ type Row = {
   state: string;
   reason: string;
   decision: string;
+  focus?: { verified: string; question: string; action: string };
   title: string;
   amount: string;
   currency: string;
@@ -331,8 +337,14 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
       {verdict && <div role="status" className="rv-verdict">
         <strong>{r.facts.serviceIncident ? "系统将在稍后重试" : returned ? "退回原因与补法" :
           r.state === "approved" ? "通过依据" : r.state === "manual" ? "需要核对" : "处理说明"}</strong>
-        <p>{split < 0 ? verdict : verdict.slice(0, split)}</p>
-        {split >= 0 && <p><strong>在原单补充</strong>{" "}{verdict.slice(split + marker.length)}</p>}
+        {r.focus && r.state === "manual" ? <>
+          <p>{r.focus.question}</p>
+          <p><strong>已核实</strong>{" "}{r.focus.verified}</p>
+          <p><strong>审批人下一步</strong>{" "}{r.focus.action}</p>
+          <details><summary>查看原始核对意见</summary><p>{verdict}</p></details>
+        </> : <p>{split < 0 ? verdict : verdict.slice(0, split)}</p>}
+        {split >= 0 && !(r.focus && r.state === "manual") &&
+          <p><strong>在原单补充</strong>{" "}{verdict.slice(split + marker.length)}</p>}
       </div>}
       {r.eligibleAt && (
         <div className="review-clock">

@@ -46,7 +46,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v13-source-checklist";
+export const promptVersion = "review-v14-release-context";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -110,6 +110,12 @@ export type Result = Omit<z.infer<typeof assessment>, "supports" | "contradicts"
 };
 export class InvalidAssessment extends Error {
   constructor(readonly hint: string) { super(hint); }
+}
+
+export function checkResultField(result: Result, requiredEmpty: boolean) {
+  if (!requiredEmpty && result.decision === "missing_result")
+    throw new InvalidAssessment("本单没有空缺的必填结果。若实际成果未得到核实，选 uncertain 并说明具体缺口");
+  return result;
 }
 
 // A span never crosses a page, commit, redaction or UTF-16 surrogate pair.

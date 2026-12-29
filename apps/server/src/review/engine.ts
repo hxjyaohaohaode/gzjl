@@ -55,7 +55,7 @@ import { readMaterial, MaterialUnavailable, type Reading, type BranchGuard } fro
 
 import {
   claimReferences, InvalidAssessment, promptVersion, referencePacket, reviewPrompt,
-  validateReading, verifyNarrative, verifyScope, type Result,
+  checkResultField, validateReading, verifyNarrative, verifyScope, type Result,
 } from "./assessment.js";
 
 import { coverageRepair, decodeWorkResponse, repairInstruction, workChecklist, workPrompt } from "./work-protocol.js";
@@ -364,18 +364,26 @@ export class ReviewEngine {
       prepared = packets(items, limit).map(prepare);
     }
     const results: Result[] = [];
+    // Cached and live model responses must obey the same source and field
+    // constraints. A terse result is still a filled field.
+    const validate = (raw: string, { group, packet }: typeof prepared[number]) => {
+      const reading = validateReading(raw, group, claims, packet, isWork, refs);
+      if (isWork) checkResultField(reading, requiredEmpty);
+      return verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds);
+    };
     const keys = prepared.map((v,i) => checkpointKey(c, provider.configurationVersion, model, instruction, v.content, i));
     const cached = await readCheckpoints(this.db, c.organizationId, keys);
-    const reuse = prepared.map(({group, packet}, index) => {
+    const reuse = prepared.map((request, index) => {
       const raw = cached.get(keys[index]!);
       if (!raw) return;
       try {
-        return verifyNarrative(verifyScope(validateReading(raw, group, claims, packet, c.kind === "work_session", refs), facts.investigation?.scope), c.kind === "work_session", facts.seconds);
+        return validate(raw, request);
       } catch { return; }
     });
     progress.packets += prepared.length;
     const costs = prepared.map((v,i) => reuse[i] ? 0 : v.cost);
-    for (const [index, { group, packet, content }] of prepared.entries()) {
+    for (const [index, request] of prepared.entries()) {
+      const { packet, content } = request;
       if (reuse[index]) {
         progress.reused++;
         results.push(reuse[index]!);
@@ -413,8 +421,7 @@ export class ReviewEngine {
           }).where(eq(reviewUsage.id, id));
           raw = payload.content;
           const canonical = isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
-          const valid = validateReading(canonical, group, claims, packet, isWork, refs);
-          results.push(verifyNarrative(verifyScope(valid, facts.investigation?.scope), isWork, facts.seconds));
+          results.push(validate(canonical, request));
           await saveCheckpoint(this.db, c.organizationId, keys[index]!, canonical, p.checkpointHours);
           break;
         } catch (e) {
@@ -615,6 +622,7 @@ export class ReviewEngine {
     if (receipt) readings.push(deliveryReading(c, receipt));
     const discovery = investigation?.reading;
     if (investigation?.activity) readings.push(investigation.activity);
+    if (investigation?.release) readings.push(investigation.release);
     if (discovery) readings.push(discovery);
     const unpinned = referenceCount && !evidence.length && !pinned && (!discovery || discovery.weak) && !investigation?.activity;
     const verifiedCode = discovery && !discovery.weak;
