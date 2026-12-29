@@ -5,8 +5,9 @@ import { confirmedTextFiles, confirmedImages, needsHumanTimeCheck } from "./adju
 import { durationLabel, describeFinding, plainReview, readingIssue, reviewSummary, timeReasons, type ReadLog } from "./explanation.js";
 import { investigate } from "./investigation.js";
 import { requestToolTurn } from "./tool-loop.js";
+import { imageContext } from "./image-context.js";
 import { maskEvidence as safeText } from "./github-files.js";
-import { recoveryPlan, ReviewCapacity } from "./recovery.js";
+import { recoveryPlan, ReviewCapacity, ReviewWriteInterrupted } from "./recovery.js";
 import { reconcilePending } from "./queue.js";
 import { materialPlan } from "./material-plan.js";
 import { branchSnapshot, comparableWork, contentGaps, linkedClaim, pinnedCommit } from "./corroboration.js";
@@ -541,9 +542,10 @@ export class ReviewEngine {
         })) };
         if (!r.parts.some(part => part.text.replaceAll("[已隐去]", "").trim())) throw new MaterialUnavailable("该项没有可辨认的正文");
         readings.push(r);
+        const image = imageContext(r);
         evidenceLog.push({
           source: r.source,
-          status: r.parts.some(v => v.score !== undefined) ? "已识别图片" : r.weak ? "已读 · 辅助" : "已读取",
+          status: image?.announcement ? "识别到沟通文字" : image?.fragmented ? "图片文字较零散" : r.parts.some(v => v.score !== undefined) ? "已识别图片" : r.weak ? "已读 · 辅助" : "已读取",
           locations: r.parts.some(v => v.score !== undefined) ? ["识别到 " + r.parts.filter(v => v.score !== undefined).length + " 行文字"] : r.parts.map((part) => part.at).slice(0, 5),
         });
       } catch (err) {
@@ -659,7 +661,7 @@ export class ReviewEngine {
       model: provider.model,
       modelVersion: provider.configurationVersion,
       prompt: promptVersion,
-      citationProtocol: 2,
+      citationProtocol: 3,
       reviewLimit: outputBudget(provider, p, provider.model, readings.length).maxOutputTokens,
     };
     // Keep coverage and time checks even if a provider or a quota fails.
@@ -777,7 +779,11 @@ export class ReviewEngine {
       gaps.push("本单只有链接，尚不能从申报中定位本人负责的事项");
     if (work && writingReview && !alternatives && !gaps.length) gaps.push("请核对本轮实际完成的步骤，区分已经完成的工作和后续计划");
     const ambiguousBranch = unread.some(s => /简称有多项匹配/.test(s));
-    const blocker = unread.some(s => !/简称有多项匹配/.test(s)) || !!investigation?.warnings.length;
+    const opticalFailure = hasOcr && readings.some(r => {
+      const image = imageContext(r);
+      return image?.fragmented && !image.announcement && image.readable < 2;
+    });
+    const blocker = (opticalFailure && !otherSourceSufficient) || unread.some(s => !/简称有多项匹配/.test(s)) || !!investigation?.warnings.length;
     if (ambiguousBranch && !other) gaps.push("本单的分支简称对应多个候选版本");
     if (repeated) gaps.push("相同附件已用于其他申请，请核对两次使用的范围");
     if (timeline?.same) gaps.push("发现相同填写，请核对本轮新增的工作");
@@ -969,25 +975,24 @@ export class ReviewEngine {
       isOwner: false,
       grants: [{ permission: work ? "work.review" : "payroll.settle", scopeKind: "organization", scopeId: null }],
     };
-    if (work)
-      await new ApprovalService(this.db).decide(
-        actor,
-        c.requestId!,
-        verdict === "returned" ? "returned" : "approved",
-        reason,
-        { automatic, expectedVersion: c.version },
-      );
-    else
-      await new ReimbursementService(this.db).act(
-        actor,
-        c.entityId,
-        {
+    try {
+      if (work) {
+        await new ApprovalService(this.db).decide(
+          actor, c.requestId!, verdict === "returned" ? "returned" : "approved",
+          reason, { automatic, expectedVersion: c.version },
+        );
+      } else {
+        await new ReimbursementService(this.db).act(actor, c.entityId, {
           action: verdict === "returned" ? "return" : "approve",
-          payPeriodId: p.periodId!,
-          expectedVersion: c.version,
-          note: reason,
-        },
-        automatic,
-      );
+          payPeriodId: p.periodId!, expectedVersion: c.version, note: reason,
+        }, automatic);
+      }
+    } catch (err) {
+      // A changed version or authorization must keep its original disposition.
+      // Only a technical failure of the write belongs in the retry queue.
+      if (err instanceof ReviewConflict || err instanceof MaterialUnavailable ||
+          err instanceof Error && /Conflict|NotFound/.test(err.name)) throw err;
+      throw new ReviewWriteInterrupted("approval write", { cause: err });
+    }
   }
 }

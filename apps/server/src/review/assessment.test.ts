@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import type { Reading } from "./evidence.js";
 import { claimReferences, InvalidAssessment, referencePacket, validateReading } from "./assessment.js";
+import { communicationOnly, imageContext } from "./image-context.js";
 import { timeReasons } from "./explanation.js";
 import { searchEvidence } from "./investigation.js";
 
@@ -19,6 +20,22 @@ const answer = {
   explanation: "搜索模块改动与回归记录相符", workload: "consistent", decision: "supported",
   nextStep: "", alternative: null,
 };
+it("recognizes group instructions as communication and keeps broken OCR apart from execution evidence", () => {
+  const parts = ["团队（7）","大家记得","在平台侧边栏","开启通知","谢谢伙伴们","ai","yong","dao","通","知","开","启","设置","项"]
+    .map((text,i) => ({at: "截图 · 第 " + (i+1) + " 行", score:0.96, text}));
+  const chat = { ...files[1]!, source: "附件正文或识别结果", parts, weak:true };
+  expect(imageContext(chat)).toMatchObject({announcement:true, fragmented:true});
+  expect(communicationOnly(chat,"通知设置开发","已上线")).toBe(true);
+  expect(communicationOnly(chat,"向成员发布公告","群内通知了使用步骤")).toBe(false);
+  expect(imageContext({...chat, parts:parts.slice(2,4)})).toBeUndefined();
+  const tagged = referencePacket([chat]);
+  expect(tagged.anchors.size).toBe(parts.length);
+  const parse = (explanation:string) => validateReading(JSON.stringify({...answer,
+    supports:["M1.2"], explanation}),[chat],claims,tagged,true);
+  expect(()=>parse("图片显示平台侧栏和已开启的设置按钮")).toThrow(InvalidAssessment);
+  expect(parse("消息提到入口，不能确认已开启通知").explanation).toContain("消息");
+});
+
 const verify = (fields: Record<string, unknown>) =>
   validateReading(JSON.stringify({ ...answer, ...fields }), files, claims, packet, true);
 

@@ -5,6 +5,7 @@ import { MaterialUnavailable } from "./material-unavailable.js";
 import { z } from "zod";
 
 export class ReviewCapacity extends Error {}
+export class ReviewWriteInterrupted extends Error {}
 
 // Persist the backoff on the original case. After rapid retries, probe at a
 // decreasing rate; a provider outage is not an employee dispute.
@@ -13,7 +14,9 @@ export function recoveryPlan(error: unknown, attempts: number, now: Date, policy
   const schedule = policy.retrySeconds.split(",").map(Number);
   let delay = schedule[count - 1] ?? schedule.at(-1)!;
   let problem = "核验服务暂时中断";
-  if (error instanceof ExchangeUnavailable) {
+  if (error instanceof ReviewWriteInterrupted) {
+    problem = "已完成材料核对，但保存审批结果时中断，原单状态尚未变更";
+  } else if (error instanceof ExchangeUnavailable) {
     problem = error.message;
   } else if (error instanceof ReviewCapacity) {
     problem = error.message;
@@ -22,9 +25,9 @@ export function recoveryPlan(error: unknown, attempts: number, now: Date, policy
     // Validation hints belong to the next model request. They can contain
     // schema paths, internal references or instructions not meant for staff.
     problem = /仓库交付/.test(error.hint) ? "模型要求了本单未申报的仓库材料，已拦截该要求" :
-      /片段|引用|任务清单|工作编号|漏核材料|refs/.test(error.hint) ? "模型给出的证据位置与本次材料未能一一对应，尚未形成结论" :
+      /片段|引用|任务清单|工作编号|漏核材料|refs/.test(error.hint) ? "模型的证据引用字段不符合原件定位要求，尚未形成结论" :
       /时长|时间|净时/.test(error.hint) ? "模型描述的时长未通过原单复算，已拦截该结论" :
-      "模型返回的审核说明未通过完整性检查，尚未形成结论";
+      "模型返回的审核字段不符合完整性要求，尚未形成结论";
     delay = Math.max(delay, policy.invalidWaitMinutes * 60);
   } else if (error instanceof AiProviderResponseError) {
     const status = error.httpStatus;

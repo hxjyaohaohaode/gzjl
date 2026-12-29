@@ -1,9 +1,37 @@
 import { expect, it, vi } from "vitest";
 import { aiGenerationOptionsSchema, type AiChatProvider } from "@workbench/shared";
 import { runTools } from "./tool-loop.js";
+import { reportMatches, submittedReport } from "./submitted-report.js";
 import { classifyWork, sourceScope } from "./investigation.js";
 import { indexCommits, inspectCommit } from "./github-activity.js";
 import { analyzeChanges, readChanges } from "./github-files.js";
+
+it("narrows uploaded ledgers to an authorized branch, actor and time without following embedded links", async () => {
+  const text = "# 开发工作汇总与审核记录\n| 分支 | `feat/panel` |\n| 提交总数 | 2 个，已推送 |\n" +
+    "| 14:25:00 | `afafafa` | 界面 |\n| 14:40:00 | https://github.com/other/account/commit/badbeef |";
+  const file = { source: "附件正文或识别结果", parts: [{ at: "文本第 1 段", text }], weak: true, id:"a", version:1, fingerprint:"f" };
+  const trace = submittedReport("修订面板", [file]);
+  expect(trace).toEqual({branches:["feat/panel"], prefixes:["afafafa"]});
+  for (const t of ["没有提交代码", "本次不涉及分支", "仅本地调试"])
+    expect(submittedReport(t, [file])).toBeUndefined();
+  for (const invalid of [
+    {...file, source: "other.com"}, {...file, parts: [{ at: "截图 · 第 1 行", text, score: 1 }]},
+    {...file, parts: [{ at: "正文", text: text.replace("已推送","未推送") }]},
+    {...file, parts: [{ at: "正文", text: text.replace("feat/panel","../escape") }]},
+    {...file, parts: [{ at: "正文", text: text.replace("afafafa","example") }]},
+  ]) expect(submittedReport("提交报告", [invalid])).toBeUndefined();
+  const head = "ff".repeat(20);
+  const get = vi.fn(async (url: string) => url.startsWith("branches?")
+    ? [{name: "main",commit:{sha}}, {name:"feat/panel",commit:{sha:head}}]
+    : [commit(), commit(head, window.endAt.toISOString()), commit(head, window.startAt.toISOString(), 77)]);
+  const result = await indexCommits(get,author,window,trace!.branches);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(get.mock.calls[1]![0]).toContain("sha="+head);
+  expect(result).toMatchObject({complete:true,branchCount:1,commits:[{sha,branches:["feat/panel"]}]});
+  expect(reportMatches(trace!,result.commits).matchedInWindow).toBe(1);
+  expect(reportMatches(trace!,[{sha},{sha:"afafafa"+"0".repeat(33)}]).matchedInWindow).toBe(0);
+  expect((await indexCommits(get,author,window,["missing"])).complete).toBe(false);
+});
 
 const author = { id: 42, login: "alice" };
 const sha = "af".repeat(20);

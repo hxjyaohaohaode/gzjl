@@ -18,6 +18,7 @@ import {
   userCredentials,
   users,
 } from "@workbench/db/schema";
+import { offlineDelay } from "./review-delay.js";
 import { isWithinQuietHours } from "./push.js";
 
 interface EmailConfig {
@@ -325,7 +326,7 @@ async function digestItems(db: Database, now: Date, member: string, running = fa
     (r) =>
       !isWithinQuietHours(r.quiet, now) &&
       z.email().safeParse(r.email).success &&
-      (!seen || +seen.expires + (r.n.dedupeKey.endsWith(":due") ? 300000 : 900000) <= +now),
+      (!seen || +seen.expires + offlineDelay(current?.policy, r.n) <= +now),
   );
 }
 export async function deliverReviewDigest(

@@ -1,3 +1,4 @@
+import { imageContext } from "./image-context.js";
 import { z } from "zod";
 import { MaterialUnavailable } from "./material-unavailable.js";
 import type { Reading } from "./evidence.js";
@@ -45,7 +46,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v10-workload-fx";
+export const promptVersion = "review-v11-source-context";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -70,6 +71,9 @@ export const reviewInstruction = `你是只读核验员。只输出一个 JSON �
 只从 claims 选择一个本次核心主张的 ref 填入 claimRef。对本包每份材料（M1、M2 等）选最能证明或反驳核心主张的片段 ref。文本附件请分别引用日志时间、文件或修订位置、执行与反馈的不同片段。只写了计划、自述或申请内容的副本不能证明完成。截图请分别引用能定位工作对象和结果的不同清晰行，避免将菜单、模板、申请表本身当作交付，模糊内容不得猜测。每份材料至少一处，不要求逐段枚举，同一 ref 只能出现一次。supports 为相符，contradicts 要有明确矛盾，unknown 为看不清或无法判断该份材料。不要把同份材料中无关的行当成缺漏。不得抄写引文、位置、UUID 或自己造编号。数组只放字符串，不放对象。所有材料都要覆盖，不能把未提供的材料写进去。
 decision 只能是 supported、uncertain、missing_result。resultField=required_empty 时必须用 missing_result，即使证据已能证明工作发生。此时只核实任务和时长，不能替员工填写结果。其余证据不足或矛盾用 uncertain。workload 单独判断为 consistent、uncertain 或 conflict。用中文说明本单具体产出、可定位依据、投入与时段、尚存疑点。避免泛泛建议。nextStep 只写能解决本单疑点的一步操作，无需补充时为空字符串。alternative 写合理的另一种解释。工时 bill 必须为 null。报销仅在所有字段可核实时填写 bill，字符串字段为 invoice、date（YYYY-MM-DD）、currency、total、refund、allocated，未知金额不得填零。
 报销按费用发生日及币种查原始收据、订单和同笔付款。区分原币、实扣、申请、退款、分摊、手续费。优先用流水号相同且能核对原币金额的真实扣款，不允许自行估算汇率或假设无退款。外币折算由服务器执行，不因票据原币和申请币种不同而直接当作超额。bill 始终写原件的原币和原币金额。
+图中出现设置项文字不等于打开了设置页。image 提供识别限制，公告、聊天、转述只说明沟通了什么，不能推断实际点击、启用、保存、部署、收件或运行成功。任务本身是沟通时可核对通知对象、内容与反馈。碎片太多无法读清时写明识别局限，不能把识别失败当作员工缺失。
+报告中列出的提交需与系统查到的本人时段内改动分开。github.report 中 matchedInWindow 仅为明确匹配数；旧版本、时段外提交、无 CI 不能否定本地验证。看实际改动范围和测试、调试过程能否共同解释申报，不能按次数、行数或首尾时间直接推算工时。只核对申报的交付阶段，未声称已合并或上线的工作不要求线上记录。
+有缺口时先写已核实的一项具体事实，再指出它与申报之间还差什么。只给一个能解决关键疑问的最小例子，已有的结果、数字和材料不要再索要，不要让员工补齐每次提交、所有步骤或整套截图。能用一次脱敏操作和实际反馈说明的就只要这一项。
 判定顺序：先找任务是否明确，再判断实际交付或当前进展，最后判断过程是否足以解释投入。缺哪一项就按最早的具体缺口分类。仅提交了不相关文件或一次很小的改动通常是 evidence，标 unknown。只有材料明确记载了相反事实才叫 contradicts。若交付已能确认，仅缺排查、验证等投入解释才用 duration。
 核验与任务规模相称。简短的界面调整或本地联调，如果同一截图中能定位操作条件、实际反馈和对应验证结果，且投入合理，可以确认。无需为了凑材料要求修改前截图、逐分钟时间线、测试套件、上线记录或每次操作。对于进行中的排障，复现现象、排除步骤和定位结论就是有效进展。只有确实存在无法解释的差异才提出补正，一个缺口只提出一个最小动作。
 所有可读说明严禁出现 C1、M1.1、T1 等编号，直接写“工作内容”“结果栏”“截图”或实际功能名。不要复述任何时长或时间换算，禁止写近似值或中文数字时长，一律写“本次申报时段”。内部分段号只出现在 JSON 的 ref 或 refs 与顶层引用列表里。
@@ -156,7 +160,7 @@ export function referencePacket(readings: Reading[]) {
       return excerpts.length ? [{ at: p.at, score: p.score, excerpts }] : [];
     });
     if (!parts.length) throw new MaterialUnavailable("第 " + (index + 1) + " 份材料（" + r.source + "）没有可核对的脱敏正文");
-    return { material, source: r.source, weak: r.weak, parts };
+    return { material, source: r.source, weak: r.weak, image: imageContext(r), parts };
   });
   return { materials, anchors };
 }
@@ -193,6 +197,13 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
     throw new InvalidAssessment("字段不符合约定（" + fields.join("、") + "）");
   }
   const { claimRef, supports, contradicts, unknown, tasks, ...result } = parsed.data;
+  if (isWork && packet.materials.length && packet.materials.every(m => m.image?.announcement)) {
+    const prose = [result.explanation, ...((tasks ?? []).map(t => t.reason))];
+    if (prose.some(s => s.split(/[，。；！\n]/).some(clause =>
+      !/未|无法|不能|不代表|不证明|没有|不能说明|并非|不足以/.test(clause) &&
+      /(?:显示|可见|看到|证实|确认|呈现).{0,20}(?:界面|侧栏|按钮|侧边栏|已打开|已开启|部署成功|已上线|保存成功|已送达)/.test(clause))))
+      throw new InvalidAssessment("可读内容是沟通或通知措辞。不要把提及的菜单、步骤当成已打开的界面或已执行的操作。请核对消息本身和实际交付之间的差别");
+  }
   // Resolve references in reader-facing prose only. Never change spreadsheet
   // coordinates in quoted evidence, nor use a generated ID to locate a source.
   const checksAsText = [...supports,...contradicts,...unknown].map(ref => packet.anchors.get(ref)?.quote ?? "");

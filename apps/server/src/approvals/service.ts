@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { enqueue, currentCase, resolveCase, validateResolution, type Automatic, evidenceFor, evidenceFingerprint } from "../review/lifecycle.js";
 import type { Database } from "@workbench/db";
 import {
@@ -37,6 +37,14 @@ export class ApprovalConflictError extends Error {
     super(message);
     this.name = "ApprovalConflictError";
   }
+}
+
+// Drizzle must encode both Date parameters using the timestamptz columns.
+// A raw SQL interpolation passes Date objects to postgres-js and fails before
+// PostgreSQL receives the payroll lock query. Boundaries are half open.
+export function closedPeriodOverlap(org: string, start: Date, end: Date) {
+  return and(eq(payPeriods.organizationId, org), inArray(payPeriods.status, ["locked", "settled"]),
+    lt(payPeriods.startsAt, end), gt(payPeriods.endsAt, start));
 }
 
 function reviewGrants(actor: ApprovalActor): PermissionGrant[] {
@@ -216,8 +224,8 @@ export class ApprovalService {
       if (decision === "approved" && !verifiedReference && !proof.some(r => r.status === "available" && ["management_only", "project_visible"].includes(r.visibility)))
         throw new ApprovalConflictError("该记录缺少审核人可见且已完成核验的证据，请退回补充后再批准。");
       if(restore||decision==="approved"){
-        const [closed]=await tx.select().from(payPeriods).where(and(eq(payPeriods.organizationId,actor.organizationId),
-          inArray(payPeriods.status,["locked","settled"]),sql`${payPeriods.startsAt} < ${locked.endAt} and ${payPeriods.endsAt} > ${locked.startAt}`));
+        const [closed] = await tx.select({ id: payPeriods.id }).from(payPeriods)
+          .where(closedPeriodOverlap(actor.organizationId, locked.startAt, locked.endAt)).limit(1);
         if(closed)throw new ApprovalConflictError("结算周期已锁定，请走差额更正。");
       }
       const [breaks, projectLinks] = await Promise.all([

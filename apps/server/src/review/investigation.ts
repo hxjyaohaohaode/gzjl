@@ -1,3 +1,4 @@
+import { reportMatches, submittedReport } from "./submitted-report.js";
 import { linkedClaim } from "./corroboration.js";
 import { submittedGitMarkers, submittedUrls } from "./submitted-references.js";
 import { changeTimeline, type CodeTimeline } from "./workload.js";
@@ -20,6 +21,7 @@ type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; too
   repositories?: string[];
   github?: {
     pace?: CodeTimeline;
+    report?: ReturnType<typeof reportMatches> | undefined;
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
     commits: Pick<ChangeSummary, "strong" | "corroborated" | "meaningfulLines" | "substantive" | "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
     reason?: string;
@@ -129,7 +131,9 @@ export async function investigate(input: {
 }) {
   const { db, work, policy, provider, submitted, claim } = input;
   const projectIds = input.projectIds.filter(id => !policy.projectId || id === policy.projectId);
-  const scope = sourceScope(input.task, input.supplied);
+  const direct = sourceScope(input.task, input.supplied);
+  const report = direct === "submitted" ? submittedReport(input.task, submitted) : undefined;
+  const scope = report ? "discovery" : direct;
   const checkRepository = scope === "repository" || scope === "discovery";
   const meeting = (scope === "context" && !input.supplied) || /会议|例会|开会|沟通|讨论|评审|同步会|碰头|meeting/i.test(input.task);
   const selected = [...new Set(submittedUrls(input.task).flatMap(link => {
@@ -164,7 +168,7 @@ export async function investigate(input: {
     if (log.github) return log.github;
     try {
       for (const repo of bindings) {
-        const opened = await openReadOnlyRepository(repo, work);
+        const opened = await openReadOnlyRepository(repo, work, report?.branches);
         repositories.set(repo.repo, opened);
         for (const commit of opened.index.commits) {
           if (!repoBySha.has(commit.sha)) repoBySha.set(commit.sha, repo.repo);
@@ -187,7 +191,8 @@ export async function investigate(input: {
       return { reason };
     }
     const { commits, complete, branchCount, headsRead } = session.index;
-    log.github = { count: commits.length, complete, branchCount, headsRead, commits: [], inspected: 0 };
+    log.github = { count: commits.length, complete, branchCount, headsRead, commits: [], inspected: 0,
+      report: report && reportMatches(report, commits) };
     log.tools.push({ tool: "find_my_github_commits", via, count: commits.length, status: !complete ? "partial" : commits.length ? "ok" : "empty" });
     if (commits.length) tools.inspect_commit_changes = async ({ sha }) => {
       const selected = commits.filter(c => !sha || c.sha === sha);
@@ -273,6 +278,7 @@ export async function investigate(input: {
     gh.inspected = rows.length;
     gh.commits = rows.map(concise);
     gh.pace = changeTimeline(work, rows, gh.complete, policy.workReviewMinutes);
+    if (gh.report && !gh.report.matchedInWindow) warnings.push("工作报告中的版本尚未与本人本时段改动交叉核实，已保留报告中的其他记录");
     if (!gh.complete) warnings.push(gh.reason || "部分分支或文件未能读完，当前统计只覆盖已查到的改动");
     if (rows.length) {
       scopeKey = digest(bindings.map(b => actorScope(b, work.membershipId)));
@@ -282,7 +288,7 @@ export async function investigate(input: {
       }));
       reading = {
         id: work.id, version: work.version, source: "github.com", parts,
-        weak: !gh.complete || !rows.some(d => d.strong || d.corroborated),
+        weak: !gh.complete || gh.report?.matchedInWindow === 0 || !rows.some(d => d.strong || d.corroborated),
         fingerprint: digest([scopeKey, work.startAt, work.endAt, parts]),
       };
       confirm = async () => {

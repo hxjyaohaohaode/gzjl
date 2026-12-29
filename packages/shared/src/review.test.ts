@@ -118,6 +118,11 @@ it("limits digest links to the application and avoids leaking private notes", ()
 it("renders local deadlines and gives category-specific instructions without quoting private text", async () => {
   const { noticeCategory } = await import("./review.js");
   expect(noticeCategory("work_return", "时间重叠")).toEqual("work_time");
+  expect(noticeCategory("work_return", "需补正 · 交付依据。时段无误，截图仅显示公告")).toBe("work_proof");
+  expect(noticeCategory("work_time", "需补正 · 交付依据。请从时段内选一次操作")).toBe("work_proof");
+  expect(noticeCategory("work_return", "需补正 · 工作内容。截图只提到审核时长")).toBe("work_task");
+  expect(noticeCategory("work_return", "需补正 · 工时与过程。已确认起止时间")).toBe("work_process");
+  expect(noticeCategory("expense_return", "需补正 · 工作内容。发票原件")).toBe("expense_receipt");
   expect(noticeCategory("expense_return", "金额和退款不符")).toEqual("expense_amount");
   expect(noticeCategory("expense_return", "缺发票原件")).toEqual("expense_receipt");
   const digest = reviewDigest(

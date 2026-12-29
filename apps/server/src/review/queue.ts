@@ -30,17 +30,28 @@ export async function reconcilePending(db: Store, now: Date) {
           '模型未启用，请人工核验','核验超时，转人工复核'))
     ))`;
     const upgrade = parsed.data.mode === "active";
-    const previous = sql`(${c.state} = 'manual' and ${c.generation} = ${generation}
-      and (((${c.facts}->>'prompt' like 'review-v9-%' or ${c.facts}->>'prompt' like 'review-v8-%')
+    const priorProtocol = sql`(((${c.facts}->>'prompt' like 'review-v9-%' or ${c.facts}->>'prompt' like 'review-v8-%')
             and (${c.decision} = 'manual' or ${c.decision} is null))
         or (${c.facts}->>'prompt'='review-v7-explained' and ${c.decision} is null
             and (${c.reason}='引用位置、主张或材料覆盖无法核实' or ${c.facts}->>'serviceIncident'='true'))
         or (${c.decision} = 'manual' and ${c.kind} = 'work_session' and ${c.facts}->>'prompt' in ('review-v5-work-history','review-v6-tools','review-v7-explained'))
         or (${c.decision} is null and ${c.facts}->>'prompt'='review-v6-tools'
           and (${c.reason} like '%HTTP 50%' or ${c.reason} like '%连接超时%' or ${c.reason} like '%结构化核验%' or ${c.reason} like '%引用位置%')))
-      and ${c.attempts} > 0 and ${c.lease} is null
-      and ${c.facts}->>'reviewFinishedAt' is not null and ${c.facts}->>'workloadVersion' is null
+      and ${c.facts}->>'workloadVersion' is null
       and (${c.facts}->>'referenceVersion' is null or ${c.facts}->>'prompt' like 'review-v9-%' or ${c.facts}->>'prompt' like 'review-v8-%')
+    `;
+    // One pass for legacy, inconclusive automated assessments only. A restored,
+    // amended, appealed, manually claimed or already resolved item is excluded.
+    const legacySources = sql`(${c.kind} = 'work_session' and ${c.decision} = 'manual'
+      and ${c.facts}->>'origin' = 'initial' and ${c.facts}->>'prompt' = 'review-v10-workload-fx'
+      and ${c.facts}->>'workloadVersion' = '10' and ${c.facts}->>'citationProtocol' is null
+      and ${c.facts}#>>'{previousAssessment,decision}' = 'manual'
+      and ${c.facts}#>>'{previousAssessment,facts,prompt}' like 'review-v9-%'
+      and ${c.facts}#>>'{investigation,scope}' in ('submitted', 'repository'))`;
+    const previous = sql`(${c.state} = 'manual' and ${c.generation} = ${generation}
+      and ((${priorProtocol}) or ${legacySources})
+      and ${c.attempts} > 0 and ${c.lease} is null
+      and ${c.facts}->>'reviewFinishedAt' is not null
       and coalesce(${c.facts}->>'origin', '') <> 'restored'
       and not exists (select 1 from audit_logs a where a.entity_type='review_case' and a.entity_id=${c.id}
         and a.action in ('review.appeal','review.restore','review.takeover')))`;

@@ -1406,7 +1406,7 @@ const notificationCategories = [
   { category: "short_break", title: "工作间隔较短", description: "两段较长工作之间间隔过短时提醒。" },
   { category: "project_due_soon", title: "项目临期", description: "负责的项目节点临近截止时间时提醒。" },
   { category: "blocked_node_aging", title: "阻塞持续", description: "负责的项目节点持续阻塞时提醒。" },
-  { category: "approval_returned", title: "审核退回", description: "退回、复审和更正时提醒。离线优先合并邮件，邮件不可用时推送。" },
+  { category: "approval_returned", title: "审核退回", description: "在线只在站内提醒。离线后仍未读的退回、复审和更正会合并发邮件，邮件不可用时尝试推送。" },
   { category: "work_submission_overdue", title: "提交审核提醒", description: "工作草稿超过两小时仍未提交审核时提醒。" },
   {
     category: "payroll_cutoff_pending",

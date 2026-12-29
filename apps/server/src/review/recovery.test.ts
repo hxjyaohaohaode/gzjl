@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { AiProviderResponseError } from "@workbench/shared";
 import { InvalidAssessment, reviewPrompt, verifyScope, type Result } from "./assessment.js";
 import { needsHumanTimeCheck } from "./adjudication.js";
-import { recoveryPlan, ReviewCapacity } from "./recovery.js";
+import { recoveryPlan, ReviewCapacity, ReviewWriteInterrupted } from "./recovery.js";
 
 it("backs off across outages, never echoes response bodies or spends through a hard budget", () => {
   const now = new Date(0);
@@ -14,6 +14,14 @@ it("backs off across outages, never echoes response bodies or spends through a h
   }
   expect(recoveryPlan(new ReviewCapacity("预算已用尽"),1,now).retryAt?.getTime()).toBe(1800000);
   expect(recoveryPlan(new InvalidAssessment("引用缺失"),1,now).retryAt?.getTime()).toBe(300000);
+});
+
+it("separates persistence failures from material or provider faults without leaking database details", () => {
+  const failed = recoveryPlan(new ReviewWriteInterrupted("sensitive sql"), 1, new Date(0));
+  expect(failed.reason).toContain("保存审批结果");
+  expect(failed.reason).toContain("员工无需补交");
+  expect(failed.reason).not.toContain("sensitive");
+  expect(failed.retryAt).not.toBeNull();
 });
 
 it("treats unusual timing as context while retaining hard conflicts", () => {

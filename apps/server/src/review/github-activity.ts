@@ -80,12 +80,13 @@ const inside = (date: string, w: Scope) => Date.parse(date) >= +w.startAt && Dat
 
 // The model never controls the tenant, author, interval, request URL or token.
 // Query immutable heads. The same commit on N branches counts exactly once.
-export async function indexCommits(get: RepositoryReader, actor: Actor, window: Scope): Promise<CommitIndex> {
+export async function indexCommits(get: RepositoryReader, actor: Actor, window: Scope, branchFilter?: readonly string[]): Promise<CommitIndex> {
   const heads = new Map<string, string[]>();
   let complete = true, branchCount = 0, headsRead = 0;
   for (let page = 1; page <= 5; page++) {
     const rows = branchSchema.parse(await get("branches?per_page=100&page=" + page));
     for (const { name, commit } of rows) {
+      if (branchFilter && !branchFilter.includes(name)) continue;
       branchCount++;
       const names = heads.get(commit.sha) ?? [];
       names.push(maskEvidence(name).slice(0, 96));
@@ -133,7 +134,7 @@ export async function indexCommits(get: RepositoryReader, actor: Actor, window: 
     }
   }
   const commits = [...indexed.values()].sort((a, b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
-  return { branchCount, headsRead, complete: complete && branchCount > 0, commits };
+  return { branchCount, headsRead, complete: complete && branchCount > 0 && (!branchFilter || branchCount === branchFilter.length), commits };
 }
 
 export type FileFact = { path: string; status: string; additions: number; deletions: number; patchRead: boolean };
@@ -161,7 +162,7 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
 }
 export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
 
-export async function openReadOnlyRepository(binding: CompanyRepository, work: Scope) {
+export async function openReadOnlyRepository(binding: CompanyRepository, work: Scope, branchFilter?: readonly string[]) {
   const login = binding.accounts[work.membershipId], id = binding.accountIds?.[work.membershipId];
   if (!id || !login || !binding.repositoryId) throw new MaterialUnavailable("未绑定唯一的 GitHub 账号和仓库");
   const token = await repositoryAccess(binding, "commit");
@@ -172,7 +173,7 @@ export async function openReadOnlyRepository(binding: CompanyRepository, work: S
     if (++requests > 140 || Date.now() > deadline) throw new MaterialUnavailable("本次查询未覆盖全部变更");
     return githubRequest("/repos/" + binding.repo + "/" + path, token);
   };
-  const index = await indexCommits(get, actor, work);
+  const index = await indexCommits(get, actor, work, branchFilter);
   const summaries = new Map<string, FileFact[]>();
   return {
     index,

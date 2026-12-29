@@ -1,3 +1,4 @@
+import { communicationOnly } from "./image-context.js";
 import type { Result } from "./assessment.js";
 import { normalizeReviewText } from "@workbench/shared";
 import { linkedClaim } from "./corroboration.js";
@@ -20,6 +21,7 @@ export function confirmedImages(
 ) {
   if (!primary.length || !counter.length) return [];
   return readings.filter(r => {
+    if (communicationOnly(r, content, outcome)) return false;
     const lines = r.parts.filter(p => p.at.startsWith("截图 · 第 ") && (p.score ?? 0) >= 0.9);
     if (lines.length < 2 || lines.length < 0.6 * r.parts.length) return false;
     const checked = [primary, counter].map(pass => pass.flatMap(result =>

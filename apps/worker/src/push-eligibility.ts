@@ -2,6 +2,7 @@ import { and, eq, desc, inArray, gt, lte } from "drizzle-orm";
 import type { Database } from "@workbench/db";
 import { notificationEmails, reviewPolicies, reviewPresence, userCredentials, notificationPreferences, notifications, orgMemberships, pushSubscriptions } from "@workbench/db/schema";
 
+import { offlineDelay } from "./review-delay.js";
 import { isWithinQuietHours } from "./push.js";
 
 /** A queue row records intent, not a lasting permission to notify a browser. */
@@ -29,7 +30,10 @@ export async function currentPushEligibility(db: Database, notificationId: strin
     return { decision: "defer" as const };
   }
   const review = current.notification.dedupeKey.startsWith("review:");
-  const delay = review ? (current.notification.dedupeKey.endsWith(":due") ? 300000 : 900000) : 0;
+  const [latest] = review ? await db.select({ policy: reviewPolicies.policy }).from(reviewPolicies)
+    .where(eq(reviewPolicies.organizationId, current.member.organizationId))
+    .orderBy(desc(reviewPolicies.generation)).limit(1) : [];
+  const delay = review ? offlineDelay(latest?.policy, current.notification) : 0;
   const [active] = await db.select({device:reviewPresence.device}).from(reviewPresence).where(and(
     eq(reviewPresence.membershipId, current.member.id),
     gt(reviewPresence.expires, new Date(+now - delay)),
@@ -49,8 +53,6 @@ export async function currentPushEligibility(db: Database, notificationId: strin
         eq(userCredentials.id, preference.emailCredentialId), eq(userCredentials.userId, current.member.userId),
         eq(userCredentials.kind, "email"), lte(userCredentials.verifiedAt, preference.emailEnabledAt),
       )).limit(1);
-      const [latest] = await db.select().from(reviewPolicies).where(eq(reviewPolicies.organizationId, current.member.organizationId))
-        .orderBy(desc(reviewPolicies.generation)).limit(1);
       if (verified && (!review || (latest?.policy as {emails?:boolean})?.emails !== false)) return { decision: "cancel" as const };
     }
   }
