@@ -495,7 +495,8 @@ export async function readMaterial(
         fail("文件完整性校验不一致");
       fragments = await parseFile(data);
       source = "附件正文或识别结果";
-      weak = fragments.some((p) => p.score !== undefined || p.at === "text");
+      // Bundling self-reported logs must not turn them into independent proof.
+      weak = fragments.some((p) => p.score !== undefined || p.at === "text" || p.at.startsWith("压缩包第 "));
     } finally {
       client.destroy();
     }

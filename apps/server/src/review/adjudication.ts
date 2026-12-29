@@ -52,8 +52,11 @@ export function confirmedTextFiles(readings: Reading[], primary: Result[], count
   const claimed = normalizeReviewText(content + outcome);
   return readings.filter(r => {
     if (!r.weak || r.source !== "附件正文或识别结果" ||
-        !r.parts.every(p => p.at.startsWith("文本第 "))) return false;
-    const lines = r.parts.map(p => p.text).join("\n");
+        !r.parts.every(p => p.at.startsWith("文本第 ") || p.at.startsWith("压缩包第 "))) return false;
+    // A bundle may mix screenshots and logs. Do not let a screenshot
+    // timestamp stand in for the provenance of a separate text entry.
+    const raw = r.parts.filter(p => p.score === undefined && !p.box);
+    const lines = raw.map(p => p.text).join("\n");
     const actual = normalizeReviewText(lines);
     if (claimed.includes(actual)) return false;
     const trace = /(?:\b\d{1,2}:\d\d(?::\d\d)?\b|\b20\d\d[./-]\d{1,2}[./-]\d{1,2}\b|\b[a-f\d]{7,40}\b|\b(?:PASS|FAIL|ERROR|WARN|INFO|Traceback|assert|expected|received|diff|exit code|status code)\b|[\w/-]+\.(?:tsx?|jsx?|py|vue|sql|md|pdf|csv|xlsx)|[+-]{3}\s)/i;
@@ -61,7 +64,7 @@ export function confirmedTextFiles(readings: Reading[], primary: Result[], count
     if (!trace.test(lines) || !output.test(lines)) return false;
     const checks = [primary, counter].map(pass => pass.flatMap(row => row.checks.filter(c =>
       c.id === r.id && c.status === "supports" && normalizeReviewText(c.quote).length >= 5 &&
-      r.parts.some(p => p.at === c.at && p.text.includes(c.quote)))));
+      raw.some(p => p.at === c.at && p.text.includes(c.quote)))));
     return checks.every(refs => new Set(refs.map(c => c.quote)).size >= 2 &&
       refs.some(c => trace.test(c.quote) && !claimed.includes(normalizeReviewText(c.quote))) &&
       refs.some(c => output.test(c.quote)) &&

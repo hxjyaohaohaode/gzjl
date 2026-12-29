@@ -4,7 +4,8 @@ import json
 import sys
 import zipfile
 import re
-from defusedxml.ElementTree import fromstring
+import stat
+import unicodedata
 
 data = sys.stdin.buffer.read(8_388_609)
 if len(data) > 8_388_608:
@@ -34,6 +35,57 @@ def picture(content, label):
         recognize(ImageOps.exif_transpose(image), label)
 
 
+def evidence_bundle(doc):
+    """One level of inert, numbered log files and images. Never extract paths."""
+    rows = []
+    seen = set()
+    images = 0
+    for item in doc.infolist():
+        name = unicodedata.normalize("NFKC", item.orig_filename)
+        key = name.removesuffix("/").casefold()
+        mode = stat.S_IFMT(item.external_attr >> 16)
+        if (not key or len(name) > 240 or key in seen or "\\" in name or ":" in name
+                or any(p in ("", ".", "..") for p in key.split("/"))
+                or any(unicodedata.category(c).startswith("C") for c in name)
+                or item.flag_bits & 1 or mode not in (0, stat.S_IFDIR if item.is_dir() else stat.S_IFREG)
+                or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
+            raise ValueError("unsafe archive entry")
+        seen.add(key)
+        if item.is_dir():
+            if item.file_size:
+                raise ValueError("directory payload")
+            continue
+        ext = key.split("/")[-1].rpartition(".")[2]
+        image = ext in {"jpg", "jpeg", "png", "webp"}
+        if not image and ext not in {"txt", "log", "md", "csv", "json", "jsonl", "diff", "patch"}:
+            raise ValueError("unsupported member")
+        images += int(image)
+        if (not 0 < item.file_size <= (8_388_608 if image else 200_000)
+                or len(rows) >= 32 or images > 8):
+            raise ValueError("bundle limits")
+        rows.append((item, ext, image))
+    for index, (item, ext, image) in enumerate(rows, 1):
+        content = doc.read(item)
+        label = f"压缩包第 {index} 项 · {ext}"
+        if image:
+            if not content.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not (
+                    content.startswith(b"RIFF") and content[8:12] == b"WEBP"):
+                raise ValueError("invalid picture")
+            picture(content, label)
+        else:
+            text = content.decode("utf-8-sig")
+            if not text.strip() or "\0" in text or content.startswith(b"PK\x03\x04"):
+                raise ValueError("unreadable member")
+            # Keep line numbers stable even when empty lines are removed.
+            for line, value in enumerate(text.splitlines(), 1):
+                if value.strip():
+                    parts.append(dict(at=f"{label} · 第 {line} 行", text=value))
+                    if len(parts) > 2000:
+                        raise ValueError("coverage")
+        if sum(len(v["text"]) for v in parts) > 50000:
+            raise ValueError("coverage")
+
+
 if data.startswith(b"%PDF-"):
     import pypdfium2 as pdf
     doc = pdf.PdfDocument(data)
@@ -56,13 +108,16 @@ elif data.startswith(b"PK"):
     if len(set(paths)) != len(paths) or any("vbaproject" in p.lower() or "/externallinks/" in p.lower()
            or "/embeddings/" in p.lower() or "../" in p for p in paths):
         raise ValueError("unsupported")
-    if not any(name in paths for name in ("word/document.xml", "ppt/presentation.xml", "xl/workbook.xml")):
-        raise ValueError("unrecognized office document")
+    office = any(name in paths for name in ("word/document.xml", "ppt/presentation.xml", "xl/workbook.xml"))
+    if office:
+        from defusedxml.ElementTree import fromstring
     if "xl/workbook.xml" in doc.namelist():
         sheets = fromstring(doc.read("xl/workbook.xml")).iterfind(".//{*}sheet")
         if any(sheet.get("state", "visible") != "visible" for sheet in sheets):
             raise ValueError("hidden sheet")
-    if "word/document.xml" in doc.namelist():
+    if not office:
+        evidence_bundle(doc)
+    elif "word/document.xml" in doc.namelist():
         document = fromstring(doc.read("word/document.xml"))
         if any(t.tag.split("}")[-1] in ("vanish", "webHidden", "del", "ins", "instrText") for t in document.iter()):
             raise ValueError("hidden, computed or tracked changes")
@@ -97,7 +152,7 @@ elif data.startswith(b"PK"):
                 parts.append(dict(at=name+"!"+c.get("r",""), text=value))
     # Extract only bounded embedded media. Relationships, linked resources
     # and printed URLs never cause navigation or additional network requests.
-    media = sorted(p for p in paths if re.fullmatch(r"(word|ppt|xl)/media/[^/]+", p))
+    media = sorted(p for p in paths if office and re.fullmatch(r"(word|ppt|xl)/media/[^/]+", p))
     if len(media) > 12:
         raise ValueError("media count")
     for index, name in enumerate(media):

@@ -77,6 +77,7 @@ jobs:
           pnpm exec eslint tests/e2e tests/live tests/upgrades tests/review tests/payroll apps/server/test playwright*.config.ts --max-warnings=0
           pnpm exec tsc --project tsconfig.acceptance.json
           node --test scripts/render-entry.test.mjs
+          python3 -I -B scripts/review-reader.test.py
 
       - name: Share the verified production build
         uses: actions/upload-artifact@v4
@@ -89,6 +90,7 @@ jobs:
             packages/shared/dist
             packages/db/dist
             packages/ui/dist
+            scripts/review-reader.py
             !**/*.map
           compression-level: 1
           include-hidden-files: true
