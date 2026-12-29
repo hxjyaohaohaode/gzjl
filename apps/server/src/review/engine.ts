@@ -105,7 +105,7 @@ async function reserve(
     // Preflight the entire remaining pass. Recheck under the organization lock
     // at each request because another case may have used some of the budget.
     if (Number(usage!.daily) + remaining.length > p.dailyCalls)
-      throw new ReviewCapacity("滚动 24 小时的模型调用余量不足以完成本轮核验，等待次数恢复");
+      throw new ReviewCapacity("滚动 24 小时的模型调用预算不足以完成本轮核验，系统将在次数恢复后重试");
     if (Number(usage!.tokens) + remaining.reduce((sum, n) => sum + n, 0) > p.monthlyTokens)
       throw new ReviewCapacity("滚动 31 天的 Token 余量不足以完成本轮核验，等待预算恢复");
     const renewed = await tx
