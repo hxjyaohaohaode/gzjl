@@ -618,6 +618,7 @@ export function registerReviewRoutes(
             pausedMs: facts.pausedMs,
             upheldAt: facts.upheldAt,
             prompt: facts.prompt,
+            citationProtocol: facts.citationProtocol,
             serviceIncident: facts.serviceIncident,
             retryAt: facts.retryAt,
             evidenceLog: facts.evidenceLog,

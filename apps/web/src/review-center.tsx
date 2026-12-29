@@ -70,6 +70,7 @@ type Investigation = {
   scope?: "submitted" | "repository" | "discovery" | "context";
   tools: { tool: string; via: "model" | "required"; status: string; count?: number }[];
   github?: {
+    report?: { listed: number; matchedInWindow: number };
     pace?: { points: string[]; substantiveCommits: number; files: number; lines: number; maxGap: number;
       intervals: number[]; merges: number; patchGaps: number; thin: boolean };
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number; reason?: string;
@@ -102,6 +103,7 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
       {gh && totals && (
         <>
           {gh.reason && <p className="rv-caution">{gh.reason}</p>}
+          {gh.report && <p>工作报告列出 {gh.report.listed} 个提交编号，其中 {gh.report.matchedInWindow} 个匹配本人的时段内记录。未匹配项可能属于其他时段。</p>}
           {gh.count > 0 ? <p>已查 {gh.inspected} / {gh.count} 次提交 · 累计 {totals.files} 个文件变更 · +{totals.additions} / −{totals.deletions}</p>
             : gh.complete && <p>申报时段内没有匹配到本人的提交。未提交、离线工作或协作都可能出现这种情况。</p>}
           {gh.pace && <div className="rv-pace">
@@ -120,7 +122,7 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
               <time dateTime={c.committed}>{exactTime(c.committed)}</time> · <code>{c.sha.slice(0, 12)}</code>
               {c.merge && " · 合并"}{c.authored !== c.committed && " · 作者时间 " + exactTime(c.authored)}
               <br />{c.branches.join(" / ")} · {c.files} 个文件 · +{c.additions} / −{c.deletions}
-              {!!c.tests && " · 测试 " + c.tests} {!!c.generated && " · 生成及依赖 " + c.generated}
+              {!!c.tests && " · 测试文件 " + c.tests} {!!c.generated && " · 生成及依赖 " + c.generated}
               {c.checks ? " · 检查通过 " + c.passed + "/" + c.checks : " · 无检查记录"}{!c.reviewed && " · 未读全"}
             </p>
           ))}
@@ -174,6 +176,7 @@ type Row = {
     upheldAt?: string;
     pausedMs?: number;
     prompt?: string;
+    citationProtocol?: number;
     finance?: Finance;
     tasks?: { ref: string; text: string }[];
     taskCoverage?: { pass: string; tasks?: { ref: string; status: string; reason: string; locations: string[] }[] }[];
@@ -219,9 +222,13 @@ type Row = {
 };
 // Old cases retain the immutable audit, but raw model arithmetic and repeated
 // fragment statuses must never become the reason shown to the employee.
+function hasLocatedFindings(facts: Row["facts"]) {
+  return facts.prompt === "review-v10-workload-fx" || (facts.citationProtocol ?? 0) >= 2;
+}
+
 function decisionText(row: Row) {
   if (!row.reason) return "";
-  const historical = row.facts.prompt !== "review-v10-workload-fx" && row.facts.analysis?.length &&
+  const historical = !hasLocatedFindings(row.facts) && row.facts.analysis?.length &&
     (row.facts.automation || row.state === "manual" || row.state === "shadow");
   if (!historical) return row.reason;
   const keep = row.reason.split(/[。；\n]/).filter(s => s.trim() &&
@@ -231,7 +238,7 @@ function decisionText(row: Row) {
 
 function AssessmentDetails({ row }: {row:Row}) {
   const f = row.facts;
-  const latest = f.prompt === "review-v10-workload-fx";
+  const latest = hasLocatedFindings(f);
   const checks = f.analysis?.flatMap(pass => pass.citations ?? []) ?? [];
   const locations = new Map<string, Set<string>>();
   for (const check of checks) {
@@ -282,6 +289,9 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
     [confirm, setConfirm] = useState("");
   const work = r.kind === "work_session",
     returned = ["returned", "appealed"].includes(r.state);
+  const verdict = decisionText(r);
+  const marker = "原单修改建议：";
+  const split = returned && r.facts.automation ? verdict.indexOf(marker) : -1;
   const pending = ["manual", "shadow", "queued", "running"].includes(r.state);
   const actionable = !r.changed && !history && !embedded && (returned || pending);
   const client = useQueryClient();
@@ -318,10 +328,11 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
         </span>
         {r.deadline && <strong>补正至 {date(r.deadline)}</strong>}
       </div>
-      {decisionText(r) && <div role="status" className="rv-verdict">
+      {verdict && <div role="status" className="rv-verdict">
         <strong>{r.facts.serviceIncident ? "系统将在稍后重试" : returned ? "退回原因与补法" :
           r.state === "approved" ? "通过依据" : r.state === "manual" ? "需要核对" : "处理说明"}</strong>
-        <p>{decisionText(r)}</p>
+        <p>{split < 0 ? verdict : verdict.slice(0, split)}</p>
+        {split >= 0 && <p><strong>在原单补充</strong>　{verdict.slice(split + marker.length)}</p>}
       </div>}
       {r.eligibleAt && (
         <div className="review-clock">
