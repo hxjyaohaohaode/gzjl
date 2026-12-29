@@ -79,6 +79,12 @@ it("requires two grounded statements about the result field, without overriding 
   const pair={...base,placement:{start:"12:00",otherStart:"16:00"},primary:[observed],counter:[observed],
     independent:new Set(["repo"])};
   expect(verifiedCorrection(pair)?.reason).toContain("导出任务");
+  const distinct = "结果栏填的是预览检查。与申报的导出工作不是同一组结果，也不是跨时段延续。";
+  const measured = (explanation:string) => verifiedCorrection({...pair,counter:[{...observed,explanation}]});
+  expect(measured(distinct)?.code).toBe("placement");
+  for (const wording of ["结果栏与本次工作不是同一组结果。","结果栏与申报不是同一组结果，是跨时段延续。",
+    "如果"+distinct,"可能"+distinct,distinct+"是否需要核对？",distinct+"仍需确认归属。"])
+    expect(measured(wording)).toBeNull();
   const effort = { ...observed, gap: "duration" as const,
     explanation:"预览项有实际文件变更，但结果栏对应另一组工作，未对应本次交付。" };
   expect(verifiedCorrection({...pair,counter:[effort]})?.code).toBe("placement");

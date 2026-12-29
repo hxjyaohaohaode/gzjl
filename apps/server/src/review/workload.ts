@@ -118,6 +118,13 @@ function placementConfirmation(r: Result) {
   // be counted as the second confirmation.
   const s = r.explanation;
   if (doubtsPlacement(s)) return false;
+  // A reviewer may compare the two subjects and explicitly rule out a
+  // continuation without using a synonym for "swapped". Only count that
+  // comparison alongside its bound field pair, never as standalone proof.
+  if (r.placement?.status === "misplaced" && /结果栏/u.test(s) &&
+      /(?:申报|本单|本段|本次)[^。！？；]{0,22}?(?:不是|不属(?:于)?|不为)同一(?:组|项|份|批|类)?(?:工作|结果|成果|任务)/u.test(s) &&
+      /(?:不是|不属于|不构成|排除了)(?:同一工作(?:的)?|跨(?:时段|段|期)(?:的)?)?(?:延续|衔接)/u.test(s) &&
+      !/(?:能否|是否|也许|可能|尚难|或许|疑似|未必|不能|无法|不排除|不确定|不清楚|待核|存疑|没有排除|并不|并无|未能|难以|暂时|仍需|假设|如果|假如|若|[?？])/u.test(s)) return true;
   return /结果|成果|两栏/u.test(s) &&
     /错位|写反|填反|填错|错填|混入|交叉|贴反|互换|对调|不对应|未对应|不符|不一致|不匹配|另.{0,5}(?:时段|一组|一单)|属于另|对应另/u.test(s);
 }
