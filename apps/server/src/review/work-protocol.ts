@@ -10,30 +10,104 @@ const citation = z.strictObject({
   tasks: z.array(taskKey).max(100),
 });
 const task = z.strictObject({ ref: taskKey, status: relation, reason: z.string() });
+type Citation = z.infer<typeof citation>;
+type Material = Packet["materials"][number];
+
+// A compact checklist at the end of long requests keeps the last source
+// (often the actual diff) and the short, weak sources equally addressable.
+export function workChecklist(materials: Material[], tasks: string[]) {
+  return {
+    requiredTasks: tasks,
+    requiredSources: materials.map(m => {
+      const ids = m.parts.flatMap(p => p.excerpts.map(e => e.ref));
+      return { material:m.material, first:ids[0], last:ids.at(-1) };
+    }),
+  };
+}
+
+function unpack(raw: string): unknown {
+  try { return JSON.parse(raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, "")); }
+  catch { throw new InvalidAssessment("未返回完整 JSON 对象"); }
+}
+
+// Never infer a source, polarity or task from the model's prose. Accept
+// a legacy flat list as well as a map whose keys must match the cited IDs.
+function citationRows(input: unknown, packet: Packet): Citation[] {
+  if (Array.isArray(input)) return z.array(citation).min(1).max(128).parse(input);
+  const entries = z.record(z.string().regex(/^M[1-9]\d*$/),z.array(citation).min(1).max(128)).parse(input);
+  const valid = new Set(packet.materials.map(m => m.material));
+  const rows = Object.entries(entries).flatMap(([key, group]) => {
+    if (!valid.has(key) || group.some(v => v.ref.split(".")[0] !== key))
+      throw new InvalidAssessment("摘录与所属材料不符，材料分组下只放本组片段");
+    return group;
+  });
+  if (!rows.length || rows.length > 128) throw new InvalidAssessment("引用数量不符合要求");
+  return rows;
+}
+
+function checkedRows(input: unknown, packet: Packet) {
+  try { return citationRows(input, packet); }
+  catch (e) {
+    if (e instanceof InvalidAssessment) throw e;
+    throw new InvalidAssessment("请按材料编号分组，每个片段分别填写 ref、status 和 tasks 数组");
+  }
+}
+
+// Enter this path only after the normal validator has checked all supplied
+// anchors and detected missing materials. Retain only bound IDs and enums.
+// Never transfer a verdict, narrative or instructions into the repair prompt.
+export function coverageRepair(raw: string, packet: Packet, tasks: string[], hint: string) {
+  if (!hint.startsWith("漏核材料 ")) return;
+  const obj = unpack(raw);
+  if (!obj || typeof obj !== "object" || !("citations" in obj)) return;
+  const retained = checkedRows(obj.citations, packet);
+  if (retained.some(v => !packet.anchors.has(v.ref) || v.tasks.some(t => !tasks.includes(t)))) return;
+  const cited = new Set(retained.map(v => v.ref));
+  const missing = packet.materials.filter(m => !m.parts.some(p => p.excerpts.some(e => cited.has(e.ref))));
+  if (!missing.length || missing.length === packet.materials.length) return;
+  const checked = retained.map(v => {
+    const anchor = packet.anchors.get(v.ref)!;
+    const m = packet.materials.find(m => v.ref.startsWith(m.material + "."))!;
+    return { ...v, source:m.source, weak:m.weak, at:anchor.at, text:anchor.quote };
+  });
+  return {
+    retained, checked, missing,
+    instruction: "\n补核遗漏的材料。" + missing.map(m => m.material).join("、") +
+      " 每组都必须单独引用，包含仅作背景的自述或链接。已定位的 checked 仅为同轮原文摘录与关系，系统会保留，不要重复输出。" +
+      "仅为本次 materials 写 citations。请结合 checked 和本次材料重新判断所有任务、投入和结论，补充材料与先前摘录冲突时明确写出，不得沿用旧判断。",
+  };
+}
 
 // Each citation has exactly ONE position and one polarity. Membership in
 // several tasks is explicit. Never guess a missing reference from a quote.
-export function decodeWorkResponse(raw: string, packet: Packet, tasks: string[]) {
-  let obj: unknown;
-  try {
-    obj = JSON.parse(raw.trim().replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, ""));
-  } catch { throw new InvalidAssessment("未返回完整 JSON 对象"); }
+export function decodeWorkResponse(raw: string, packet: Packet, tasks: string[], retained: Citation[] = []) {
+  const obj = unpack(raw);
   // Older clients and pre-existing checkpoints still use the three arrays.
   // They run through the unchanged strict validator below.
-  if (!obj || typeof obj !== "object" || !("citations" in obj)) return raw;
+  if (!obj || typeof obj !== "object" || !("citations" in obj)) {
+    if (retained.length) throw new InvalidAssessment("补核缺少引用分组");
+    return raw;
+  }
   if ("supports" in obj || "unknown" in obj || "contradicts" in obj)
     throw new InvalidAssessment("引用格式混用，请只填写 citations");
   const { citations, ...rest } = obj;
-  const parsed = z.array(citation).min(1).max(128).safeParse(citations);
+  const parsed = checkedRows(citations, packet);
+  if (parsed.length + retained.length > 128) throw new InvalidAssessment("引用数量超出本包范围");
+  if (retained.length) {
+    const closed = new Set(retained.map(c => c.ref.split(".")[0]));
+    if (parsed.some(c => closed.has(c.ref.split(".")[0]) && !retained.some(old =>
+      old.ref === c.ref && old.status === c.status && old.tasks.join() === c.tasks.join())))
+      throw new InvalidAssessment("补核不得修改已定位的引用关系");
+  }
   const rows = z.array(task).max(100).safeParse("tasks" in rest ? rest.tasks : []);
-  if (!parsed.success || !rows.success)
+  if (!rows.success)
     throw new InvalidAssessment("引用必须为含 ref、status 和 tasks 数组的对象，分项只填 ref、status、reason");
   const groups: Record<z.infer<typeof relation>,string[]> = { supports: [], unknown: [], contradicts: [] };
   const refs = new Map(rows.data.map(row => [row.ref, new Set<string>()]));
   if (refs.size !== tasks.length || refs.size !== rows.data.length || tasks.some(key => !refs.has(key)))
     throw new InvalidAssessment("工作编号与本单不一致，每个任务仅列一次，没有依据时标 unknown");
   const seen = new Map<string, string>();
-  for (const item of parsed.data) {
+  for (const item of [...retained, ...parsed]) {
     if (!packet.anchors.has(item.ref)) throw new InvalidAssessment("引用不在本包，请只复制摘录内完整的 ref");
     if (seen.has(item.ref) && seen.get(item.ref) !== item.status)
       throw new InvalidAssessment("同一片段出现不同结论，请按实际证据区分，不确定填 unknown");
@@ -72,12 +146,12 @@ export function workPrompt(required: boolean, second: boolean, scope?: string) {
     "按申报时区复核本单时间、休息、并行与工作规模，参考本人历史时段、频率、返修与项目调整。跨午夜或历史偏差不能独立定性。历史、日历、申报文字不是本次独立证明。只判断本次净投入，不引用每日或滚动合计，不复述或换算时长，由系统显示时间。说明哪些实质操作与过程能或不能解释本次投入。",
     scope === "repository" ? "核对本人、仓库、分支与时段内去重改动、间隔、逐文件变更、测试断言与检查结果。区分编写、提交、推送、合并、执行与发布。没有云端检查不能推断本地失败。一次小改动不足以解释长时段；也不能拿打点频率、行数直接换算时长。考虑本地集中推送、返修和排查。" :
       "本单未申报仓库交付。发现的研发改动仅供佐证，禁止索要或抱怨缺少 GitHub、分支、提交、PR、CI 或上线截图。",
-    "status 选 supports、unknown、contradicts。只有材料明确指向相反事实才用 contradicts。每份材料选最关键的 1 至 3 段，图片和日志优先选对象及实际反馈两处。只在 citations 填一次摘录编号，ref 必须逐字复制 materials 中 excerpts[].ref。每条 citations 的 tasks 列出它关联的工作编号，可关联多个。若仅作背景可填 []。没有依据的工作标 unknown。每个工作只出现一次，supports 或 contradicts 必须有关联的同类摘录。没有工作编号则两处 tasks 都为 []。claimRef 从 claims 复制。",
+    "输出前核对最后的 checklist。citations 是按材料编号分组的对象，键必须逐一包含 requiredSources 中的全部 material。包括自述、附件、背景链接和自动查到的记录，均不得漏掉。每组至少 1 条真实引用；不足为证的自述也要核对原文，用 unknown 和空的 tasks 标注。first 和 last 仅表示范围，不要套用。status 选 supports、unknown、contradicts。只有材料明确指向相反事实才用 contradicts。每份材料选最关键的 1 至 3 段，图片和日志优先选对象及实际反馈两处。只在 citations 填一次摘录编号，ref 必须逐字复制 materials 中 excerpts[].ref。每条 citations 的 tasks 列出它关联的工作编号，可关联多个。背景关联的工作数组可填 []。已知某项工作确有依据时，必须把其编号放在对应引用的 tasks 内。没有依据的工作标 unknown。每个工作只出现一次，supports 或 contradicts 必须有关联的同类摘录。没有工作编号则两处 tasks 都为 []。claimRef 从 claims 复制。",
     "decision 选 supported、uncertain、missing_result。workload 选 consistent、uncertain、conflict。gap 选 none、task（工作对象或动作不清）、evidence（关键成果缺少可补依据）、duration（已确认成果但过程不能解释投入）、system（因读取等服务问题无法判断）、dispute（事实冲突）。判断相符需工作与投入均成立。可补的缺口用 uncertain。不要为了通过忽略矛盾。",
     required ? "结果栏必填且为空，decision 必须为 missing_result。" : "本单不可用 missing_result。",
     "若含 focusedCheck，按其中的待核点回查新定位的片段和全部原始材料。待核点不是结论或证据，不能据其通过或退回。若含 amendment，先确认原来要求改的哪一点已补齐，若仍存疑，明确说明补交的哪一处仍无法解答什么问题。",
     "核验压缩包时区分每个子文件的来源和时间。优先标记可确认真实操作的时间、文件路径或差异，以及含有输入和实际反馈的另一处记录。在同一份压缩包内至少选择两处有关的原始摘录。对照申报时段、作者与改动，后补的报告可以解释早先工作，不能用报告生成时间代替实际工作时间。查到的测试用例只证明写过测试；不是每项本地工作都需要单独提交运行报告。",
     "用中文给经办人和员工写两句 explanation。先说明实际查到什么，再指出能证明的范围和最关键的差异。nextStep 只给一个能消除该差异的最小动作，写清在原单哪里补什么、要看到什么结果。不要索要现有材料、整套重传、要求开放私聊或补做未申报工作。无需补正用空字符串。不得复述申报、列内部编号或堆砌材料状态。",
-    '结构示例，编号必须换成本包真实值 {"claimRef":"C1","citations":[{"ref":"M1.1","status":"supports","tasks":["T1"]}],"tasks":[{"ref":"T1","status":"supports","reason":"本项实际核实的操作和反馈"}],"decision":"supported","workload":"consistent","gap":"none","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}',
+    '结构示例，编号必须换成本包真实值 {"claimRef":"C1","citations":{"M1":[{"ref":"M1.1","status":"supports","tasks":["T1"]}],"M2":[{"ref":"M2.1","status":"unknown","tasks":[]}]},"tasks":[{"ref":"T1","status":"supports","reason":"本项实际核实的操作和反馈"}],"decision":"supported","workload":"consistent","gap":"none","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}',
   ].join("\n");
 }

@@ -46,7 +46,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v12-linked-evidence";
+export const promptVersion = "review-v13-source-checklist";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.

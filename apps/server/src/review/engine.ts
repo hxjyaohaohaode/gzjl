@@ -58,7 +58,7 @@ import {
   validateReading, verifyNarrative, verifyScope, type Result,
 } from "./assessment.js";
 
-import { decodeWorkResponse, repairInstruction, workPrompt } from "./work-protocol.js";
+import { coverageRepair, decodeWorkResponse, repairInstruction, workChecklist, workPrompt } from "./work-protocol.js";
 
 function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number) {
   const jsonOnly = provider.generationOptions.protocol === "openai_compatible" && /deepseek/i.test(model);
@@ -352,7 +352,8 @@ export class ReviewEngine {
     // labels and escaped quotes. Re-split only when the actual index needs it.
     const prepare = (group: Reading[]) => {
       const packet = referencePacket(group);
-      const content = JSON.stringify({ ...header, materials: packet.materials });
+      const content = JSON.stringify({ ...header, materials: packet.materials,
+        ...(isWork ? { checklist:workChecklist(packet.materials,refs) } : {}) });
       return { group, packet, content, cost: base + Buffer.byteLength(content) };
     };
     let limit = Math.min(isWork ? 524288 : 262144, room);
@@ -374,7 +375,7 @@ export class ReviewEngine {
     });
     progress.packets += prepared.length;
     const costs = prepared.map((v,i) => reuse[i] ? 0 : v.cost);
-    for (const [index, { group, packet, content, cost }] of prepared.entries()) {
+    for (const [index, { group, packet, content }] of prepared.entries()) {
       if (reuse[index]) {
         progress.reused++;
         results.push(reuse[index]!);
@@ -382,13 +383,15 @@ export class ReviewEngine {
       }
       // Retry only the rejected packet. Never replay successful lookups or
       // trust unvalidated model text as instructions for the next call.
-      let correction = "";
+      let correction = "", question = content;
+      let repair: ReturnType<typeof coverageRepair>;
       for (let turn = 0; turn < 2; turn++) {
         const purpose = turn ? "repair" : second ? "countercheck" : "review";
-        const requestCost = cost + Buffer.byteLength(correction);
+        const requestCost = base + Buffer.byteLength(question) + Buffer.byteLength(correction);
         if (requestCost > p.contextTokens) throw new ReviewCapacity("本包引用校验超出当前上下文，请管理员调高审核预算");
         const id = await reserve(this.db, c, p, model, purpose, requestCost, [requestCost, ...costs.slice(index + 1).filter(Boolean)], this.clock());
         const t = Date.now();
+        let raw = "";
         try {
           const payload = await requestAiChatCompletion(
             {
@@ -400,7 +403,7 @@ export class ReviewEngine {
                 requestTimeoutMs: provider.generationOptions.requestTimeoutMs,
               },
             },
-            [{ role: "system", content: instruction + correction }, { role: "user", content }],
+            [{ role: "system", content: instruction + correction }, { role: "user", content:question }],
             this.fetcher,
           );
           await this.db.update(reviewUsage).set({
@@ -408,7 +411,8 @@ export class ReviewEngine {
             input: payload.usage?.prompt_tokens ?? null, output: payload.usage?.completion_tokens ?? null,
             providerId: payload.id ?? null,
           }).where(eq(reviewUsage.id, id));
-          const canonical = isWork ? decodeWorkResponse(payload.content, packet, refs) : payload.content;
+          raw = payload.content;
+          const canonical = isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
           const valid = validateReading(canonical, group, claims, packet, isWork, refs);
           results.push(verifyNarrative(verifyScope(valid, facts.investigation?.scope), isWork, facts.seconds));
           await saveCheckpoint(this.db, c.organizationId, keys[index]!, canonical, p.checkpointHours);
@@ -416,6 +420,17 @@ export class ReviewEngine {
         } catch (e) {
           if (e instanceof InvalidAssessment) {
             if (turn) throw e;
+            const plan = isWork ? coverageRepair(raw, packet, refs, e.hint) : undefined;
+            if (plan) {
+              const narrow = JSON.stringify({ ...header, checked:plan.checked, materials:plan.missing,
+                checklist:workChecklist(plan.missing,refs) });
+              if (base + Buffer.byteLength(narrow) + Buffer.byteLength(plan.instruction) <= p.contextTokens) {
+                repair = plan;
+                question = narrow;
+                correction = plan.instruction;
+                continue;
+              }
+            }
             correction = repairInstruction(packet, refs, e.hint, isWork);
             continue;
           }

@@ -21,7 +21,12 @@ export function receiptMatches(image: Reading, deliveries: Delivery[]) {
   const starts = deliveries.map(d => dateMarker(d,d.start));
   const deadlines = deliveries.flatMap(d => d.deadline ? [dateMarker(d,d.deadline)] : []);
   const text = image.parts.filter(p => (p.score ?? 0) >= 0.8).map(p => p.text)
-    .join(" ").normalize("NFKC").replace(/\s+/gu, "").replace(/0(\d)(?=月|日)/gu, "$1");
+    .join(" ").normalize("NFKC").replace(/\s+/gu, "")
+    // Mobile mail OCR sometimes confuses the *delimiters* of a correction
+    // deadline. Only normalize inside a complete labelled month/day/time.
+    // Neither digits, confidence, sender nor the batch constraint can change.
+    .replace(/补\p{Script=Han}{0,3}[至室](\d{1,2})[月胃](\d{1,2})[日目](\d{2}:\d{2})/gu,
+      "补正至$1月$2日$3").replace(/0(\d)(?=月|日)/gu, "$1");
   const header = image.parts.some(p => (p.score ?? 0) >= 0.75 && /时序/.test(p.text));
   if (!header || !/补正|补充|退回|待修改|核对|补.{0,3}至\d+月/u.test(text)) return false;
   const unique = (slots:string[]) => new Set(slots).size === deliveries.length;

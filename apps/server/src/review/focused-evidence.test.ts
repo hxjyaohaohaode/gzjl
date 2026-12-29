@@ -1,6 +1,6 @@
 import { expect, it, vi, afterEach } from "vitest";
 import { claimReferences, referencePacket, validateReading, type Result } from "./assessment.js";
-import { decodeWorkResponse, workPrompt, repairInstruction } from "./work-protocol.js";
+import { coverageRepair, decodeWorkResponse, workChecklist, workPrompt, repairInstruction } from "./work-protocol.js";
 import { groupLogLines, focusEvidence } from "./focused-evidence.js";
 import { receiptMatches } from "./delivery-evidence.js";
 import { submittedBindings, tenantScope } from "./company-github.js";
@@ -32,6 +32,26 @@ it("resolves each excerpt once even across tasks; rejects ambiguous polarity, fo
   ]) expect(() => parse({...example,...edit})).toThrow();
   expect(workPrompt(false,true,"submitted")).toContain("本单未申报仓库交付");
   expect(repairInstruction(packet,["T1"],"引用不存在",true)).toContain("M1.1、M1.2");
+});
+
+it("rechecks missing sources without copying model prose, inventing coverage or accepting a changed vote", () => {
+  const weak = { ...material, id:"b", source:"本人提供的文字" };
+  const other = { ...weak, id:"c", source:"平台合并通知回执" };
+  const all = [material,weak,other], p = referencePacket(all), keys = ["T1","T2"];
+  const raw = JSON.stringify({ ...example, explanation:"UNTRUSTED_OUTPUT", citations:{ M1:example.citations } });
+  const validate = (canonical:string) => validateReading(canonical,all,claims,p,true,keys);
+  expect(() => validate(decodeWorkResponse(raw,p,keys))).toThrow("漏核材料 M2、M3");
+  const patch = coverageRepair(raw,p,keys,"漏核材料 M2、M3")!;
+  expect(JSON.stringify(patch)).not.toContain("UNTRUSTED_OUTPUT");
+  expect(workChecklist(patch.missing,keys).requiredSources.map(m=>m.material)).toEqual(["M2","M3"]);
+  const fixed = (citations:unknown) => validate(decodeWorkResponse(JSON.stringify({...example,citations}),p,keys,patch.retained));
+  const M2 = [{ ref:"M2.1", status:"unknown", tasks:[] }], M3 = [{ ref:"M3.1", status:"unknown", tasks:[] }];
+  expect(fixed({M2,M3}).checks.map(c => c.id)).toEqual(["a","a","b","c"]);
+  expect(() => fixed({M2})).toThrow("漏核材料 M3");
+  expect(() => fixed({M2:M3,M3})).toThrow("所属材料");
+  expect(() => fixed({M1:[{...M2[0],ref:"M1.1"}],M2,M3})).toThrow("不得修改");
+  expect(() => fixed({M2,M3:[{...M3[0],ref:"M3.100"}]})).toThrow();
+  expect(coverageRepair(raw,p,keys,"时长错误")).toBeUndefined();
 });
 
 it("reopens new original locations only once and never tries to erase an explicit contradiction", () => {
@@ -70,6 +90,11 @@ it("recognizes only the same batch with two distinct clocks and deadlines, even 
     at:"截图 · 第 "+i+" 行",text:v,score:0.92 }))});
   const actual = image("12:00 补正至11月7日09:40 14:00 补正至11月7日09:41");
   expect(receiptMatches(actual,rows)).toBe(true);
+  const fragmented = "12:00 补證室11月07目09:40 14:00 补置室11胃7目 09:41";
+  expect(receiptMatches(image(fragmented),rows)).toBe(true);
+  for (const invalid of ["09:41","11胃","12:00","07目"]) {
+    expect(receiptMatches(image(fragmented.replace(invalid,"00")),rows)).toBe(false);
+  }
   expect(receiptMatches(image("补正至11月7日09:40 14:00 补正至11月7日09:41"),rows)).toBe(false);
   expect(receiptMatches(actual,[rows[0]!,{...rows[1]!,batch:"other"}])).toBe(false);
   expect(receiptMatches(actual,[rows[0]!,rows[0]!])).toBe(false);
