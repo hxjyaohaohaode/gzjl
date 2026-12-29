@@ -17,14 +17,21 @@ export function verifyScope(result: Result, scope?: string) {
 
 // Keep arithmetic outside generated prose. A model may conflate a daily
 // aggregate with the current claim even when both inputs are correct.
-export function verifyNarrative(result: Result, work: boolean, netSeconds?: number) {
-  const parts = [result.explanation, result.nextStep, ...(result.tasks ?? []).map(t => t.reason)];
+export function verifyNarrative(result: Result, work: boolean, netSeconds?: number, original = "") {
+  const parts = [result.explanation, result.nextStep, result.alternative, ...(result.tasks ?? []).map(t => t.reason)];
   const normalize = (s: string) => s.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
   if (work) {
     // Only an exact restatement of this session's duration may survive.
     // A partial hour or a day total must not be presented as this session.
     const duration = /(?<![\d.])(?=\d)(?:(\d{1,12}(?:\.\d{1,9})?)\s*小时\s*)?(?:(\d+(?:\.\d+)?)\s*分(?:钟|(?=\s*\d+\s*秒))\s*)?(?:(\d+(?:\.\d+)?)\s*秒(?:钟)?)?/gu;
-    for (const line of parts) {
+    const source = [original, ...result.checks.map(c => c.quote)].join("\n").normalize("NFKC").replace(/[ \t]/gu, "");
+    for (const raw of parts) {
+      // Allow an exact technical setting from this case only, never a free
+      // number, elapsed effort or a daily total disguised as a time setting.
+      const line = raw.normalize("NFKC").replace(
+        /(?:限流窗口|超时阈值|请求超时|缓存有效期|轮询间隔|重试间隔|接口响应时间)\s*(?:为|设为|[:=])?\s*\d{1,6}(?:\.\d{1,3})?\s*(?:分钟|秒)(?![\d钟])/gu,
+        value => source.includes(value.replace(/[ \t]/gu,"")) ? "技术参数" : value,
+      );
       if (/(?:[零〇一二两三四五六七八九十百千万半]+|[0-9]+\s*个?半)\s*(?:个?小时|分钟|分[零〇一二两三四五六七八九十百千万]+秒|秒钟?|刻钟)/u.test(line))
         throw new InvalidAssessment("请删去自行描述的中文时长和近似时间，使用“本次申报时段”。时长统一由系统展示");
       const value = line.normalize("NFKC").replace(/(?<=\d),(?=\d{3}(?:\D|$))/gu, "");
@@ -46,7 +53,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v14-release-context";
+export const promptVersion = "review-v15-scoped-recheck";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.

@@ -294,6 +294,13 @@ test("return, amend the original and approve from the same manual queue with no 
     const { policy } = await (await page.request.get("/api/review/policy")).json();
     if (policy.mode !== "off") {
       const waiting = page.getByRole("button", { name: "等待与核验", exact: true });
+      const lanes = await (await page.request.get("/api/review/cases?filter=manual")).json();
+      expect(lanes.counts).toEqual({manual:expect.any(Number),queue:expect.any(Number),service:expect.any(Number)});
+      expect(lanes.counts.queue).toBeGreaterThan(0);
+      await expect(waiting).toContainText(String(lanes.counts.queue));
+      await expect(page.getByRole("button",{name:"服务异常",exact:true})).toContainText(String(lanes.counts.service));
+      const owned = await (await employee.request.get("/api/review/cases?mine=1&filter=queue")).json();
+      expect(owned.counts).toBeUndefined();
       await expect(page.getByRole("button", { name: "需要人工", exact: true })).toHaveAttribute("aria-pressed", "true");
       const manual = await (await page.request.get("/api/review/cases?filter=manual&entity=" + session.id)).json();
       expect(manual.items).toHaveLength(0);

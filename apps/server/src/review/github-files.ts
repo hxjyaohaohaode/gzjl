@@ -58,6 +58,30 @@ export function maskEvidence(s: string) {
 // lines. Never forward patches, new identifiers, literals or credentials.
 export type ChangeLocation = { path: string; kind: string; lines: number; complete: boolean;
   terms: string[]; assertionsAdded: number; assertionsRemoved: number; hunks: number; resultMarkers: boolean };
+// A complete package-lock diff can corroborate a named dependency change.
+// It is generated data, not executable work, hours, or a successful audit.
+function dependencyChanges(file: ChangedFile, terms:Set<string>) {
+  if (!/(?:^|\/)package-lock\.json$/.test(file.filename) || !file.patch ||
+    file.patch.split("\n").filter(line => /^[+-]/.test(line) && !/^(?:\+\+\+|---)/.test(line)).length !== file.additions + file.deletions)
+    return [];
+  const hits: { name:string; from:string; to:string }[] = [];
+  for (const m of file.patch.matchAll(/^ \s*"node_modules\/([a-z0-9._-]{3,48})": \{\r?\n-\s*"version": "(\d{1,5}\.\d{1,5}\.\d{1,5})",\r?\n(?:-[^\n]*\n){0,6}\+\s*"version": "(\d{1,5}\.\d{1,5}\.\d{1,5})",/gm)) {
+    if (terms.has(m[1]!) && m[2] !== m[3] && hits.length < 8)
+      hits.push({ name:m[1]!, from:m[2]!, to:m[3]! });
+  }
+  return hits;
+}
+
+// Describe only concepts also present in the submission. Do not forward
+// source text, payloads, secret names, or assertion operands.
+const semanticTerms = [
+  ["限流", /\b(?:rate[_-]?limit\w*|throttle\w*|request[_-]admission)\b/i],
+  ["预编译", /\b(?:prepared[_-]?statements?|prepare(?:d|Statement)\w*)\b/i],
+  ["并发", /Promise\.(?:all|allSettled)\s*\(|\b(?:concurren\w*|parallel\w*)\b/i],
+  ["缓存", /(?:cache|cached|caching)/i], ["会话", /session/i], ["中间件", /middleware/i],
+  ["只读", /read[_-]?only/i], ["断言", /\b(?:expect|assert|verify)\b/i],
+  ["权限", /\b(?:permission\w*|authorize\w*|capabilit\w*)\b/i],
+] as const;
 export function analyzeChanges(files: ChangedFile[], claim: string, locations?: ChangeLocation[]) {
   const terms = new Set<string>();
   for (const word of maskEvidence(claim).match(/[a-zA-Z][\w-]{2,48}|[\p{Script=Han}]{3,}/gu) ?? []) {
@@ -66,6 +90,7 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
     if (terms.size >= 256) break;
   }
   const hits = new Set<string>();
+  const dependencies: ReturnType<typeof dependencyChanges> = [];
   let meaningfulLines = 0, codeFiles = 0, formattingOnly = 0, patchGaps = 0;
   let additions = 0, deletions = 0, generated = 0, tests = 0, inspected = 0, substantive = 0;
   const samples: { name: string; weight: number }[] = [];
@@ -76,6 +101,7 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
     deletions += file.deletions;
     if (/(?:^|\/)(?:dist|build|vendor|node_modules|coverage|generated|__generated__)(?:\/|$)|(?:\.min\.(?:css|js)|\.lock|\.map|(?:package|pnpm)-lock\.\w+)$/i.test(file.filename)) {
       generated++;
+      if (dependencies.length < 8) dependencies.push(...dependencyChanges(file,terms).slice(0,8-dependencies.length));
       continue;
     }
     const isTest = /(?:^|[/.\\_-])(?:tests?|spec|__tests__|e2e)(?:[/.\\_-]|$)/i.test(file.filename);
@@ -109,6 +135,8 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
       if (/\.(?:[jt]sx?|py|go|sql|rs|java|vue|css|cs|php|swift|kt|rb|c|cc|cpp|h)$/i.test(name)) codeFiles++;
     } else if (delta) formattingOnly++;
     const matched: string[] = [];
+    if (count) for (const [term, pattern] of semanticTerms)
+      if (claim.includes(term) && pattern.test(delta) && matched.length < 6) matched.push(term);
     for (const term of terms) {
       if (delta.includes(term) || name.toLowerCase().includes(term)) {
         sample.weight += 2000;
@@ -140,5 +168,5 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
   const paths = samples.sort((a, b) => b.weight - a.weight).slice(0, 12).map(v => v.name);
   const groups = [...modules.entries()].sort((a,b) => b[1].files - a[1].files).slice(0, 12);
   return { files: files.length, additions, deletions, generated, tests, inspected, substantive, meaningfulLines, codeFiles, formattingOnly, patchGaps,
-    paths, matches: [...hits], groups, moduleCount: modules.size, changeTypes: [...symbols] };
+    paths, matches: [...hits], dependencies, groups, moduleCount: modules.size, changeTypes: [...symbols] };
 }

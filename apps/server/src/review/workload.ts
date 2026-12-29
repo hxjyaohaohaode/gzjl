@@ -2,6 +2,7 @@ import type { ChangeSummary } from "./github-activity.js";
 import type { Reading } from "./evidence.js";
 import type { Result } from "./assessment.js";
 import { plainReview, durationLabel } from "./explanation.js";
+import { differentIssue } from "./submission-integrity.js";
 
 type TimeRange = { startAt: Date; endAt: Date; netSeconds: number };
 type Change = Pick<ChangeSummary, "sha" | "committed" | "authored" | "merge" | "reviewed" |
@@ -48,7 +49,9 @@ export function taskList(text: string) {
   // Keep the relationship between each numbered task and its original text.
   // URLs have already been scoped separately and never become instructions.
   const units = text.replace(/https?:\/\/[^\s，；。]+/gi, " ")
-    .split(/(?:[\n；;]+|(?:^|\s)[（(]?\d{1,2}[).、）]\s*|(?:另外|此外|同时还|另为|以及还))/u)
+    .split(/(?:[\n；;]+|(?:^|\s)[（(]?\d{1,2}(?:[)、）]|\.(?!\d))\s*|(?:另外|此外|同时还|另为|以及还))/u)
+    .map(s => s.replace(/^\s*[（(]?\d{1,2}(?:[)、）]|\.(?!\d))\s*/u,""))
+    .filter(s => !/^\s*(?:(?:对应)?(?:提交(?:哈希|记录)?|推送|commit|sha)[：:\s]+[a-f0-9]{7,40}\b(?:[\s，、,]+[a-f0-9]{7,40}\b)*[。.\s]*)+$/i.test(s))
     .map(v => plainReview(v, 320)).filter(v => /[\p{L}\p{N}]{2}/u.test(v));
   return [...new Set(units)].map((text,i) => ({ ref: "T" + (i + 1), text }));
 }
@@ -67,7 +70,7 @@ export function hasOtherEvidence(readings: Reading[], independent: Set<string>, 
   return passes.every(pass => pass.length > 0 && pass.some(r => r.checks.some(c => c.status === "supports" && other.has(c.id))));
 }
 
-type Gap = "overlap" | "result" | "task" | "duration" | "evidence" | "branch";
+type Gap = "overlap" | "result" | "task" | "duration" | "evidence" | "branch" | "placement";
 type Correction = { code: Gap; reason: string };
 type Overlap = { start: string; end: string; seconds: number };
 export function verifiedCorrection(input: {
@@ -75,13 +78,14 @@ export function verifiedCorrection(input: {
   round: number; maxRounds: number; previous?: string | undefined; parallel: boolean;
   overlaps: Overlap[]; missing: boolean; systemBlocked: boolean; dispute: boolean;
   thin?: CodeTimeline | undefined; ambiguousBranch?: boolean | undefined;
+  placement?: { start: string; otherStart: string } | undefined;
+  independent?: ReadonlySet<string>;
 }): Correction | null {
   const { primary, counter, previous, overlaps } = input;
   const both = [...primary, ...counter];
   if (!primary.length || !counter.length || input.dispute || input.round > input.maxRounds) return null;
   const accept = (code: Gap, reason: string) =>
-    input.round > 1 && (!previous || previous === code || (previous === "duration" && code === "evidence") ||
-      (previous === "evidence" && code === "duration")) ? null : { code, reason };
+    input.round > 1 && !differentIssue(previous,code) ? null : { code, reason };
   if (overlaps.length) {
     if (input.parallel || /并行|同时处理|重叠原因|交叉进行/.test(input.text)) return null;
     const clock = new Intl.DateTimeFormat("zh-CN", { timeZone: input.zone, month: "2-digit", day: "2-digit",
@@ -96,6 +100,14 @@ export function verifiedCorrection(input: {
   if (input.missing && both.every(r => r.decision === "missing_result" && r.workload !== "conflict"))
     return accept("result", "原单的「工作结果」一栏为空，当前规则要求填写。请写明本轮实际进展或排查结论，尚未完成时写明卡在哪一步。已交的材料无需重传。");
   if (input.missing || input.systemBlocked) return null;
+  if (input.placement) {
+    const confirms = (r: Result) => r.decision === "uncertain" && (r.gap === "evidence" || r.gap === "task") &&
+      /结果|成果/.test(r.explanation) && /错位|写反|填反|填错|错填|混入|交叉|对调|不对应|不符|不一致|不匹配|另.{0,5}时段/.test(r.explanation);
+    if (!primary.some(confirms) || !counter.some(confirms) || both.some(r => r.decision === "supported")) return null;
+    const { start, otherStart } = input.placement;
+    return accept("placement", "需补正 · 工作结果。"+ start + " 开始的这条工时，结果栏与同日 " + otherStart +
+      " 开始的另一条工作内容相符，另一条的结果又对应本单，可能贴反了。请对照这两条原单，把本单结果改为对应本时段的实际进展。如有跨时段延续，说明衔接点即可，无需重传材料。");
+  }
   if (input.ambiguousBranch && both.every(r => r.decision === "uncertain"))
     return accept("branch", "本单中的分支简称匹配了多个版本。请在原单注明这次工作的分支全名或对应提交，也可补充其他能定位改动的材料。");
   const codes = ["task", "duration", "evidence"] as const;
@@ -104,7 +116,13 @@ export function verifiedCorrection(input: {
     const a = primary.find(match), b = counter.find(match);
     if (!a || !b) continue;
     const sharedTask = a.tasks?.find(x => x.status === "unknown" && b.tasks?.some(y => y.ref === x.ref && y.status === "unknown"));
-    if ((!sharedTask && a.claim !== b.claim) || both.some(r => r.decision === "supported" &&
+    // The two readers can select different claim paragraphs about one
+    // time gap. Require the same verified task and original location.
+    const sameProcess = code === "duration" && a.workload === "uncertain" && b.workload === "uncertain" &&
+      a.tasks?.some(x => x.status === "supports" && b.tasks?.some(y => y.ref === x.ref && y.status === "supports" &&
+        x.checks.some(c => input.independent?.has(c.id) && c.status === "supports" && y.checks.some(k => k.status === "supports" &&
+          k.id === c.id && k.at === c.at && k.quote === c.quote))));
+    if ((!sharedTask && !sameProcess && a.claim !== b.claim) || both.some(r => r.decision === "supported" &&
         (r.claim === a.claim || r.claim === b.claim || r.tasks?.some(t => t.ref === sharedTask?.ref && t.status === "supports")))) continue;
     const suggestion = plainReview(b.nextStep, 180);
     const why = plainReview(b.explanation, 260);

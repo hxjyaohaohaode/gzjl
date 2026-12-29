@@ -2,7 +2,7 @@ import { reportMatches, submittedReport } from "./submitted-report.js";
 import { claimsRelease, releaseReading, verifiedReleases, type ReleaseTrace } from "./release-evidence.js";
 import { commitExcerpts } from "./focused-evidence.js";
 import { linkedClaim } from "./corroboration.js";
-import { submittedGitMarkers, submittedUrls } from "./submitted-references.js";
+import { submittedCommits, submittedGitMarkers, submittedUrls } from "./submitted-references.js";
 import { changeTimeline, type CodeTimeline } from "./workload.js";
 import { maskEvidence } from "./github-files.js";
 import { and, asc, eq, gt, gte, inArray, isNull, lt } from "drizzle-orm";
@@ -24,6 +24,8 @@ type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; too
   releases?: ReleaseTrace;
   github?: {
     pace?: CodeTimeline;
+    named?: Awaited<ReturnType<Session["named"]>>;
+    packageLocations?: string[];
     report?: ReturnType<typeof reportMatches> | undefined;
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
     commits: Pick<ChangeSummary, "strong" | "corroborated" | "meaningfulLines" | "substantive" | "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
@@ -44,7 +46,7 @@ export function classifyWork(text: string) {
 // OCR, earlier projects, plans nor external text may opt a user into a repo.
 export function sourceScope(task: string, supplied: boolean): Lookup["scope"] {
   const links = submittedUrls(task);
-  if (links.some(link => URL.parse(link)?.hostname === "github.com") || submittedGitMarkers(task).length)
+  if (links.some(link => URL.parse(link)?.hostname === "github.com") || submittedGitMarkers(task).length || submittedCommits(task).length)
     return "repository";
   const text = task.replace(/https?:\/\/\S+/gi, " ");
   const clauses = text.split(/[，,。；;！\n]/);
@@ -153,7 +155,7 @@ export async function investigate(input: {
   const log: Lookup = { scope, tools: [], planner: "not_needed" };
   const tools: ToolSet = {};
   let via: Trace["via"] = "model";
-  let session: Session | undefined;
+  let session: Omit<Session, "named"> | undefined;
   const repositories = new Map<string, Session>();
   const repoBySha = new Map<string, string>();
   let partial = false;
@@ -169,9 +171,16 @@ export async function investigate(input: {
 
   if (binding) tools.find_my_github_commits = async () => {
     if (log.github) return log.github;
+    const namedRefs = submittedCommits(input.task);
+    let named: Awaited<ReturnType<Session["named"]>> | undefined;
     try {
       for (const repo of bindings) {
         const opened = await openReadOnlyRepository(repo, work, report?.branches);
+        if (namedRefs.length && bindings.length === 1 && permitted.length === 1 && !report) {
+          named = await opened.named(namedRefs, claim);
+          if (named.omitted || named.rows.some(r => r.status === "unresolved" || r.status === "identity_unconfirmed"))
+            warnings.push("原单中的部分版本号未能匹配该仓库和本人账号，已单独核对其他来源");
+        }
         repositories.set(repo.repo, opened);
         for (const commit of opened.index.commits) {
           if (!repoBySha.has(commit.sha)) repoBySha.set(commit.sha, repo.repo);
@@ -195,7 +204,7 @@ export async function investigate(input: {
     }
     const { commits, complete, branchCount, headsRead } = session.index;
     log.github = { count: commits.length, complete, branchCount, headsRead, commits: [], inspected: 0,
-      report: report && reportMatches(report, commits) };
+      ...(named ? { named } : {}), report: report && reportMatches(report, commits) };
     log.tools.push({ tool: "find_my_github_commits", via, count: commits.length, status: !complete ? "partial" : commits.length ? "ok" : "empty" });
     if (commits.length) tools.inspect_commit_changes = async ({ sha }) => {
       const selected = commits.filter(c => !sha || c.sha === sha);
@@ -228,7 +237,7 @@ export async function investigate(input: {
           return row && { ...concise(row), matches:row.matches, paths:row.paths, locations:row.locations.slice(0,3) };
         }) };
     };
-    return { count: commits.length, complete, branchCount, headsRead, commits: commits.slice(0, 20).map(({ sha, title, committed }) => ({ sha, title, committed })) };
+    return { count: commits.length, complete, branchCount, headsRead, named, commits: commits.slice(0, 20).map(({ sha, title, committed }) => ({ sha, title, committed })) };
   };
   // Only a single, explicit, currently authorized repository can opt in.
   // Neither an OCR result, a default coding project nor a branch guess can.
@@ -314,6 +323,9 @@ export async function investigate(input: {
     const rows = [...details.values()].sort((a,b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
     gh.complete = gh.complete && !partial && rows.length === gh.count;
     gh.inspected = rows.length;
+    gh.packageLocations = rows.filter(row => row.reviewed && row.committedInWindow && !row.merge &&
+        row.passed === row.checks && row.generated === row.files)
+      .flatMap(row => (row.dependencies ?? []).map(d => "GitHub 提交 " + row.sha.slice(0,12) + " · 依赖版本 " + d.name));
     gh.commits = rows.map(concise);
     gh.pace = changeTimeline(work, rows, gh.complete, policy.workReviewMinutes);
     if (gh.report && !gh.report.matchedInWindow) warnings.push("工作报告中的版本尚未与本人本时段改动交叉核实，已保留报告中的其他记录");

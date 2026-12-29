@@ -1,4 +1,5 @@
 import { receiptReview } from "./receipts.js";
+import { correctionHistory } from "./submission-integrity.js";
 import { deliveryReading, matchDelivery } from "./delivery-evidence.js";
 import { focusEvidence, groupLogLines } from "./focused-evidence.js";
 import { checkpointKey, readCheckpoints, saveCheckpoint } from "./checkpoints.js";
@@ -369,7 +370,7 @@ export class ReviewEngine {
     const validate = (raw: string, { group, packet }: typeof prepared[number]) => {
       const reading = validateReading(raw, group, claims, packet, isWork, refs);
       if (isWork) checkResultField(reading, requiredEmpty);
-      return verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds);
+      return verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds, claim);
     };
     const keys = prepared.map((v,i) => checkpointKey(c, provider.configurationVersion, model, instruction, v.content, i));
     const cached = await readCheckpoints(this.db, c.organizationId, keys);
@@ -578,7 +579,7 @@ export class ReviewEngine {
           locations: r.parts.some(v => v.score !== undefined) ? ["识别到 " + r.parts.filter(v => v.score !== undefined).length + " 行文字"] : r.parts.map((part) => part.at).slice(0, 5),
         });
       } catch (err) {
-        const detail = err instanceof MaterialUnavailable ? err.message : "读取失败，请核对此材料是否可访问";
+        const detail = err instanceof MaterialUnavailable ? err.message : "读取服务暂时中断，员工无需补交";
         evidenceLog.push({ source, status: "未读", reason: detail });
         if (!(err instanceof MaterialUnavailable) && !(err instanceof z.ZodError) && !(err instanceof SyntaxError))
           transient = true;
@@ -705,11 +706,14 @@ export class ReviewEngine {
       .returning({ id: cases.id });
     if (!snapshot.length) return;
     const gh = investigation?.log.github;
+    const previousIssue = work ? await correctionHistory(this.db, c) : undefined;
     const context = {
       ...facts,
-      amendment: c.round > 1 ? {
-        previousGap: (c.facts as { previousCorrection?: string }).previousCorrection,
-        question: plainReview(String((c.facts as { previousReason?: string }).previousReason ?? ""), 260),
+      amendment: c.round > 1 && previousIssue !== "withdrawn" ? {
+        previousGap: previousIssue,
+        question: previousIssue === "result" && work?.result.trim()
+          ? "上轮结果栏为空，这次已经填写。只核对本次填写是否对应本单工作和原件，不重复索要填写。"
+          : plainReview(safeText(String((c.facts as { previousReason?: string }).previousReason ?? "")), 260),
         rule: "先核对原单补交是否解决了上次指出的问题。上次意见是待验证的疑问，不是证据。已经提供的材料不重复索要。",
       } : undefined,
       ...(memory?.packet ? { memory: memory.packet } : {}),
@@ -729,11 +733,11 @@ export class ReviewEngine {
     const supports = (r: Result) => r.decision === "supported" && (!r.gap || r.gap === "none") &&
       (!work || r.workload === "consistent") && !r.checks.some(v => v.status === "contradicts");
     const noChecks = gh?.commits.some(v => !v.checks) ?? false;
-    const textFile = readings.some(r => r.parts.some(v => v.at.startsWith("文本第 ")));
+    const textFile = readings.some(r => r.parts.some(v => /^(?:文本|压缩包)第 /.test(v.at)));
     const hasOcr = readings.some(r => r.parts.some(part => part.score !== undefined));
     const thin = requiresMoreThanCode(gh?.pace, work?.netSeconds ?? 0, p.workReviewMinutes);
     const web = readings.some(r => r.weak && (r.source === "腾讯文档" || (r.source.includes(".") && r.source !== "github.com")));
-    const needsIndependentPass = !!(bill || hard || unusual || missing || flags.length || !read ||
+    const needsIndependentPass = !!(bill || hard || unusual || missing || timeline?.resultPlacement || flags.length || !read ||
       tasks.length > 1 || writingReview || web || textFile || hasOcr || thin || unread.length || investigation?.warnings.length ||
       (verifiedCode && (noChecks || gh?.pace?.patchGaps)) || work && work.netSeconds >= p.workReviewMinutes * 60 ||
       readings.every(r => r.weak) || !first.every(supports) || first.some(r => r.checks.some(v => v.status === "unknown")));
@@ -744,7 +748,14 @@ export class ReviewEngine {
       .map(c => "GitHub 提交 " + c.sha.slice(0,12)) ?? [];
     const eligibleCheck = (check: Result["checks"][number]) => check.id !== discovery?.id ||
       check.status !== "supports" || eligible.some(where => check.at.startsWith(where));
-    const focusedCheck = work && !hard && !missing && !transient && first.length === 1 && second.length === 1
+    // The exact named and verified dependency delta can support its own task
+    // only alongside another independently verified, substantive commit.
+    const supportsPackage = (ref:string, check:Result["checks"][number]) => {
+      if (!verifiedCode || !gh?.packageLocations?.includes(check.at) || check.id !== discovery?.id) return false;
+      const name = check.at.split(" · 依赖版本 ")[1];
+      return !!name && tasks.some(t => t.ref === ref && t.text.toLowerCase().includes(name));
+    };
+    const focusedCheck = work && !hard && !missing && !transient && !timeline?.resultPlacement && first.length === 1 && second.length === 1
       ? focusEvidence(readings, [first, second], claim, verifiedCode && eligible.length
         ? check => eligibleCheck(check) && readings.some(r => r.id === check.id && !r.weak) : undefined) : undefined;
     const priorReadings = focusedCheck ? [...first, ...second].map(r => ({
@@ -788,7 +799,7 @@ export class ReviewEngine {
       // Restrict each task separately. Retain the full original for the audit log.
       passes = observed.map(pass => pass.map(r => ({
         ...r, checks: r.checks.filter(eligibleCheck),
-        tasks: r.tasks?.map(t => ({ ...t, checks: t.checks.filter(eligibleCheck) })),
+        tasks: r.tasks?.map(t => ({ ...t, checks: t.checks.filter(check => eligibleCheck(check) || supportsPackage(t.ref,check)) })),
       })));
       const covered = passes.every(pass => pass.some(result => result.checks.some(v =>
         v.id === discovery.id && v.status === "supports")));
@@ -848,6 +859,8 @@ export class ReviewEngine {
     if (timeline?.same) gaps.push("发现相同填写，请核对本轮新增的工作");
     if (timeline?.flags.length && hard) gaps.push(...timeReasons(timeline, p));
     if (missing) gaps.unshift("工作结果栏为空，请在原单写明实际进展、排查结果或未完成原因");
+    if (timeline?.resultPlacement)
+      gaps.unshift("结果栏与同日 " + timeline.resultPlacement.otherStart + " 开始的工时互相对应，请核对两次进展是否写反");
     if (flags.length && hard) gaps.push("本单另有 " + flags.length + " 项提交规则提示，请核对原始时段");
     const uncertain = all.find(r => !supports(r));
     if (uncertain && !missing) gaps.push(describeFinding(uncertain).explanation);
@@ -856,7 +869,7 @@ export class ReviewEngine {
       primary: first, counter: second, text: [work.content, work.result, work.blockers].join("\n"),
       zone: owner.timezone, seconds: work.netSeconds, round: c.round,
       maxRounds: p.maxReturnRounds,
-      previous: (c.facts as { previousCorrection?: string }).previousCorrection,
+      previous: previousIssue, placement: timeline.resultPlacement, independent,
       parallel: work.parallelWork, overlaps: timeline.overlaps, missing, systemBlocked: blocker,
       dispute: repeated || timeline.flags.includes("时长与休息算式不符") ||
         all.some(r => r.gap === "dispute" || r.gap === "system" || r.tasks?.some(t => t.status === "contradicts")),
@@ -981,7 +994,7 @@ export class ReviewEngine {
         ...(c.facts as object),
         ...facts,
         reconciliation, finance, focusedCheck: focusedCheck ? { ...focusedCheck, priorReadings } : null,
-        correction: correction?.code, independentPassRequired: needsIndependentPass,
+        correction: correction?.code, priorIssueChecked: previousIssue, independentPassRequired: needsIndependentPass,
         pageProof: verifiedPages.map(r => ({ id: r.id, fingerprint: r.fingerprint })),
         taskCoverage: findings.map(({ pass, tasks }) => ({ pass, tasks })),
         analysis: findings.map(({ pass, claim, explanation, nextStep, checks, workload }) => ({

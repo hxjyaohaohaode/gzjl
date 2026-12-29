@@ -34,12 +34,18 @@ function unpack(raw: string): unknown {
 // a legacy flat list as well as a map whose keys must match the cited IDs.
 function citationRows(input: unknown, packet: Packet): Citation[] {
   if (Array.isArray(input)) return z.array(citation).min(1).max(128).parse(input);
-  const entries = z.record(z.string().regex(/^M[1-9]\d*$/),z.array(citation).min(1).max(128)).parse(input);
+  const member = citation.extend({ ref:z.union([citation.shape.ref,z.number().int().positive().max(999999)]) });
+  const entries = z.record(z.string().regex(/^M[1-9]\d*$/),
+    z.union([z.array(member).min(1).max(128),member.transform(row => [row])])).parse(input);
   const valid = new Set(packet.materials.map(m => m.material));
   const rows = Object.entries(entries).flatMap(([key, group]) => {
-    if (!valid.has(key) || group.some(v => v.ref.split(".")[0] !== key))
+    // Local ordinal is unambiguous only under a material key. Every
+    // canonical ref is still checked against the packet's original anchors.
+    const canonical = group.map(v => ({ ...v, ref: typeof v.ref === "number" || /^[1-9]\d*$/.test(v.ref)
+      ? key + "." + v.ref : v.ref }));
+    if (!valid.has(key) || canonical.some(v => v.ref.split(".")[0] !== key))
       throw new InvalidAssessment("摘录与所属材料不符，材料分组下只放本组片段");
-    return group;
+    return canonical;
   });
   if (!rows.length || rows.length > 128) throw new InvalidAssessment("引用数量不符合要求");
   return rows;
@@ -130,7 +136,12 @@ export function repairInstruction(packet: Packet, tasks: string[], hint: string,
   // The hint is from our validator. Do not reflect a model answer, external
   // content or an untrusted JSON property into the system message.
   const safe = hint.replace(/[^\p{Script=Han}a-zA-Z0-9，。、（）. ]/gu, "").slice(0, 96);
-  return "\n上次未通过校验。" + safe + "。重新独立核对。每份材料各选 1 至 3 个实际存在的完整片段编号，禁止写区间或只写材料号。" +
+  const specific = !work ? "" : /净时|时长|自行描述/.test(hint)
+    ? "上次的可读字段混入时长。explanation、alternative、nextStep 和每项 reason 均不要写任何时间数字或中文时长。只写“本次申报时段”、具体改动、验证状态和仍有的差异。"
+    : /关联|引用|片段|工作编号|复用/.test(hint)
+      ? "逐项对照 checklist。仅从该材料 excerpts 复制 ref，按所属 material 分组。每个任务结论须关联同一 status 的原始引用；没有依据填 unknown，不要补造引用。"
+      : "";
+  return "\n上次未通过校验。" + safe + "。" + specific + "重新独立核对。每份材料各选 1 至 3 个实际存在的完整片段编号，禁止写区间或只写材料号。" +
     (work ? "仅用 citations，不写顶层 supports、unknown、contradicts。工作编号 " + (tasks.join("、") || "无，所有 tasks 用空数组") + "。" : "") +
     (inventory.length < 460 ? "各份可选编号为 " + inventory + "。" : "");
 }
@@ -143,7 +154,9 @@ export function workPrompt(required: boolean, second: boolean, scope?: string) {
     "依次核对 facts.tasks 里的每项工作、工作结果、状态、实际改动与投入。一个任务含几项交付时逐项检查。区分核心交付、排查过程、未完成事项、下一步和附带细节。未交付项目不等于没有工作。工作仍在进行时，复现条件、排除过程与定位结论可以构成进展，不要求上线。",
     "不同原件可以互相印证。只核本单声称的阶段。可复核的具体改动、测试用例与同轮结果说明可以共同说明本地实现和验证投入。除非任务本身就是出具测试报告、精确基准、部署或实测通过等关键结论，不强求另附原始终端、发布截图或全套日志。改过测试不等于运行通过，报告自述的次数不当作独立实测。对无法确认的附带数字说明边界，不因它否定已经核实的其他工作。",
     "截图要找对象、动作、反馈的不同清晰行。公告仅证明沟通，不能把提到菜单当作已操作。系统邮件已投递只覆盖这封通知，不能证明员工已读、整套功能或其他时段的进展。归于同一合并邮件的不同工时允许共用该邮件，不能重复计算工作量。看不清、无权限和技术故障不归责员工。只要其他独立资料足以覆盖任务，辅助链接打不开不构成缺口。",
-    "按申报时区复核本单时间、休息、并行与工作规模，参考本人历史时段、频率、返修与项目调整。跨午夜或历史偏差不能独立定性。历史、日历、申报文字不是本次独立证明。只判断本次净投入，不引用每日或滚动合计，不复述或换算时长，由系统显示时间。说明哪些实质操作与过程能或不能解释本次投入。",
+    "按申报时区复核本单时间、休息、并行与工作规模，参考本人历史时段、频率、返修与项目调整。跨午夜或历史偏差不能独立定性。历史、日历、申报文字不是本次独立证明。只判断本次净投入，时间由系统展示。所有说明含分项理由、其他解释只写“本次申报时段”，禁止复述任何时长、技术耗时、每日或滚动合计。说明哪些实质操作与过程能或不能解释本次投入。",
+    "若有 timeline.resultPlacement，系统只在同人同项目同日两条已提交的结果与工作内容双向交叉、各自却不匹配时提示。先核对本单的实际改动，排除跨时段延续。有明确错位才选 uncertain、evidence 并写明结果栏哪项与本次内容不同，建议在原单核对两次结果归属。不要指控虚报或要求新增材料。",
+    "若有 github.named，每项为原单明确列出的版本。in_window 对照本人时段内的实际改动，outside 和 author_time_only 仅解释后续进展，不能计入当班投入。未匹配身份不能直接归责。不要将版本号当分支，不重复要求已定位的提交。",
     scope === "repository" ? "核对本人、仓库、分支与时段内去重改动、间隔、逐文件变更、测试断言与检查结果。区分编写、提交、推送、合并、执行与发布。没有云端检查不能推断本地失败。一次小改动不足以解释长时段；也不能拿打点频率、行数直接换算时长。考虑本地集中推送、返修和排查。" :
       "本单未申报仓库交付。发现的研发改动仅供佐证，禁止索要或抱怨缺少 GitHub、分支、提交、PR、CI 或上线截图。",
     "输出前核对最后的 checklist。citations 是按材料编号分组的对象，键必须逐一包含 requiredSources 中的全部 material。包括自述、附件、背景链接和自动查到的记录，均不得漏掉。每组至少 1 条真实引用；不足为证的自述也要核对原文，用 unknown 和空的 tasks 标注。first 和 last 仅表示范围，不要套用。status 选 supports、unknown、contradicts。只有材料明确指向相反事实才用 contradicts。每份材料选最关键的 1 至 3 段，图片和日志优先选对象及实际反馈两处。只在 citations 填一次摘录编号，ref 必须逐字复制 materials 中 excerpts[].ref。每条 citations 的 tasks 列出它关联的工作编号，可关联多个。背景关联的工作数组可填 []。已知某项工作确有依据时，必须把其编号放在对应引用的 tasks 内。没有依据的工作标 unknown。每个工作只出现一次，supports 或 contradicts 必须有关联的同类摘录。没有工作编号则两处 tasks 都为 []。claimRef 从 claims 复制。",
@@ -152,7 +165,8 @@ export function workPrompt(required: boolean, second: boolean, scope?: string) {
     "工作对象或动作说不清才选 task。清楚员工说自己做了什么，却看不到对应的实际操作或反馈，选 evidence。已确认任务，只有投入过程解释不足时选 duration。上述三种可补缺口一律 decision=uncertain。先找反例和合理说明，不用提交间隔推定休息或缺勤。能确认的成果与剩余疑点分开写，只要求一个最小补充动作。",
     ...(scope === "repository" ? ["若有项目发布回执，说明它核实了哪次发布。记录时间不是工作时间，未记录人员或功能时不能据此归功于本人。禁止忽略已匹配的成功回执、重复索要上线证明，或因未见本人提交就认定未部署。"] : []),
     "若含 focusedCheck，按其中的待核点回查新定位的片段和全部原始材料。待核点不是结论或证据，不能据其通过或退回。若含 amendment，先确认原来要求改的哪一点已补齐，若仍存疑，明确说明补交的哪一处仍无法解答什么问题。",
-    "核验压缩包时区分每个子文件的来源和时间。优先标记可确认真实操作的时间、文件路径或差异，以及含有输入和实际反馈的另一处记录。在同一份压缩包内至少选择两处有关的原始摘录。对照申报时段、作者与改动，后补的报告可以解释早先工作，不能用报告生成时间代替实际工作时间。查到的测试用例只证明写过测试；不是每项本地工作都需要单独提交运行报告。",
+    "核验压缩包时区分每个子文件的来源和时间。同包优先选两至三处相互关联的摘录，先选含命令、时间、文件路径或变更版本的操作记录，再选能核对实际结果的反馈。核对样例里的实际字段，摘要、版本名、文件数量都不能替代原件。对照申报时段、作者与改动，后补的报告可以解释早先工作，不能用报告生成时间代替实际工作时间。查到的测试用例只证明写过测试；不是每项本地工作都需要单独提交运行报告。",
+    "若存在“依赖版本”摘录，它可核对该组件版本变化，只把这处原始摘录关联到相应的依赖任务，不能据此确认测试结果或整段投入。另一项代码工作需要另找对应的实现或测试依据。",
     "用中文给经办人和员工写两句 explanation。先说明实际查到什么，再指出能证明的范围和最关键的差异。nextStep 只给一个能消除该差异的最小动作，写清在原单哪里补什么、要看到什么结果。不要索要现有材料、整套重传、要求开放私聊或补做未申报工作。无需补正用空字符串。不得复述申报、列内部编号或堆砌材料状态。",
     '结构示例，编号必须换成本包真实值 {"claimRef":"C1","citations":{"M1":[{"ref":"M1.1","status":"supports","tasks":["T1"]}],"M2":[{"ref":"M2.1","status":"unknown","tasks":[]}]},"tasks":[{"ref":"T1","status":"supports","reason":"本项实际核实的操作和反馈"}],"decision":"supported","workload":"consistent","gap":"none","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}',
   ].join("\n");

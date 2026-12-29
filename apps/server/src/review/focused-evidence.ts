@@ -14,7 +14,7 @@ export function groupLogLines(parts: Reading["parts"]) {
     row = undefined;
   };
   for (const p of parts) {
-    const match = /^(压缩包第 \d+ 项 · \w+) · 第 (\d+) 行$/.exec(p.at);
+    const match = /^(压缩包第 \d+ 项 · (?:zip · 压缩包第 \d+ 项 · )?\w+) · 第 (\d+) 行$/.exec(p.at);
     if (!match || p.box || p.score !== undefined || p.text.includes("[已隐去]")) {
       flush();
       out.push(p);
@@ -40,16 +40,20 @@ export function commitExcerpts(row: ChangeSummary, repo: string | undefined) {
     row.strong || row.corroborated ? "已校验身份和时间" : "仅供背景，不单独证明交付";
   const parts = [
     { at, text: [repo, row.title, eligibility, "提交 " + row.committed, "编写 " + row.authored, checks].join(" · ") },
-    { at:at+" · 变更统计", text:"分支 " + row.branches.join("、") + "。核对 " + row.files + " 个文件，实质变化 " +
+    { at:at+" · 变更统计", text:(row.branches.length ? "分支 " + row.branches.join("、") : "由原单提交编号直接定位") + "。核对 " + row.files + " 个文件，实质变化 " +
       row.substantive + " 个，测试文件 " + row.tests + " 个，生成文件 " + row.generated +
       " 个，缺失或不全的补丁 " + row.patchGaps + " 个。剔除格式和注释后 " + row.meaningfulLines +
       " 行变化。匹配词 " + (row.matches.join("、") || "无") },
   ];
+  for (const d of row.dependencies ?? []) {
+    parts.push({ at: at + " · 依赖版本 " + d.name,
+      text: "package-lock.json 中 " + d.name + " 从 " + d.from + " 变为 " + d.to + "，仅核实版本变化，不证明审计或测试通过" });
+  }
   for (const [i, change] of row.locations.entries()) {
     parts.push({ at: at + " · 文件 " + (i+1), text: [
       change.path, change.kind, change.complete ? "差异已读" : "差异不完整",
       change.hunks + " 处差异块，" + change.lines + " 行有效变化",
-      change.terms.length ? "改动行与申报共同出现 " + change.terms.join("、") : "",
+      change.terms.length ? "改动行与申报有关的术语 " + change.terms.join("、") : "",
       change.assertionsAdded || change.assertionsRemoved ? "断言行新增 " + change.assertionsAdded + "、移除 " +
         change.assertionsRemoved + "，仅证明用例变更" : "",
       change.resultMarkers ? "记录中有测试结果文字，需区分自述和实际检查" : "",
@@ -61,6 +65,7 @@ export function commitExcerpts(row: ChangeSummary, repo: string | undefined) {
 const critical = /(?:权限|失败|未通过|冲突|撤销|异常|不一致|error|failed|mismatch|timeout)/i;
 const outcome = /(?:反馈|已完成|验证|通过|测试结果|检查通过|断言|基准|预期|实际|已保存|提交成功|未发布|待验证|成功|工作量|PASS|expect|assert|result|status|test|success|output|duration|latency|trace)/i;
 const contextLine = /(?:20\d\d[年./-]\d{1,2}|[0-2]?\d:\d\d|[a-f0-9]{9,40}|\.tsx?|\.py|\.sql|\.vue|复现|回归|日志)/i;
+const traceLine = /(?:\b(?:PASS|FAIL|ERROR|WARN|INFO|Traceback|assert|expected|received|diff|exit code|status code)\b|\b\d\d?:\d\d:\d\d\b|\.test\.|\b[a-f\d]{9,40}\b)/i;
 function words(text: string) {
   return [...new Set(text.toLowerCase().match(/[a-z][a-z0-9_-]{2,40}|[\u4e00-\u9fff]{2,4}/gu) ?? [])].slice(0,96);
 }
@@ -85,14 +90,23 @@ export function focusEvidence(readings: Reading[], passes: Result[][], subject: 
   const refs = new Set(uncertain.flatMap(r => r.tasks?.filter(needsSource).map(t => t.ref) ?? []));
   const hits = readings.flatMap((r,i) => {
     if (r.source === "申报正文" || r.source === "本人提供的文字") return [];
-    return r.parts.flatMap((p,j) => {
+    const ranked = r.parts.flatMap((p,j) => {
       if (seen.has(r.id + ":" + p.at) || p.text.length < 5 || (p.score ?? 1) < 0.75) return [];
       const body = p.text.toLowerCase();
       const matched = terms.reduce((count,term) => count + Number(body.includes(term)),0);
       const score = Math.min(4,matched) * 2 + 3 * Number(critical.test(body)) + 3 * Number(outcome.test(body)) +
-        Number(contextLine.test(body)) + 2 * Number(body.includes("断言行") || body.includes("改动行与申报"));
+        Number(contextLine.test(body)) + 2 * Number(body.includes("断言行") || body.includes("改动行与申报")) +
+        3 * Number(traceLine.test(body) && (matched || outcome.test(body)));
       return score >= 3 ? [{ material:i+1, part:j+1, at:p.at, score }] : [];
-    }).sort((a,b) => b.score-a.score || a.part-b.part).slice(0,8);
+    }).sort((a,b) => b.score-a.score || a.part-b.part);
+    // A verbose log should not crowd out another exported sample, a failure
+    // screenshot or a later report. Retain the best hit per file first.
+    const byFile = new Map<string,typeof ranked[number]>();
+    for (const hit of ranked) {
+      const origin = /^(压缩包第 \d+ 项(?: · zip · 压缩包第 \d+ 项)?)/.exec(hit.at)?.[1];
+      if (origin && !byFile.has(origin)) byFile.set(origin,hit);
+    }
+    return [...new Set([...byFile.values(),...ranked])].slice(0,8);
   }).sort((a,b) => b.score-a.score || a.material-b.material).slice(0,16);
   if (!hits.length) return;
   return { tasks:[...refs], locations:hits.map(({material,at}) => ({ material, at })),

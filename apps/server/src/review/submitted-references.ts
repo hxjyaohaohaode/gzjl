@@ -64,6 +64,28 @@ export function gitMarker(text: string) {
     : "/tree/" + branchName(marker.value).split("/").map(encodeURIComponent).join("/");
 }
 
+// Parse form text only. A short SHA following “推送” is not a branch. Keep
+// unmarked numbers (dates, ticket IDs), future plans, URLs and prose out.
+const shortSha = /^[a-f0-9]{7,40}$/i;
+export function submittedCommits(text: string) {
+  const found = new Set<string>();
+  const source = text.replace(/https?:\/\/[^\s，。；、）)】》<>"'\x60]+/gi, " ");
+  const labelled = /(?:推送|提交|commit|pushed|哈希|SHA)[：:\s]+[a-f0-9]{7,40}\b/i.test(source);
+  for (const segment of source.split(/[\n\r。；;!！?？]/u)) {
+    for (const m of segment.matchAll(/(提交哈希|提交记录|提交版本|提交|推送|推了|\b(?:commit(?:s|ted)?|pushed|sha)\b|^送)(?:了)?[：:\s=]+((?:[a-f0-9]{7,40}\b[、,，\s]*)+)/gi)) {
+      const prefix = segment.slice(0, m.index).split(/[，,]/u).at(-1) ?? "";
+      if (/未|没|不|计划|明天|待|拟|请|将要|预计|准备|打算|稍后|上次|如果|可能要|\b(?:no|not|without|will)\b/i.test(prefix)) continue;
+      if (m[1] === "送" && (!labelled || !m[2]!.includes("、"))) continue;
+      if (/^(?:分支|branch|[-_/]|\.[\w-])/i.test(segment.slice(m.index + m[0].length))) continue;
+      for (const raw of m[2]!.split(/[、,，\s]+/u)) {
+        if (shortSha.test(raw) && (/[a-f]/i.test(raw) || /commit|sha|哈希/i.test(m[1]!)))
+          found.add(raw.toLowerCase());
+      }
+    }
+  }
+  return [...found];
+}
+
 // An affirmative statement may name the branch without a URL. Never infer
 // activity from plans, a generic project name, a denial or a third-party page.
 export function branchHints(text: string) {
@@ -83,6 +105,7 @@ export function branchHints(text: string) {
       new RegExp("(?:^|\\s)(?:分支|branch)\\s*[：:]?\\s*"+name+"(?:已经|已|刚刚|刚|\\s)+"+verb,"iu"),
     ].map(r=>r.exec(part)?.[1]).find(Boolean);
     if (!candidate || optOut(candidate) || /^(?:一个|新的|新建|当前|对应|这个|那个|相关|原来|代码|本地|远程|我的|自己|一些|功能|开发|版本|所有|两个|多个|全部|其他|新的那个|本次|分支|工作)$/.test(candidate)) continue;
+    if (shortSha.test(candidate) && !/分支|branch|origin[ /]/i.test(part)) continue;
     try { hints.add(branchName(candidate)); } catch { /* incomplete name */ }
   }
   return [...hints];

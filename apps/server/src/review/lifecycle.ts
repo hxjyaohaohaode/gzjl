@@ -1,4 +1,5 @@
 import { activityReading, projectEvents } from "./investigation.js";
+import { checkResultPlacement, correctionHistory, differentIssue } from "./submission-integrity.js";
 import { matchDelivery, type SharedNotice } from "./delivery-evidence.js";
 import { needsHumanTimeCheck } from "./adjudication.js";
 import { actorScope, authorizedBinding } from "./github-activity.js";
@@ -489,15 +490,17 @@ export async function validateResolution(
     throw new ReviewConflict("授权、模型或材料已变化，转人工复核。");
   if (row.kind === "work_session") {
     const context = await workContext(db, item as typeof workSessions.$inferSelect, member.timezone, policy);
+    const previous = row.decision === "returned" ? await correctionHistory(db, row) : undefined;
     if (
       context.versionKey !== facts.timeline?.versionKey ||
       (facts.independentPassRequired && !facts.secondary) ||
       !(row.decision === "approved"
-        ? policy.approve && !needsHumanTimeCheck(context) && (!policy.requireResult || !!(item as typeof workSessions.$inferSelect).result.trim()) &&
+        ? policy.approve && !context.resultPlacement && !needsHumanTimeCheck(context) && (!policy.requireResult || !!(item as typeof workSessions.$inferSelect).result.trim()) &&
           (!(context.adjacent || context.bulk >= policy.batchCount || context.flags.length) || !!(row.facts as { secondary?: string }).secondary)
         : row.decision === "returned" && policy.returnMissing && !!facts.secondary &&
-          (row.round === 1 || (row.round <= policy.maxReturnRounds && !!facts.previousCorrection && facts.previousCorrection !== facts.correction)) &&
+          (row.round === 1 || (row.round <= policy.maxReturnRounds && differentIssue(previous, facts.correction))) &&
           (facts.correction === "result" ? policy.requireResult && !(item as typeof workSessions.$inferSelect).result.trim()
+            : facts.correction === "placement" ? !!context.resultPlacement
             : facts.correction === "overlap" ? !!context.overlaps.length && !(item as typeof workSessions.$inferSelect).parallelWork
             : ["task", "duration", "evidence", "branch"].includes(facts.correction ?? "")))
     )
@@ -575,6 +578,7 @@ export async function workContext(
     p,
   );
   const memory = await reviewMemory(db, item, timezone, p);
+  const placement = await checkResultPlacement(db, item, timezone);
   const normalize = (s: string) =>
     s
       .normalize("NFKC")
@@ -600,7 +604,9 @@ export async function workContext(
     bulk,
     adjacent,
     memory,
-    versionKey: digest([timezone, memory.packet, timeline.history, rows.map((r) => [r.id, r.version, r.approvalStatus, r.submissionStatus])]),
+    ...(placement ? { resultPlacement: { start:placement.start, otherStart:placement.otherStart } } : {}),
+    versionKey: digest([timezone, memory.packet, timeline.history, rows.map((r) => [r.id, r.version, r.approvalStatus, r.submissionStatus]),
+      ...(placement ? [placement] : [])]),
   };
 }
 export async function duplicate(db: Store, c: ReviewCase, keys: string[]) {

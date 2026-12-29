@@ -397,6 +397,22 @@ export async function github(
   };
 }
 
+// Only surface known reason codes. Paths, snippets, interpreter diagnostics
+// and values from an attachment must never be copied into a message.
+export function readerFailure(stderr:string) {
+  const reason = /(?:^|\n)ValueError: ([a-z ,]+)\s*$/u.exec(stderr)?.[1];
+  if (reason === "unsupported member") return "压缩包内有暂不支持的文件类型或额外的压缩层，未能读取全包";
+  if (reason === "unsafe archive entry" || reason === "directory payload") return "压缩包内有不安全的路径、重名文件或特殊条目，读取已停止";
+  if (reason === "coverage" || reason === "bundle limits" || reason === "single line length")
+    return "附件的展开体积、行数或正文长度超过本次读取范围，未将片段视作完整原件";
+  if (reason === "unreadable member" || reason === "invalid nested archive" || reason === "empty bundle")
+    return "压缩包内有空白文档或无法解析的文件，未能核对完整内容";
+  if (reason === "formula" || reason === "hidden cells" || reason === "hidden sheet")
+    return "表格含公式或隐藏数据，无法直接验证可见数值";
+  if (reason === "no text") return "图片中未识别到可核对的文字，已保留原图";
+  if (reason === "invalid pdf") return "PDF 文档无法打开或需要额外权限";
+  return "文件无法完整读取";
+}
 export async function parseFile(data: Buffer) {
   if (data.length > max) fail("附件超过解析上限");
   const python = process.env.REVIEW_PYTHON;
@@ -419,19 +435,25 @@ export async function parseFile(data: Buffer) {
         TMP: process.env.TMP,
         OMP_NUM_THREADS: "1",
       },
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
-    let result = "";
+    let result = "", diagnostic = "", tooLarge = false;
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (chunk) => { diagnostic = (diagnostic + chunk).slice(-2048); });
+    proc.stdout.setEncoding("utf8");
     proc.stdout.on("data", (d) => {
+      if (tooLarge) return;
       result += d;
-      if (result.length > 3500000) proc.kill();
+      if (result.length > 3500000) { tooLarge = true; proc.kill(); }
     });
     proc.on("error", no);
-    proc.stdin.on("error", no);
+    proc.stdin.on("error", (e: NodeJS.ErrnoException) => { if (e.code !== "EPIPE") no(e); });
     proc.stdin.end(data);
-    proc.on("close", (code) => {
+    proc.on("close", (code, signal) => {
       try {
-        if (code !== 0) fail("文件无法完整读取");
+        if (tooLarge) fail("附件识别结果超过可核对的范围，未采纳不完整内容");
+        if (signal) throw Object.assign(new Error("附件识别中断"), { retryable: true });
+        if (code !== 0) fail(readerFailure(diagnostic));
         ok(parts.parse(JSON.parse(result)));
       } catch (e) {
         no(e);

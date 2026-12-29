@@ -496,7 +496,34 @@ export function registerReviewRoutes(
         ? and(eq(cases.kind, "reimbursement"), ne(reimbursementRequests.status, "draft"))
         : undefined,
     );
-    const rows = await db
+    // Use the exact same authorization, current-version filter and read
+    // snapshot for the counters and their rows. Never include the reviewer's
+    // own work or an unassigned project in management totals.
+    const scope = and(
+      eq(cases.organizationId, a.organizationId),
+      mine ? eq(cases.membershipId, a.membershipId) : and(ne(cases.membershipId, a.membershipId), manager),
+      q.entity ? eq(cases.entityId, q.entity) : undefined,
+      // Never surface an old round as a second actionable application.
+      ["active", "manual", "queue", "service", "returned"].includes(q.filter)
+        ? and(
+            sql`not exists (select 1 from review_cases newer where newer.organization_id=${cases.organizationId}
+              and newer.kind=${cases.kind} and newer.entity_id=${cases.entityId} and newer.version>${cases.version})`,
+            or(
+              and(eq(cases.kind, "work_session"), isNull(workSessions.deletedAt),
+                inArray(workSessions.approvalStatus, ["pending_review", "returned"])),
+              and(eq(cases.kind, "reimbursement"), inArray(reimbursementRequests.status, ["pending", "returned"])),
+            ),
+          )
+        : undefined,
+    );
+    const incident = sql`coalesce(${cases.facts}->>'serviceIncident','false') = 'true'`;
+    const lanes = {
+      manual: and(inArray(cases.state, ["manual","appealed","shadow"]), sql`not (${incident})`),
+      queue: and(inArray(cases.state, ["queued","running"]), sql`not (${incident})`),
+      service: and(inArray(cases.state, ["manual","queued","running"]), incident),
+    };
+    const lane = q.filter === "manual" || q.filter === "queue" || q.filter === "service" ? q.filter : null;
+    const list = (store: Pick<Database, "select">) => store
       .select({
         c: cases,
         name: users.displayName,
@@ -521,43 +548,36 @@ export function registerReviewRoutes(
         reimbursementRequests,
         and(eq(reimbursementRequests.id, cases.entityId), eq(cases.kind, "reimbursement")),
       )
-      .where(
-        and(
-          eq(cases.organizationId, a.organizationId),
-          mine ? eq(cases.membershipId, a.membershipId) : and(ne(cases.membershipId, a.membershipId), manager),
-          q.entity ? eq(cases.entityId, q.entity) : undefined,
-          // Never surface an old round as a second actionable application.
-          ["active", "manual", "queue", "service", "returned"].includes(q.filter)
-            ? and(
-                sql`not exists (select 1 from review_cases newer where newer.organization_id=${cases.organizationId}
-                  and newer.kind=${cases.kind} and newer.entity_id=${cases.entityId} and newer.version>${cases.version})`,
-                or(
-                  and(eq(cases.kind, "work_session"), isNull(workSessions.deletedAt),
-                    inArray(workSessions.approvalStatus, ["pending_review", "returned"])),
-                  and(eq(cases.kind, "reimbursement"), inArray(reimbursementRequests.status, ["pending", "returned"])),
-                ),
-              )
-            : undefined,
-          q.filter === "active"
-            ? inArray(cases.state, ["running", "queued", "manual", "shadow", "appealed", "returned"])
-            : q.filter === "returned"
-              ? inArray(cases.state, ["returned", "appealed"])
-              : q.filter === "queue"
-                ? and(inArray(cases.state, ["queued", "running"]), sql`coalesce(${cases.facts}->>'serviceIncident','false') <> 'true'`)
-                : q.filter === "service"
-                  ? and(inArray(cases.state, ["manual", "queued"]), sql`(${cases.facts}->>'serviceIncident')='true'`)
-                  : q.filter === "manual"
-                    ? and(inArray(cases.state, ["manual", "appealed", "shadow"]),
-                      sql`coalesce(${cases.facts}->>'serviceIncident','false') <> 'true'`)
-                : q.filter === "automatic"
-                  ? sql`(${cases.facts}->>'automation'='true' or ${cases.facts}->'priorReturn'->>'automatic'='true')`
-                  : undefined,
-        ),
-      )
+      .where(and(scope,
+        lane ? lanes[lane] :
+        q.filter === "active" ? inArray(cases.state, ["running", "queued", "manual", "shadow", "appealed", "returned"]) :
+        q.filter === "returned" ? inArray(cases.state, ["returned", "appealed"]) :
+        q.filter === "automatic"
+          ? sql`(${cases.facts}->>'automation'='true' or ${cases.facts}->'priorReturn'->>'automatic'='true')` : undefined,
+      ))
       .orderBy(desc(cases.updatedAt), desc(cases.id))
       .limit(51)
       .offset(q.offset);
+    const { rows, counts } = !mine && !q.entity && lane ? await db.transaction(async tx => {
+      const [counts] = await tx.select({
+        manual: sql<number>`count(*) filter (where ${lanes.manual})::int`,
+        queue: sql<number>`count(*) filter (where ${lanes.queue})::int`,
+        service: sql<number>`count(*) filter (where ${lanes.service})::int`,
+      })
+      .from(cases)
+      .innerJoin(orgMemberships, eq(orgMemberships.id, cases.membershipId))
+      .innerJoin(users, eq(users.id, orgMemberships.userId))
+      .leftJoin(workSessions, and(eq(workSessions.id, cases.entityId), eq(cases.kind, "work_session")))
+      .leftJoin(approvalRequests, eq(approvalRequests.id, cases.requestId))
+      .leftJoin(
+        reimbursementRequests,
+        and(eq(reimbursementRequests.id, cases.entityId), eq(cases.kind, "reimbursement")),
+      )
+      .where(and(scope,inArray(cases.state, ["manual","appealed","shadow","queued","running"])));
+      return { rows: await list(tx), counts };
+    }, { isolationLevel:"repeatable read", accessMode:"read only" }) : { rows: await list(db), counts:undefined };
     return {
+      ...(counts ? { counts } : {}),
       more: rows.length > 50,
       items: rows.slice(0, 50).map(({ c, ...data }) => {
         const {

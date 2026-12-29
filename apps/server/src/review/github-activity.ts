@@ -160,6 +160,53 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
 }
 export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
 
+type NamedCommit = {
+  ref: string;
+  status: "in_window" | "outside" | "author_time_only" | "identity_unconfirmed" | "unresolved";
+  sha?: string;
+  authored?: string;
+  committed?: string;
+  title?: string;
+  change?: { files: number; tests: number; terms: string[]; complete: boolean };
+};
+
+// A named version may be on a deleted branch, or land after the shift.
+// Verify the actual Git object and numeric actor before exposing any details.
+// Context from later commits never enters the in-window evidence index.
+export async function resolveNamedCommits(
+  get: RepositoryReader, actor: Actor, work: Scope, index: CommitIndex, refs: string[], claim: string,
+) {
+  const rows: NamedCommit[] = [];
+  const valid = [...new Set(refs.filter(x => /^[a-f0-9]{7,40}$/i.test(x)).map(x => x.toLowerCase()))];
+  for (const ref of valid.slice(0, 12)) {
+    try {
+      const entry = commitSchema.extend({ files: z.array(z.unknown()) }).parse(await get("commits/" + ref));
+      if (!entry.sha.toLowerCase().startsWith(ref)) throw new MaterialUnavailable("版本不符");
+      if (!byActor(entry, actor)) {
+        rows.push({ ref, status: "identity_unconfirmed" });
+        continue;
+      }
+      const authored = entry.commit.author.date, committed = entry.commit.committer.date;
+      const detail = { sha: entry.sha, authored, committed, title: maskEvidence(entry.commit.message.split("\n")[0]!).slice(0, 140) };
+      if (inside(committed, work)) {
+        if (!index.commits.some(c => c.sha === entry.sha))
+          index.commits.push({ ...detail, branches: [], committedInWindow: true });
+        rows.push({ ref, ...detail, status: "in_window" });
+      } else {
+        const { files, complete } = await readChanges(get, { sha: entry.sha, initial: entry.files });
+        const result = analyzeChanges(files, claim);
+        rows.push({ ref, ...detail, status: inside(authored, work) ? "author_time_only" : "outside",
+          change: { files: result.files, tests: result.tests, terms: result.matches, complete: complete && !result.patchGaps } });
+      }
+    } catch (err) {
+      if (!(err instanceof MaterialUnavailable || err instanceof z.ZodError)) throw err;
+      rows.push({ ref, status: "unresolved" });
+    }
+  }
+  index.commits.sort((a,b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
+  return { rows, omitted: valid.length - rows.length };
+}
+
 export async function openReadOnlyRepository(binding: CompanyRepository, work: Scope, branchFilter?: readonly string[]) {
   const login = binding.accounts[work.membershipId], id = binding.accountIds?.[work.membershipId];
   if (!id || !login || !binding.repositoryId) throw new MaterialUnavailable("未绑定唯一的 GitHub 账号和仓库");
@@ -175,6 +222,7 @@ export async function openReadOnlyRepository(binding: CompanyRepository, work: S
   const summaries = new Map<string, FileFact[]>();
   return {
     index,
+    named: (refs: string[], claim: string) => resolveNamedCommits(get, actor, work, index, refs, claim),
     inspect: (commit: Commit, claim: string) => inspectCommit(get, actor, commit, claim, files => summaries.set(commit.sha, files)),
     page: (sha: string, page: number) => summaries.get(sha)?.slice((page - 1) * 25, page * 25),
   };

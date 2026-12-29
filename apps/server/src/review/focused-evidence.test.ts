@@ -32,6 +32,12 @@ it("resolves each excerpt once even across tasks; rejects ambiguous polarity, fo
   ]) expect(() => parse({...example,...edit})).toThrow();
   expect(workPrompt(false,true,"submitted")).toContain("本单未申报仓库交付");
   expect(repairInstruction(packet,["T1"],"引用不存在",true)).toContain("M1.1、M1.2");
+  const grouped = [{...example.citations[0],ref:1},{...example.citations[1],ref:"2"}];
+  expect(parse({...example,citations:{M1:grouped}}).checks).toHaveLength(2);
+  expect(()=>parse({...example,citations:{M2:grouped}})).toThrow();
+  expect(()=>parse({...example,citations:grouped})).toThrow();
+  expect(()=>parse({...example,citations:{M1:[...grouped,{...grouped[0],ref:"999"}]}})).toThrow();
+  expect(repairInstruction(packet,["T1"],"净时长",true)).toContain("alternative");
 });
 
 it("rechecks missing sources without copying model prose, inventing coverage or accepting a changed vote", () => {
@@ -66,6 +72,15 @@ it("reopens new original locations only once and never tries to erase an explici
   const unbound = { ...parse(example), checks:parse(example).checks.slice(0,1) };
   expect(focusEvidence([material],[[unbound],[unbound]],"课程切换",()=>false)?.tasks).toEqual(["T1","T2"]);
   expect(focusEvidence([material],[[unbound],[unbound]],"课程切换",()=>true)).toBeUndefined();
+});
+
+it("looks beyond a repetitive log for output in a second sample",()=>{
+  const unclear={...parse(example),checks:[],decision:"uncertain" as const,gap:"evidence" as const};
+  const original={...material,parts:[
+    ...Array.from({length:20},(_,i)=>({at:"压缩包第 1 项 · log · 第 "+(i+1)+" 行",text:"15:25:00 ERROR 课程切换失败，请重试"})),
+    {at:"压缩包第 2 项 · zip · 压缩包第 1 项 · md · 第 2 行",text:"切换后表头校验通过"},
+  ]};
+  expect(focusEvidence([original],[[unclear],[unclear]],"课程切换失败")?.locations.map(l=>l.at)).toContain(original.parts.at(-1)!.at);
 });
 
 it("coalesces adjacent short log records without dropping data or mixing files, OCR or redactions", () => {

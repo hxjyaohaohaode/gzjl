@@ -57,11 +57,12 @@ def pdf_pages(content, label, remaining):
         return remaining - len(doc)
 
 
-def evidence_bundle(doc):
-    """One level of inert, numbered log files and images. Never extract paths."""
+def bundle_members(doc, nested, budget):
+    """Validate the entire directory before opening any member. No extraction."""
     rows = []
     seen = set()
-    images = 0
+    if len(doc.infolist()) > (48 if nested else 500):
+        raise ValueError("bundle limits")
     for item in doc.infolist():
         name = unicodedata.normalize("NFKC", item.orig_filename)
         key = name.removesuffix("/").casefold()
@@ -79,18 +80,44 @@ def evidence_bundle(doc):
             continue
         ext = key.split("/")[-1].rpartition(".")[2]
         image = ext in {"jpg", "jpeg", "png", "webp"}
-        if not image and ext not in {"txt", "log", "md", "csv", "json", "jsonl", "diff", "patch", "pdf"}:
+        text = ext in {"txt", "log", "md", "csv", "json", "jsonl", "diff", "patch"}
+        if not text and (nested or not (image or ext in {"pdf", "zip"})):
             raise ValueError("unsupported member")
-        images += int(image)
-        if (not 0 < item.file_size <= (8_388_608 if image or ext == "pdf" else 200_000)
-                or len(rows) >= 32 or images > 8):
+        budget["images"] += int(image)
+        budget["archives"] += int(ext == "zip")
+        budget["bytes"] += item.file_size
+        budget["members"] += 1
+        # A zero-byte stdout/stderr log carries no information. It still
+        # consumes a slot and keeps its ordinal. Empty documents are invalid.
+        limit = 200_000 if text else 1_000_000 if ext == "zip" else 8_388_608
+        if ((not item.file_size and ext not in {"txt", "log"}) or item.file_size > limit
+                or len(rows) >= (16 if nested else 32) or budget["members"] > 64
+                or budget["bytes"] > 16_000_000 or budget["images"] > 8 or budget["archives"] > 4):
             raise ValueError("bundle limits")
         rows.append((item, ext, image))
+    return rows
+
+
+def evidence_bundle(doc, prefix="", budget=None):
+    """Allow one layer of exported text bundles, with shared recursion limits."""
+    if budget is None:
+        budget = {"members": 0, "images": 0, "archives": 0, "bytes": 0}
+    rows = bundle_members(doc, bool(prefix), budget)
+    before = len(parts)
     remaining_pages = 25
     for index, (item, ext, image) in enumerate(rows, 1):
         content = doc.read(item)
-        label = f"压缩包第 {index} 项 · {ext}"
-        if ext == "pdf":
+        if len(content) != item.file_size:
+            raise ValueError("unreadable member")
+        label = f"{prefix}压缩包第 {index} 项 · {ext}"
+        if not content:
+            continue
+        if ext == "zip":
+            if not content.startswith(b"PK\x03\x04"):
+                raise ValueError("invalid nested archive")
+            with zipfile.ZipFile(io.BytesIO(content)) as export:
+                evidence_bundle(export, label + " · ", budget)
+        elif ext == "pdf":
             remaining_pages = pdf_pages(content, label + " · 页 ", remaining_pages)
         elif image:
             if not content.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not (
@@ -111,6 +138,8 @@ def evidence_bundle(doc):
                         raise ValueError("coverage")
         if sum(len(v["text"]) for v in parts) > 180000:
             raise ValueError("coverage")
+    if len(parts) == before:
+        raise ValueError("empty bundle")
 
 
 if data.startswith(b"%PDF-"):

@@ -17,6 +17,8 @@ import { TimerService } from "../timer/service.js";
 import { WorkCorrectionService } from "./correction-service.js";
 import { WorkSessionService } from "./service.js";
 import { registerWorkRoutes } from "./routes.js";
+import { checkResultPlacement } from "../review/submission-integrity.js";
+import { reviewPolicies } from "@workbench/db/schema";
 
 const clients: PGlite[] = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T12:00:00Z")); });
@@ -81,6 +83,34 @@ it("a plan stays outside facts until its exact scheduled end, including the last
   expect((await work.listOwn(employee, 10, { recordKind: "fact" }))).toEqual([]);
   vi.setSystemTime(new Date("2026-09-22T14:00:00Z"));
   expect((await work.realizePlanOwn(employee, plan.id, 1)).recordKind).toBe("fact");
+});
+
+it("compares only submitted outcomes of the same project and owner, retaining an unchanged return but never a draft",async()=>{
+  const {db,employee,reviewer,work}=await fixture();
+  await db.insert(reviewPolicies).values({organizationId:employee.organizationId,membershipId:reviewer.membershipId,
+    generation:1,policy:{mode:"active",rollout:100,requireResult:true,returnMissing:true}});
+  const {project,root}=await new ProjectService(db).create(reviewer,{key:"ALIGN",name:"项目交叉核对",color:"#3468f5"});
+  await db.insert(projectMembers).values({projectId:project.id,membershipId:employee.membershipId,role:"member"});
+  const a="排查界面订单导出文件格式并确认校验日志路径";
+  const b="补充学习模块结业记录反馈并重建题目索引";
+  const make = (start:string,end:string,content:string,result:string) => work.createManual(employee,{
+    ...input("2026-09-22T"+start+":00Z","2026-09-22T"+end+":00Z"),content,result,
+    primaryProjectNodeId:root.id,projectNodeIds:[root.id],
+  });
+  const first=await make("06:00","07:00",a,b);
+  const last=await make("09:00","10:00",b,a);
+  const submitted=await work.submit(employee,first.id,first.version);
+  const read=async(id:string)=>(await db.select().from(workSessions).where(eq(workSessions.id,id)))[0]!;
+  expect(await checkResultPlacement(db,await read(first.id),"UTC")).toBeUndefined();
+  await work.submit(employee,last.id,last.version);
+  expect(await checkResultPlacement(db,await read(first.id),"UTC")).toMatchObject({start:"06:00",otherStart:"09:00"});
+  const human:AuthContext={...reviewer,grants:[{permission:"work.review",scopeKind:"organization",scopeId:null}]};
+  const [request]=await db.select().from(approvalRequests).where(eq(approvalRequests.entityId,first.id));
+  await new ApprovalService(db).decide(human,request!.id,"returned","核对两次结果的归属",{expectedVersion:submitted.version});
+  expect(await checkResultPlacement(db,await read(last.id),"UTC")).toMatchObject({otherStart:"06:00"});
+  const returned=await read(first.id);
+  await db.update(workSessions).set({version:returned.version+1,result:"新的私人草稿"}).where(eq(workSessions.id,first.id));
+  expect(await checkResultPlacement(db,await read(last.id),"UTC")).toBeUndefined();
 });
 
 it("only project participants may link timer work to a project node", async () => {

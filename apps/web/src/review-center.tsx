@@ -71,6 +71,8 @@ type Investigation = {
   scope?: "submitted" | "repository" | "discovery" | "context";
   tools: { tool: string; via: "model" | "required"; status: string; count?: number }[];
   github?: {
+    named?: { rows: { ref:string; status:"in_window"|"outside"|"author_time_only"|"unresolved"|"identity_unconfirmed";
+      committed?:string; change?:{ files:number; tests:number; complete:boolean } }[]; omitted:number };
     report?: { listed: number; matchedInWindow: number };
     pace?: { points: string[]; substantiveCommits: number; files: number; lines: number; maxGap: number;
       intervals: number[]; merges: number; patchGaps: number; thin: boolean };
@@ -105,6 +107,17 @@ function InvestigationTrail({ data, upgraded }: { data: Investigation; upgraded?
       {gh && totals && (
         <>
           {gh.reason && <p className="rv-caution">{gh.reason}</p>}
+          {gh.named?.rows.map(item => (
+            <p key={item.ref}>
+              <code>{item.ref}</code> · {({
+                in_window:"本人在申报时段内提交", outside:"提交在时段外，仅供对照",
+                author_time_only:"仅编写时间在时段内", identity_unconfirmed:"未匹配到本人账号", unresolved:"版本未能确认",
+              })[item.status]}
+              {item.committed && <> · {exactTime(item.committed)}</>}
+              {item.change && <> · {item.change.files} 个文件，含 {item.change.tests} 个测试文件{!item.change.complete && "（部分读取）"}</>}
+            </p>
+          ))}
+          {!!gh.named?.omitted && <small>还有 {gh.named.omitted} 个版本号未逐一核对，未计作已验证。</small>}
           {gh.report && <p>工作报告列出 {gh.report.listed} 个提交编号，其中 {gh.report.matchedInWindow} 个匹配本人的时段内记录。未匹配项可能属于其他时段。</p>}
           {gh.count > 0 ? <p>已查 {gh.inspected} / {gh.count} 次提交 · 累计 {totals.files} 个文件变更 · +{totals.additions} / −{totals.deletions}</p>
             : gh.complete && <p>申报时段内没有匹配到本人的提交。未提交、离线工作或协作都可能出现这种情况。</p>}
@@ -353,7 +366,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
         {r.deadline && <strong>补正至 {date(r.deadline)}</strong>}
       </div>
       {verdict && <div role="status" className="rv-verdict">
-        <strong>{r.facts.serviceIncident ? "系统将在稍后重试" : returned ? "退回原因与补法" :
+        <strong>{r.facts.serviceIncident ? (r.facts.retryAt ? "等待系统重试" : "服务异常 · 员工无需补交") : returned ? "退回原因与补法" :
           r.state === "approved" ? "通过依据" : r.state === "manual" ? "需要核对" : "处理说明"}</strong>
         {r.focus && r.state === "manual" ? <>
           <p>{reviewQuestion(r)}</p>
@@ -684,9 +697,9 @@ export function ReviewCenter({
   const selection = filter === "manual" ? lane : filter === "history" ? history : filter;
   const query = useQuery({
     queryKey: ["review-cases", mine, selection, page, entity],
-    refetchInterval: selection === "queue" || selection === "active" ? 30000 : false,
+    refetchInterval: filter === "manual" || selection === "active" ? 30000 : false,
     queryFn: () =>
-      api<{ items: Row[]; more: boolean }>(
+      api<{ items: Row[]; more: boolean; counts?: Record<string,number> }>(
         "/api/review/cases?mine=" +
           Number(mine) +
           "&filter=" +
@@ -711,8 +724,12 @@ export function ReviewCenter({
       {!mine && !entity && filter === "manual" && (
         <div className="rv-lanes" role="group" aria-label="审核进度">
           {Object.entries({ manual: "需要人工", queue: "等待与核验", service: "服务异常" }).map(([key, label]) => (
-            <button key={key} type="button" aria-pressed={lane === key}
-              onClick={() => { setLane(key); setPage(0); setExpanded(new Set()); setSearch(""); }}>{label}</button>
+            <button key={key} type="button" aria-label={label} aria-pressed={lane === key}
+              aria-description={query.data?.counts ? "可查看 " + query.data.counts[key] + " 条" : undefined}
+              onClick={() => { setLane(key); setPage(0); setExpanded(new Set()); setSearch(""); }}>
+              {label}
+              <span className="rv-lane-count" aria-hidden="true">{query.data?.counts?.[key] ?? "–"}</span>
+            </button>
           ))}
         </div>
       )}

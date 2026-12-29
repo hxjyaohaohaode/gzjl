@@ -20,6 +20,31 @@ def extract(entries):
 
 
 class BundleTest(unittest.TestCase):
+    def test_exported_samples_and_empty_streams_keep_real_locations(self):
+        def export(entries):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as sample:
+                for name, text in entries:
+                    sample.writestr(name, text)
+            return data.getvalue()
+        sample = export([("record.json", '{"done":false}'), ("summary.md", "样例结果"),
+                         ("checksums.txt", "checksum")])
+        result = extract([("stdout.log", ""), ("stderr.txt", ""), ("export.zip", sample),
+                          ("empty.zip", sample), ("complete.zip", sample), ("case.md", "case")])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = json.loads(result.stdout)
+        self.assertEqual(len(records), 10)
+        self.assertEqual(records[1]["at"], "压缩包第 3 项 · zip · 压缩包第 2 项 · md · 第 1 行")
+        self.assertEqual(records[-1]["at"], "压缩包第 6 项 · md · 第 1 行")
+        for inner in [[("app.py", "x")], [("nested.zip", sample)], [("../escaped.md", "unsafe")],
+                      [("empty.txt", "")], [("x.txt", "a"), ("X.txt", "b")],
+                      [(str(i)+".txt", "line") for i in range(17)]]:
+            blocked = extract([("log.txt", "do not return partial data"), ("example.zip", export(inner))])
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertEqual(blocked.stdout, b"")
+        self.assertNotEqual(extract([("zero.log", "")]).returncode, 0)
+        self.assertNotEqual(extract([(str(i)+".zip", sample) for i in range(5)]).returncode, 0)
+
     def test_source_positions(self):
         result = extract([("日志/", ""), ("日志/a.log", "\ufeff21:44 test\n\n通过"),
                           ("b.diff", "+ new"), ("c.json", '{"status":"ok"}')])
