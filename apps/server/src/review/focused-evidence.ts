@@ -93,7 +93,7 @@ export function focusEvidence(readings: Reading[], passes: Result[][], subject: 
   verified?: (check: Result["checks"][number]) => boolean) {
   if (passes.length !== 2 || passes.some(pass => !pass.length)) return;
   const decisions = passes.flat();
-  if (decisions.some(r => r.gap === "dispute" || r.decision === "missing_result" || r.workload === "conflict" ||
+  if (decisions.some(r => r.gap === "dispute" || r.gap === "system" || r.decision === "missing_result" || r.workload === "conflict" ||
       r.checks.some(check => check.status === "contradicts") || r.tasks?.some(t => t.status === "contradicts"))) return;
   // Two positive opinions can still rely on the same self-report. Reopen
   // uncited primary material for that specific task without changing its vote.
@@ -127,6 +127,13 @@ export function focusEvidence(readings: Reading[], passes: Result[][], subject: 
     return [...new Set([...byFile.values(),...ranked])].slice(0,8);
   }).sort((a,b) => b.score-a.score || a.material-b.material).slice(0,16);
   if (!hits.length) return;
-  return { tasks:[...refs], locations:hits.map(({material,at}) => ({ material, at })),
+  // A complete, independently grounded reading already examined all the
+  // originals. Do not pay to repeat it or let a new vote displace it. When
+  // independence is unclear (e.g. OCR), both readers must still re-check.
+  const reviewSlots = passes.flatMap((pass,i) => verified && pass.length === 1 && pass.every(r =>
+    r.decision === "supported" && r.workload === "consistent" && (!r.gap || r.gap === "none") &&
+    r.tasks?.length && r.tasks.every(t => t.status === "supports" && !needsSource(t)) &&
+    r.checks.every(c => c.status === "supports" || c.status === "unknown")) ? [] : [i]);
+  return { tasks:[...refs], locations:hits.map(({material,at}) => ({ material, at })), reviewSlots,
     instructions:"逐项回查未引用的原件位置。每项都要找能直接核对该任务的原件。本人自述或汇总不能独立作证。查到对应改动时将其具体片段关联到该任务，找不到就指出缺哪步。定位提示本身不是证据。区分实现、执行和上线，未申报的阶段不要求验收。" };
 }

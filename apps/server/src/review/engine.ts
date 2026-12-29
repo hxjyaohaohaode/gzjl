@@ -63,12 +63,12 @@ import {
 
 import { coverageRepair, decodeWorkResponse, needsPlacementCheck, placementPrompt, repairInstruction, workChecklist, workPrompt } from "./work-protocol.js";
 
-function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number) {
+function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number, tasks: number) {
   const jsonOnly = provider.generationOptions.protocol === "openai_compatible" && /deepseek/i.test(model);
   // The response contains references and an explanation, never a second copy
   // of the evidence. Reserve extra space for each source and for reasoning models.
   const maxOutputTokens = Math.min(provider.maxOutputTokens, Math.floor(policy.contextTokens / 3),
-    jsonOnly ? 4096 + items * 256 : Infinity);
+    jsonOnly ? 4096 + items * 256 + Math.max(0, tasks - 4) * 192 : Infinity);
   return { jsonOnly, maxOutputTokens };
 }
 
@@ -342,7 +342,7 @@ export class ReviewEngine {
     processReview = false,
   ) {
     const model = second && p.secondModel ? p.secondModel : provider.model;
-    const { jsonOnly, maxOutputTokens } = outputBudget(provider, p, model, items.length);
+    const { jsonOnly, maxOutputTokens } = outputBudget(provider, p, model, items.length, facts.tasks.length);
     const refs = facts.tasks.map(t => t.ref);
     const claims = claimReferences(fields ?? claim);
     if (!claims.length) claims.push({ field: "申报", ref: "C1", text: "本次仅提交了材料，需从原件识别交付与实际工作" });
@@ -714,8 +714,8 @@ export class ReviewEngine {
       model: provider.model,
       modelVersion: provider.configurationVersion,
       prompt: promptVersion,
-      citationProtocol: work ? 4 : 3,
-      reviewLimit: outputBudget(provider, p, provider.model, readings.length).maxOutputTokens,
+      citationProtocol: work ? 5 : 3,
+      reviewLimit: outputBudget(provider, p, provider.model, readings.length, tasks.length).maxOutputTokens,
     };
     // Keep coverage and time checks even if a provider or a quota fails.
     const snapshot = await this.db
@@ -799,10 +799,12 @@ export class ReviewEngine {
     }));
     const priorReadings = focusedCheck ? summarizeReadings() : undefined;
     if (focusedCheck) {
-      // Both passes re-read the originals without seeing each other's votes.
-      const focused = { ...context, focusedCheck };
-      first = await this.inspect(c, p, provider, claim, focused, readings, progress, fields);
-      second = await this.inspect(c, p, provider, claim, focused, readings, progress, fields, true);
+      // Keep the routing decision out of the request. Each reopened reader
+      // sees the full original packet and locators but no prior conclusions.
+      const { reviewSlots, ...locators } = focusedCheck;
+      const focused = { ...context, focusedCheck: locators };
+      if (reviewSlots.includes(0)) first = await this.inspect(c, p, provider, claim, focused, readings, progress, fields);
+      if (reviewSlots.includes(1)) second = await this.inspect(c, p, provider, claim, focused, readings, progress, fields, true);
       process = findUnexaminedProcess();
     }
     let processCheck;
@@ -1052,7 +1054,8 @@ export class ReviewEngine {
       gap: r.gap,
       placement: r.placement ?? undefined,
       gapTaskRef: r.gapTaskRef ?? undefined,
-      tasks: r.tasks?.map(t => ({ ref: t.ref, status: t.status, reason: plainReview(t.reason, 220), locations: t.checks.map(c => plainReview(c.at, 85)) })),
+      tasks: r.tasks?.map(t => ({ ref: t.ref, status: t.status, missing: t.missing,
+        reason: plainReview(t.reason, 220), locations: t.checks.map(c => plainReview(c.at, 85)) })),
       ...describeFinding(r),
       checks: r.checks.map(({ id, at, status, quote }) => ({ id, at, status, quoteHash: digest(quote) })),
     }));

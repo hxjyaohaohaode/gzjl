@@ -53,7 +53,20 @@ export function taskList(text: string) {
     .map(s => s.replace(/^\s*[（(]?\d{1,2}(?:[)、）]|\.(?!\d))\s*/u,""))
     .filter(s => !/^\s*(?:(?:对应)?(?:提交(?:哈希|记录)?|推送|commit|sha)[：:\s]+[a-f0-9]{7,40}\b(?:[\s，、,]+[a-f0-9]{7,40}\b)*[。.\s]*)+$/i.test(s))
     .map(v => plainReview(v, 320)).filter(v => /[\p{L}\p{N}]{2}/u.test(v));
-  return [...new Set(units)].map((text,i) => ({ ref: "T" + (i + 1), text }));
+  // Preserve the wording. A heading ending in a colon introduces the
+  // following step; a bare duplicate-SHA note explains the preceding one.
+  // Neither is a second deliverable. Do not drop a standalone note or
+  // truncate a step in order to join it.
+  const steps: string[] = [];
+  for (const unit of units) {
+    const previous = steps.at(-1);
+    const heading = previous && /^[^。！？；：:\n]{2,62}[：:]$/u.test(previous);
+    const copy = /^[a-f0-9]{7,40}\s*(?:为|是|属于)同一(?:次)?(?:改动|变更|修改|提交)的(?:另一(?:个)?|其他)?分支副本[。.]?$/iu.test(unit);
+    if (previous && (heading || copy) && previous.length + unit.length < 320)
+      steps[steps.length - 1] = previous + " " + unit;
+    else steps.push(unit);
+  }
+  return [...new Set(steps)].map((text,i) => ({ ref: "T" + (i + 1), text }));
 }
 
 // A claim can be covered by different documents in each pass. A supporting
@@ -74,6 +87,25 @@ type Gap = "overlap" | "result" | "task" | "duration" | "evidence" | "branch" | 
 type Correction = { code: Gap; reason: string };
 type Overlap = { start: string; end: string; seconds: number };
 
+// A conclusion about the effort or work volume must not negate a separate
+// finding about a transposed result. Preserve a hedge without an explicit
+// object, or one which might refer to the result or a continuation.
+const placementDoubt = /(?:不能|不足以|无法|尚难|难以|未能).{0,8}?(?:判断|确认|确定|认定|排除)/u;
+function doubtsPlacement(text: string) {
+  if (/(?:疑似|或许|可能|似乎|也许|未必|不能排除|是否|不是|不一定).{0,10}(?:填反|错位|写反|贴反|另一(?:单|时段|组)|互换|对调)|(?:归属|错位|填反|写反|贴反).{0,6}(?:待定|不明|尚不明确|无法确认|存疑|有待确认)/u.test(text)) return true;
+  if (/并非|未见.{0,10}错位|(?:没有|并未|未必|并不|不是|未发生).{0,6}(?:填反|错位|写反|贴反)|(?:不排除|有可能|可能是|可能存在|可能为).{0,12}(?:延续|衔接|跨段|跨时段)|是否.{0,6}(?:错位|写反|填反|贴反)/u.test(text))
+    return true;
+  for (const clause of text.split(/[，,；;。！？\n]/u)) {
+    const doubt = placementDoubt.exec(clause);
+    if (!doubt) continue;
+    if (/结果|归属|错位|填反|写反|贴反|延续|衔接|跨段|跨时段|两栏|对调|排除/u.test(clause)) return true;
+    const object = clause.slice(doubt.index + doubt[0].length);
+    if (!/^(?:本单|本次|全部|整段|这段|实际|申报|的|工作与|工作规模与|工作量与|工作规模和|工作量和){0,4}(?:投入|时长|工时|工作量|工作规模)/u.test(object) ||
+        placementDoubt.test(object)) return true;
+  }
+  return false;
+}
+
 function placementConfirmation(r: Result) {
   // The result field and the duration are separate questions. A reviewer
   // can flag effort as well, but a duration concern alone says nothing
@@ -85,15 +117,21 @@ function placementConfirmation(r: Result) {
   // A speculation, a negated mismatch or a quoted suggestion must never
   // be counted as the second confirmation.
   const s = r.explanation;
-  if (/并非|未见.{0,10}错位|没有.{0,6}(?:填反|错位|写反)|(?:不能|不足以|无法|尚难|难以|未能).{0,8}(?:判|确认|确定|认定|排除)|不排除.{0,12}延续|可能是.{0,6}延续|是否.{0,6}(?:错位|写反|填反)/u.test(s)) return false;
+  if (doubtsPlacement(s)) return false;
   return /结果|成果|两栏/u.test(s) &&
     /错位|写反|填反|填错|错填|混入|交叉|贴反|互换|对调|不对应|未对应|不符|不一致|不匹配|另.{0,5}(?:时段|一组|一单)|属于另|对应另/u.test(s);
 }
 
 function placementDetail(r: Result) {
-  const summary = plainReview(r.explanation, 180);
+  const summary = plainReview(r.explanation, 900);
   if (!r.placement || /已隐去|系统错误|手动|虚报|造假|作弊|扣薪|欺诈|指令|验证码|口令|密钥|密码/u.test(summary)) return "";
-  return summary.replace(/[。！]+$/u,"") + "。";
+  const sentences = summary.split(/[。！]/u).map(s => s.trim()).filter(Boolean);
+  const linked = sentences.filter(s => /补入|填写|写的|结果|错位|填反|写反|两栏|归属|成果/u.test(s) &&
+    !placementDoubt.test(s));
+  const detail = (linked.length ? linked : sentences).slice(0,2).join("。");
+  if (detail.length <= 240) return detail ? detail + "。" : "";
+  const end = detail.slice(0,240).search(/[。；，][^。；，]*$/u);
+  return end >= 40 ? detail.slice(0,end) + "。" : "";
 }
 
 // A common label is not enough. When the readers chose different labels
@@ -107,6 +145,25 @@ function sameMissingDeliverable(a: Result, b: Result) {
         t.status === "unknown" && t.reason.trim().length >= 6) &&
       !r.tasks.some(t => t.status === "contradicts"))) return false;
   return a.gap === "evidence" && b.gap === "duration" || a.gap === "duration" && b.gap === "evidence";
+}
+
+// Readers can put different issues first. Use only a task explicitly
+// nominated by one reader AND independently diagnosed with the same
+// missing fact by both. Two generic "unknown" marks do not qualify.
+function commonDeliverable(a: Result, b: Result) {
+  if (!a.gapTaskRef || !b.gapTaskRef || a.gapTaskRef === b.gapTaskRef ||
+      [a,b].some(r => r.decision !== "uncertain" || r.gap !== "evidence" || r.placement ||
+        r.workload === "conflict" || r.nextStep.trim().length < 6 ||
+        r.tasks?.some(t => t.status === "contradicts"))) return;
+  const ordered = [a,b].sort((x,y) => Number(x.gapTaskRef!.slice(1)) - Number(y.gapTaskRef!.slice(1)));
+  for (const reader of ordered) {
+    const ref = reader.gapTaskRef;
+    const left = a.tasks?.find(t => t.ref === ref);
+    const right = b.tasks?.find(t => t.ref === ref);
+    if (!left?.missing || left.missing !== right?.missing || left.status !== "unknown" || right.status !== "unknown" ||
+        [left,right].some(t => t.reason.trim().length < 10 || t.checks.some(c => c.status === "contradicts"))) continue;
+    return reader;
+  }
 }
 
 function sameOriginal(a: string, b: string) {
@@ -140,13 +197,16 @@ export function verifiedCorrection(input: {
       " 与另一条工时重复计入 " + durationLabel(slot.seconds) + more +
       "。请在原单核对起止、休息和这段时间的归属。若确为并行工作，请说明两项工作的分工，可申请复核。");
   }
-  if (both.some(r => r.checks.some(c => c.status === "contradicts"))) return null;
+  if (both.some(r => r.checks.some(c => c.status === "contradicts") || r.gap === "dispute" ||
+      r.gap === "system" || r.tasks?.some(t => t.status === "contradicts"))) return null;
   if (input.missing && both.every(r => r.decision === "missing_result" && r.workload !== "conflict"))
     return accept("result", "原单的「工作结果」一栏为空，当前规则要求填写。请写明本轮实际进展或排查结论，尚未完成时写明卡在哪一步。已交的材料无需重传。");
-  if (input.missing || input.systemBlocked) return null;
+  if (input.missing || input.systemBlocked || both.some(r => r.workload === "conflict")) return null;
   if (input.placement) {
     const a = primary.find(placementConfirmation), b = counter.find(placementConfirmation);
     if (!a || !b || (a.gap === "duration" && b.gap === "duration") ||
+        (a.placement && b.placement && (a.placement.taskRef !== b.placement.taskRef ||
+          a.placement.resultRef !== b.placement.resultRef)) ||
         input.parallel || both.some(r => r.decision === "supported" || r.workload === "conflict" ||
         r.placement && r.placement.status !== "misplaced")) return null;
     if (input.independent && [a,b].some(r => !r.placement ||
@@ -164,9 +224,12 @@ export function verifiedCorrection(input: {
       sameMissingDeliverable(primary[0]!,counter[0]!);
     const a = sharedGap ? primary[0] : primary.find(match), b = sharedGap ? counter[0] : counter.find(match);
     if (!a || !b) continue;
-    if (a.gapTaskRef && b.gapTaskRef && a.gapTaskRef !== b.gapTaskRef) continue;
+    const common = code === "evidence" && !input.parallel && primary.length === 1 && counter.length === 1
+      ? commonDeliverable(a, b) : undefined;
+    if (a.gapTaskRef && b.gapTaskRef && a.gapTaskRef !== b.gapTaskRef && !common) continue;
+    const target = common?.gapTaskRef ?? a.gapTaskRef ?? b.gapTaskRef;
     const sharedTask = a.tasks?.find(x => x.status === "unknown" &&
-      (!(a.gapTaskRef || b.gapTaskRef) || x.ref === (a.gapTaskRef ?? b.gapTaskRef)) &&
+      (!target || x.ref === target) &&
       b.tasks?.some(y => y.ref === x.ref && y.status === "unknown"));
     // Require the same verified task and original. Different locations
     // count only when both explicitly identify the same process gap.
@@ -176,11 +239,17 @@ export function verifiedCorrection(input: {
         (ref === a.gapTaskRef && ref === b.gapTaskRef && k.at !== c.at && sameOriginal(k.at, c.at) &&
           !input.parallel && primary.length === 1 && counter.length === 1));
     const sameProcess = code === "duration" && a.workload === "uncertain" && b.workload === "uncertain" &&
-      a.tasks?.some(x => x.status === "supports" && b.tasks?.some(y => y.ref === x.ref && y.status === "supports" &&
+      a.tasks?.some(x => (!target || x.ref === target) && x.status === "supports" &&
+        b.tasks?.some(y => y.ref === x.ref && y.status === "supports" &&
         x.checks.some(c => y.checks.some(k => sameLocation(x.ref, c, k)))));
+    // A common claim can span several operations. Once a specific task
+    // was nominated, identical claim text alone cannot corroborate it.
+    if (target && !(code === "duration" ? sameProcess : sharedTask)) continue;
+    if (sharedTask?.missing && b.tasks?.some(t => t.ref === sharedTask.ref &&
+        t.missing && t.missing !== sharedTask.missing)) continue;
     if ((!sharedTask && !sameProcess && a.claim !== b.claim) || both.some(r => r.decision === "supported" &&
         (r.claim === a.claim || r.claim === b.claim || r.tasks?.some(t => t.ref === sharedTask?.ref && t.status === "supports")))) continue;
-    const finding = sharedGap && a.gap === "evidence" ? a : b;
+    const finding = common ?? (sharedGap && a.gap === "evidence" ? a : b);
     const suggestion = plainReview(finding.nextStep, 180);
     const why = plainReview(finding.explanation, 260);
     if (/拒绝|虚报|作假|欺诈|造假|处罚|扣薪|作弊|网关|权限不足|无法访问|系统错误|超时|服务异常|未授权|登录失败/.test(why + suggestion)) continue;

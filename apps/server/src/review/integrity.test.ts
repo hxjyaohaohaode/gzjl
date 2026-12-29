@@ -85,6 +85,15 @@ it("requires two grounded statements about the result field, without overriding 
   expect(verifiedCorrection({...pair,primary:[effort],counter:[effort]})).toBeNull();
   expect(verifiedCorrection({...pair,parallel:true,counter:[effort]})).toBeNull();
   expect(verifiedCorrection({...pair,counter:[{...effort,placement:null}]})).toBeNull();
+  const provisional = (explanation: string) => ({ ...observed, explanation });
+  const first = provisional("原单结果栏写的是另一组预览改动，与本单数据库查询不对应。无法据此确认工作规模与实际投入。");
+  const second = provisional("两项改动已有依据，但工作结果补入的却是另一组内容。因此仍不能认定本单工作与投入完全相符。");
+  expect(verifiedCorrection({...pair,primary:[first],counter:[second]})?.code).toBe("placement");
+  for(const hedge of ["无法确认。","不能确定结果归属。","未能确认两栏是否写反。","不能排除是同一工作延续。",
+    "无法确认时长和结果归属。","实际投入无法判断。","有可能是另一单的延续。","无法据此判断是否是跨时段衔接。"])
+    expect(verifiedCorrection({...pair,counter:[provisional(first.explanation + hedge)]})).toBeNull();
+  for(const changed of [{taskRef:"C3"},{resultRef:"C4"}])
+    expect(verifiedCorrection({...pair,counter:[{...observed,placement:{...observed.placement!,...changed}}]})).toBeNull();
   for(const change of [{checks:[]},{placement:{...observed.placement!,status:"continuation" as const}},
     {explanation:"工作结果没有填反，确实属于另一时段的延续。"},{explanation:"无法排除结果错位。"},
     {placement:undefined},{decision:"supported" as const}])

@@ -9,6 +9,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Database } from "@workbench/db";
+import { projectBranches, projectMembers, projectNodes, projects, workSessionProjectLinks } from "@workbench/db/schema";
 import { attachmentLinks,evidenceReadings,approvalRequests,reviewCases,reviewPolicies,reviewUsage,attachments, compensationPlans, compensationPlanVersions, notifications, organizations, orgMemberships, payPeriods, payrollAdjustments, payrollItems, payrollItemComponents, payrollRuns, payrollExportBatches, reimbursementRequests, users, workSessions } from "@workbench/db/schema";
 import type { AuthContext } from "../auth/service.js";
 import { loadServerConfig } from "../config.js";
@@ -567,7 +568,7 @@ it("requires all receipt amounts to be independently labelled in the same origin
   expect(matchesReceipt(text+"；退款：0；已分摊：0；总额：89",bill)).toBe(false);
 });
 
-async function checkedDocument(db:Database,employee:AuthContext,entityType:"work_session"|"reimbursement",entityId:string,text:string){
+async function checkedDocument(db:Database,employee:AuthContext,entityType:"work_session"|"reimbursement",entityId:string,text:string,projectIds:string[]=[]){
   const sha256=digest(text);
   const [proof]=await db.insert(attachments).values({organizationId:employee.organizationId,
     uploadedBy:employee.membershipId,kind:"file",status:"available",visibility:"management_only",sha256,
@@ -575,7 +576,7 @@ async function checkedDocument(db:Database,employee:AuthContext,entityType:"work
   await db.insert(attachmentLinks).values({attachmentId:proof!.id,createdBy:employee.membershipId,entityType,entityId});
   const parts=[{at:"p1",text}];
   await db.insert(evidenceReadings).values({organizationId:employee.organizationId,expires:new Date(Date.now()+600000),
-    key:digest(["v2",proof!.id,proof!.version,sha256,proof!.visibility,employee.membershipId,[]]),
+    key:digest(["v2",proof!.id,proof!.version,sha256,proof!.visibility,employee.membershipId,projectIds]),
     reading:{id:proof!.id,version:proof!.version,source:"附件正文或识别结果",weak:false,parts,fingerprint:digest(parts)}});
 }
 function supported(beforeReply:()=>Promise<void>,bill:Record<string,string>|null=null):typeof fetch{
@@ -829,6 +830,58 @@ it.each([0.98, 0.52])("uses the submitted screenshot without a repository and ve
   const [event]=await db.select().from(reviewCases);
   expect(event,JSON.stringify(event)).toMatchObject({state:score>0.9?"approved":"manual"});
   expect(event!.reason).not.toMatch(/分支|GitHub/i);
+});
+
+it("returns only the current original when both readers locate swapped results despite a separate effort doubt", async () => {
+  const { db, employee, reviewer } = await fixture();
+  const { organizationId, membershipId } = employee;
+  await db.insert(reviewPolicies).values({organizationId, membershipId:reviewer.membershipId, generation:1,
+    policy:{mode:"active",rollout:100,approve:true,returnMissing:true,requireResult:true}});
+  const [project] = await db.insert(projects).values({organizationId,createdBy:membershipId,key:"REVIEW",name:"原单测试"}).returning();
+  const projectId = project!.id;
+  await db.insert(projectMembers).values({projectId,membershipId});
+  const [branch] = await db.insert(projectBranches).values({projectId,name:"项目主线",createdBy:membershipId}).returning();
+  const [node] = await db.insert(projectNodes).values({projectId,branchId:branch!.id,createdBy:membershipId,title:"交付校验"}).returning();
+  const first = "核对导出订单中中文列名的顺序和空字段提示文字";
+  const second = "修复搜索页面输入特殊符号后无限加载的问题";
+  async function create(hour:number,content:string,result:string) {
+    const startAt = new Date(Date.UTC(2026,8,8,hour));
+    const [item] = await db.insert(workSessions).values({organizationId,membershipId,startAt,
+      endAt:new Date(+startAt+3600000),timezone:"UTC",grossSeconds:3600,netSeconds:3600,
+      source:"manual",content,result,visibility:"management_only"}).returning();
+    await db.insert(workSessionProjectLinks).values({workSessionId:item!.id,projectId,
+      projectNodeId:node!.id,projectBranchId:branch!.id,isPrimary:true});
+    await checkedDocument(db,employee,"work_session",item!.id,content+"，已核对页面反馈",[projectId]);
+    return new WorkSessionService(db).submit(employee,item!.id,item!.version);
+  }
+  const target = await create(3,first,second);
+  vi.advanceTimersByTime(1000);
+  const peer = await create(6,second,first);
+  let count = 0;
+  const model:typeof fetch = async (_url,init) => {
+    const body = JSON.parse(String(init!.body));
+    if (body.tools) return Response.json({choices:[{message:{tool_calls:[]}}]});
+    const packet = JSON.parse(body.messages[1].content);
+    expect(packet.placementFields).toMatchObject({taskRef:["C1"],resultRef:["C2"]});
+    const content = JSON.stringify({claimRef:"C1",outcome:"evidence",workload:"uncertain",
+      placement:{taskRef:"C1",resultRef:"C2",status:"misplaced"},
+      tasks:[{ref:"T1",status:"supports",reason:"导出的中文列名和空字段可见",
+        evidence:[{ref:packet.materials[0].parts[0].excerpts[0].ref,status:"supports"}]}],
+      explanation:++count === 1 ? "实际核对了导出表，工作结果写的是另一时段的搜索。无法据此确认工作规模与实际投入。" :
+        "导出列可核对，结果栏的搜索修复对应另一组工作。因此不能认定本单工作与投入完全相符。",
+      nextStep:"请在本单结果栏写回导出表的核对结果。",background:[]});
+    return Response.json({choices:[{message:{content},finish_reason:"stop"}],usage:{prompt_tokens:50,completion_tokens:12}});
+  };
+  await new ReviewEngine(db, reviewConfig(),model,afterWindow).tick();
+  const [review] = await db.select().from(reviewCases).where(eq(reviewCases.entityId,target.id));
+  expect(review,JSON.stringify(review)).toMatchObject({state:"returned",attempts:1,facts:{correction:"placement",citationProtocol:5}});
+  expect(review!.reason).toMatch(/工作结果。.*搜索.*03:00.*06:00.*衔接点/);
+  expect(review!.reason).not.toContain("投入完全相符");
+  expect(count).toBe(2);
+  expect(await db.select().from(reviewCases).where(eq(reviewCases.entityId,peer.id))).toMatchObject([{state:"queued",attempts:0}]);
+  expect(await db.select().from(workSessions).where(eq(workSessions.id,peer.id)))
+    .toMatchObject([{version:peer.version,approvalStatus:"pending_review",content:second,result:first}]);
+  expect(await db.select().from(notifications)).toHaveLength(1);
 });
 
 it("does not restart after human approval during provider backoff", async () => {

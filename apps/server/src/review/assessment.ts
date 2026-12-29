@@ -62,7 +62,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v19-branch-history";
+export const promptVersion = "review-v20-linked-tasks";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -103,6 +103,7 @@ const billSchema = z.strictObject({
   invoice: z.string().min(5).max(64), date: z.iso.date(),
 });
 const refList = z.array(z.string().max(32).regex(/^M[1-9]\d*\.[1-9]\d*$/)).max(128);
+export const missingFact = z.enum(["action", "feedback", "window", "scope"]);
 const assessment = z.strictObject({
   claimRef: z.string().regex(/^C[1-9]\d*$/),
   gapTaskRef: z.string().regex(/^T[1-9]\d*$/).nullish(),
@@ -114,7 +115,8 @@ const assessment = z.strictObject({
   supports: refList, contradicts: refList, unknown: refList,
   gap: z.enum(["none","task","duration","evidence","dispute","system"]).optional(),
   tasks: z.array(z.strictObject({ ref: z.string().regex(/^T[1-9]\d*$/),
-    status: z.enum(["supports","unknown","contradicts"]), refs: refList, reason: z.string().trim().min(2).max(450) })).max(100).optional(),
+    status: z.enum(["supports","unknown","contradicts"]), refs: refList, reason: z.string().trim().min(2).max(450),
+    missing: missingFact.nullish() })).max(100).optional(),
   decision: z.enum(["supported", "missing_result", "uncertain"]),
   workload: z.enum(["consistent", "uncertain", "conflict"]),
   explanation: z.string().trim().min(4).max(900),
@@ -126,7 +128,8 @@ const assessment = z.strictObject({
 type Anchor = { id: string; at: string; quote: string };
 type Check = Anchor & { status: "supports" | "contradicts" | "unknown" };
 export type Result = Omit<z.infer<typeof assessment>, "supports" | "contradicts" | "unknown" | "claimRef" | "tasks"> & {
-  tasks?: { ref: string; status: Check["status"]; checks: Check[]; reason: string }[] | undefined;
+  tasks?: { ref: string; status: Check["status"]; checks: Check[]; reason: string;
+    missing?: z.infer<typeof missingFact> | undefined }[] | undefined;
   checks: Check[];
   claim: string;
 };
@@ -137,7 +140,19 @@ export class InvalidAssessment extends Error {
 
 export function checkResultField(result: Result, requiredEmpty: boolean) {
   if (!requiredEmpty && result.decision === "missing_result")
-    throw new InvalidAssessment("本单没有空缺的必填结果。若实际成果未得到核实，选 uncertain 并说明具体缺口");
+    throw new InvalidAssessment("本单没有空缺的必填结果。若实际成果未得到核实，选 evidence 并说明具体缺口");
+  if (requiredEmpty && result.decision !== "missing_result")
+    throw new InvalidAssessment("本单必填结果为空。请保留对实际工作的判断，审核结论必须选 missing_result");
+  if (result.decision === "supported" && (result.workload !== "consistent" ||
+      result.gap && result.gap !== "none" || result.checks.some(c => c.status === "contradicts") ||
+      result.tasks?.some(t => t.status !== "supports")))
+    throw new InvalidAssessment("审核结论和投入或工作核对不一致。仅当全部任务和投入相符时才选 verified");
+  if (result.gap === "duration" && (result.workload !== "uncertain" || result.decision !== "uncertain" ||
+      result.tasks?.some(t => t.status !== "supports")))
+    throw new InvalidAssessment("审核结论和投入不一致。交付未核清选 evidence，只有过程待核才选 duration");
+  if (result.tasks?.length && (result.gap === "duration" || result.gap === "evidence" || result.gap === "task") &&
+      !result.gapTaskRef && !result.placement)
+    throw new InvalidAssessment("审核结论未定位到具体工作。请在 gapTaskRef 指明最需核对的核心工作编号");
   return result;
 }
 
@@ -236,7 +251,7 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
         !claims.some(c => c.ref === resultRef && c.field === "工作结果"))
       throw new InvalidAssessment("归属核对的 taskRef 必须对应申报，resultRef 必须对应工作结果。只用本单 claims 的 C 编号");
     if (status === "misplaced" && result.decision === "supported")
-      throw new InvalidAssessment("归属与结论冲突。若确定结果写在另一时段，本单不能填 supported。若有延续，请说明实际衔接");
+      throw new InvalidAssessment("归属与结论冲突。若确定结果写在另一时段，本单不能填 verified。若有延续，请说明实际衔接");
   }
   if (isWork && packet.materials.length && packet.materials.every(m => m.image?.announcement)) {
     const prose = [result.explanation, ...((tasks ?? []).map(t => t.reason))];
@@ -296,7 +311,10 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
     });
     if (task.status !== "unknown" && !linked.some(c => c.status === task.status))
       throw new InvalidAssessment(task.ref + " 的 refs 必须至少复用一个顶层 " + task.status + " 中的片段。没有相符依据请填 unknown 和空 refs");
-    return { ref: task.ref, status: task.status, checks: linked, reason: present(task.reason) };
+    if (task.missing && (!isWork || task.status !== "unknown"))
+      throw new InvalidAssessment("分项状态与缺口不同。只有未核清的工时任务可标 missing");
+    return { ref: task.ref, status: task.status, checks: linked, reason: present(task.reason),
+      ...(task.missing ? { missing: task.missing } : {}) };
   });
   if (context.size) {
     verifyAnchors([...checks, ...context.values()], readings);
