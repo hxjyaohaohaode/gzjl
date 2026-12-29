@@ -50,6 +50,38 @@ it("keeps distinct references to the same source, including an unresolved sectio
   expect(output.bill).toBeNull();
 });
 
+const taskFiles = [{ ...files[1]!, parts: [
+  { at: "第 1 页", text: "搜索表单已显示空值提示" },
+  { at: "第 2 页", text: "回归范围暂未覆盖导出功能" },
+] }];
+const taskPacket = referencePacket(taskFiles);
+const evaluateTasks = (tasks: unknown[], fields: Record<string, unknown> = {}) =>
+  validateReading(JSON.stringify({ ...answer, supports: ["M1.1"], tasks, ...fields }),
+    taskFiles, claims, taskPacket, true, ["T1", "T2"]);
+const search = { ref: "T1", status: "supports", refs: ["M1.1"], reason: "有空值反馈" };
+const exportTask = { ref: "T2", status: "unknown", refs: ["M1.2"], reason: "没有导出结果" };
+
+it("retains valid task-only context without manufacturing a new supporting citation", () => {
+  const result = evaluateTasks([{ ...search, refs: ["M1.1", "M1.2"] }, exportTask],
+    { decision: "uncertain", workload: "uncertain" });
+  expect(result.checks.map(c => c.status)).toEqual(["supports", "unknown"]);
+  expect(result.tasks?.[0]?.checks.map(c => c.status)).toEqual(["supports", "unknown"]);
+  expect(result.tasks?.[1]?.checks).toEqual([{ ...taskPacket.anchors.get("M1.2"), status: "unknown" }]);
+});
+
+it("does not use extra context to prove or contradict a claim, replace coverage or invent a source", () => {
+  for (const status of ["supports", "contradicts"])
+    expect(() => evaluateTasks([search, { ...exportTask, status }])).toThrow(InvalidAssessment);
+  for (const ref of ["M1.3","M2.1","M1","T1","C1"])
+    expect(() => evaluateTasks([search, { ...exportTask, refs: [ref] }])).toThrow(InvalidAssessment);
+  expect(() => evaluateTasks([search])).toThrow(InvalidAssessment);
+  expect(() => evaluateTasks([search, exportTask], { supports: [] })).toThrow(/漏核材料/);
+  expect(() => evaluateTasks([search, exportTask], { unknown: ["M1"] })).toThrow(/完整片段编号/);
+  expect(() => evaluateTasks([search, { ...exportTask, status: "supports" }],
+    { unknown: ["M1.2"] })).toThrow(InvalidAssessment);
+  expect(() => evaluateTasks([search, exportTask], { contradicts: ["M1.1"] })).toThrow(InvalidAssessment);
+});
+
 it.each([
   { supports: ["M1.1", "M9.1"] }, { supports: ["M1.1"] }, { supports: ["M1.1", "M1.1"] },
   { contradicts: ["M1.1"] }, { claimRef: "C9" }, { workload: undefined },

@@ -19,7 +19,12 @@ export function recoveryPlan(error: unknown, attempts: number, now: Date, policy
     problem = error.message;
     delay = Math.max(delay, policy.budgetWaitMinutes * 60);
   } else if (error instanceof InvalidAssessment) {
-    problem = "本轮及修复回包都未通过校验，" + error.hint;
+    // Validation hints belong to the next model request. They can contain
+    // schema paths, internal references or instructions not meant for staff.
+    problem = /仓库交付/.test(error.hint) ? "模型要求了本单未申报的仓库材料，已拦截该要求" :
+      /片段|引用|任务清单|工作编号|漏核材料|refs/.test(error.hint) ? "模型给出的证据位置与本次材料未能一一对应，尚未形成结论" :
+      /时长|时间|净时/.test(error.hint) ? "模型描述的时长未通过原单复算，已拦截该结论" :
+      "模型返回的审核说明未通过完整性检查，尚未形成结论";
     delay = Math.max(delay, policy.invalidWaitMinutes * 60);
   } else if (error instanceof AiProviderResponseError) {
     const status = error.httpStatus;

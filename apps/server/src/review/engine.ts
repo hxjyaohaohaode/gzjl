@@ -339,7 +339,7 @@ export class ReviewEngine {
     const requiredEmpty = c.kind === "work_session" && p.requireResult && facts.resultProvided === false;
     const header = { claims, facts, requireResult: p.requireResult,
       resultField: requiredEmpty ? "required_empty" : facts.resultProvided ? "filled" : "optional" };
-    const instruction = reviewPrompt(requiredEmpty, second);
+    const instruction = reviewPrompt(requiredEmpty, second, facts.investigation?.scope);
     const base = Buffer.byteLength(instruction) + maxOutputTokens + 512;
     const room = p.contextTokens - base - packetCost(header);
     if (room <= 0) throw new ReviewCapacity("审核上下文不足以容纳本单的时段和历史摘要，请管理员调高审核预算");
@@ -407,8 +407,8 @@ export class ReviewEngine {
         } catch (e) {
           if (e instanceof InvalidAssessment) {
             if (turn) throw e;
-            correction = "\n上次输出未通过校验，原因是" + e.hint.slice(0, 96) +
-              "。请按原始材料重新核对。每份材料至少选一个存在的片段编号，同一编号不可重复，字段不得嵌套。";
+            correction = "\n请独立重核原始材料，修正以下校验问题。" + e.hint.slice(0, 96) +
+              "。先在顶层三个数组中逐份选用真实片段，编号在这三个数组中只能出现一次。tasks 内的 refs 必须从这三个数组复制，可以跨任务复用。";
             continue;
           }
           await this.db.update(reviewUsage).set({ status: "failed", elapsed: Date.now() - t })
@@ -659,6 +659,7 @@ export class ReviewEngine {
       model: provider.model,
       modelVersion: provider.configurationVersion,
       prompt: promptVersion,
+      citationProtocol: 2,
       reviewLimit: outputBudget(provider, p, provider.model, readings.length).maxOutputTokens,
     };
     // Keep coverage and time checks even if a provider or a quota fails.

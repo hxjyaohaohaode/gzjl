@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { AiProviderResponseError } from "@workbench/shared";
-import { InvalidAssessment, verifyScope, type Result } from "./assessment.js";
+import { InvalidAssessment, reviewPrompt, verifyScope, type Result } from "./assessment.js";
 import { needsHumanTimeCheck } from "./adjudication.js";
 import { recoveryPlan, ReviewCapacity } from "./recovery.js";
 
@@ -28,4 +28,17 @@ it("never turns a screenshot-only task into a request for repository access", ()
   const invented = { explanation:"缺少 GitHub 提交记录",nextStep:"请提供代码分支" } as Result;
   expect(()=>verifyScope(invented,"submitted")).toThrow(InvalidAssessment);
   expect(verifyScope(invented,"repository")).toBe(invented);
+  const hidden = { explanation:"已核对截图", nextStep:"", alternative:"",
+    tasks:[{reason:"请补充分支信息"}] } as Result;
+  expect(() => verifyScope(hidden,"submitted")).toThrow(InvalidAssessment);
+  expect(reviewPrompt(false, true, "submitted")).toContain("本单未申报仓库交付");
+  expect(reviewPrompt(false, true, "repository")).not.toContain("本单未申报仓库交付");
+});
+
+it("keeps technical repair instructions out of user-facing retry notices", () => {
+  for (const hint of ["T1 的 refs 未引用 M1.1","字段不符合约定（unknown.0）","本单未申报仓库交付，请补交分支"]) {
+    const plan = recoveryPlan(new InvalidAssessment(hint), 1, new Date(0));
+    expect(plan.reason).toContain("员工无需补交");
+    expect(plan.reason).not.toMatch(/refs|M1\.1|unknown|请补交分支|T1/);
+  }
 });

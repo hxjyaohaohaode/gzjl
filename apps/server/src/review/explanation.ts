@@ -81,7 +81,7 @@ export function reviewSummary(input: {
     const gap = gaps.find(g => /重复覆盖|算式不符|同一段|重复计入|相同附件/.test(g)) ??
       gaps.find(g => /不足以单独说明|没有同时说明|部分工作还未核实|实际交付|两轮|本单只有链接|任务未/.test(g));
     if (conflict || note?.nextStep || selected?.workload === "uncertain") add(note?.explanation);
-    add(gap);
+    if (!note?.explanation || !parts.length || !gap?.startsWith("部分工作还未核实")) add(gap);
     if (!input.independent && !input.unread.length && !gap)
       add(gaps.find(g => /已读文本|已读取网页|截图|已查到|缺少独立材料/.test(g)) ??
         "缺少独立材料，当前只有本人填写的描述，未找到可对应本次交付的记录");
@@ -101,7 +101,8 @@ export function reviewSummary(input: {
   }
   if (!approved) {
     if (input.unread.length) add(input.unread.some(line => /尚未授权|仓库授权|配置|未接入|管理员|组织授权/.test(line))
-      ? "请管理员检查该来源的只读授权，原单已保留" : "请核对原单该项的访问范围，或补充相关段落的可读导出件");
+      ? "请管理员检查该来源的只读授权，原单已保留" :
+      note?.nextStep || "请核对原单该项的访问范围，或补充相关段落的可读导出件");
     else if (note?.nextStep) add(note.nextStep);
     else if (gaps.some(g => g.includes("不足以单独说明"))) add("请核对排查、设计或测试过程是否能解释该时段。提交间隔不代表休息");
     else if (!parts.length) add(gaps[0]);

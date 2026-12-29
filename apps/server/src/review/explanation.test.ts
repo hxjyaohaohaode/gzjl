@@ -28,3 +28,15 @@ it("distinguishes missing CI from failed checks and never asks for changes on ap
   expect(summary).toContain("未提供 CI 结果");
   expect(summary).not.toMatch(/失败|相同内容|补充/);
 });
+
+it("keeps the actionable correction when a supplementary page cannot be opened", () => {
+  const summary = reviewSummary({
+    subject:"修正导出", outcome:"已修正", approved:false, unread:["第 2 项需要登录"],
+    gaps:["部分工作还未核实，请查看分项核对中的具体差异"], independent:1,
+    findings:[{claim:"导出",alternative:"",explanation:"截图只展示筛选条件，未看到导出列顺序",
+      nextStep:"请在原单贴一张导出结果表头",checks:[]}],
+  });
+  expect(summary).toContain("请在原单贴一张导出结果表头");
+  expect(summary).toContain("第 2 项需要登录");
+  expect(summary).not.toContain("部分工作还未核实");
+});
