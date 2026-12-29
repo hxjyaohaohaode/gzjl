@@ -616,6 +616,7 @@ export class ReviewEngine {
     );
     const investigation = work ? await investigate({
       db: this.db, work, projectIds: projects, policy: p, provider, submitted: readings, claim,
+      branchHistory: branchGuards.flatMap(g => g.history ? [g.history] : []),
       supplied: sources.some(s => s.kind === "file" || !!s.externalUrl),
       task: [work.content, work.result, ...sources.map(v => v.externalUrl ?? v.textContent ?? "")].join("\n"),
       request: async (body, cost) => {

@@ -381,9 +381,17 @@ it("lists only permitted private company repositories, pins numeric identities a
     vi.stubEnv("REVIEW_GITHUB_KEY_PATH", path);
     vi.stubEnv("REVIEW_GITHUB_INSTALLATIONS", JSON.stringify([{ org, installation }]));
     const repository = { id: 45, private: true, archived: false, disabled: false, full_name: "corp/dispatch" };
+    const sha = "a".repeat(40);
+    const when = "2026-12-27T15:00:00Z";
+    const actor = { login:"alice", id:91, type:"User" };
+    const activity = { id:76, ref:"refs/heads/fix/import", timestamp:when, actor, after:sha, activity_type:"push" };
     const api = vi.fn(async (url: string, init: RequestInit) => {
       if (url.endsWith("/access_tokens")) {
         const params = JSON.parse(String(init.body));
+        if (params.permissions.contents) {
+          expect(params).toEqual({repository_ids:[45],permissions:{contents:"read",checks:"read"}});
+          return Response.json({token:"repo-only",permissions:params.permissions});
+        }
         expect(params.permissions).toMatchObject({ metadata: "read" });
         if (params.repository_ids) expect(params.repository_ids).toEqual([45]);
         return Response.json({ token: "app-only", permissions: { metadata: "read" } });
@@ -398,6 +406,16 @@ it("lists only permitted private company repositories, pins numeric identities a
           ],
         });
       if (url.endsWith("/repos/corp/dispatch")) return Response.json(repository);
+      if (url.includes("/activity?")) {
+        const query=new URL(url).searchParams;
+        expect(query.get("ref")).toBe(activity.ref);
+        expect(query.get("actor")).toBe(actor.login);
+        return Response.json([activity]);
+      }
+      if (url.endsWith("/commits/"+sha)) return Response.json({sha,author:actor,commit:{message:"读取导入列",author:{date:when}},
+        files:[{filename:"import.ts",status:"modified",patch:"+readColumn()",additions:1,deletions:0}]});
+      if (url.includes("/check-runs?")) return Response.json({total_count:0,check_runs:[]});
+      if (url.includes("/commits?")) return Response.json([{author:actor,commit:{author:{date:when}}}]);
       if (url.endsWith("/collaborators/alice/permission"))
         return Response.json({ permission: "read", user: { login: "alice", id: 91 } });
       throw new Error("unexpected call");
@@ -426,6 +444,15 @@ it("lists only permitted private company repositories, pins numeric identities a
       MaterialUnavailable,
     );
     expect(api).not.toHaveBeenCalled();
+    const work={startAt:new Date("2026-12-27T14:00:00Z"),endAt:new Date("2026-12-27T16:00:00Z")};
+    const past=await github(link,org,[project],member,work,[row],true);
+    expect(past.branchGuard?.head).toBe(sha);
+    expect(JSON.parse(past.text).branchActivity.events).toEqual([{at:"2026-12-27T15:00:00.000Z",operation:"push",version:sha.slice(0,12)}]);
+    expect(past.weak).toBe(true);
+    expect(api.mock.calls.some(([url]) => url.includes("/git/ref/") || url.includes("/branches?"))).toBe(false);
+    await expect(past.branchGuard?.confirm()).resolves.toBeUndefined();
+    activity.after="b".repeat(40);
+    await expect(past.branchGuard?.confirm()).rejects.toThrow("活动发生变化");
     repository.private = false;
     await expect(verifyCompanyRepository(org, row)).rejects.toThrow("不再可用");
   } finally {

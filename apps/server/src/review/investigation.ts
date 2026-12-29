@@ -1,5 +1,6 @@
 import { receiptSupports, supportedTestLocations } from "./github-test-receipts.js";
 import { corroborateTests, processTraces, type ProcessTrace } from "./process-check.js";
+import { linkBranchHistory, type BranchHistory } from "./branch-history.js";
 import { reportMatches, submittedReport } from "./submitted-report.js";
 import { claimsRelease, releaseReading, verifiedReleases, type ReleaseTrace } from "./release-evidence.js";
 import { commitExcerpts } from "./focused-evidence.js";
@@ -26,6 +27,7 @@ type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; too
   releases?: ReleaseTrace;
   github?: {
     testLogs?: { attempted:number; unavailable:number; matched:number };
+    branchHistory?: { pushes:number; matched:number; partial:boolean }[];
     pace?: CodeTimeline;
     named?: Awaited<ReturnType<Session["named"]>>;
     packageLocations?: string[];
@@ -139,6 +141,7 @@ export function searchEvidence(submitted: Reading[], keyword: string) {
 
 export async function investigate(input: {
   db: Database; work: Work; projectIds: string[]; policy: ReviewPolicy; provider: EffectiveAiProvider;
+  branchHistory?: BranchHistory[];
   submitted: Reading[]; claim: string; task: string; supplied: boolean; request: RequestTurn;
 }) {
   const { db, work, policy, provider, submitted, claim } = input;
@@ -180,6 +183,7 @@ export async function investigate(input: {
     if (log.github) return log.github;
     const namedRefs = submittedCommits(input.task);
     let named: Awaited<ReturnType<Session["named"]>> | undefined;
+    const branchHistory: { pushes:number; matched:number; partial:boolean }[] = [];
     try {
       for (const repo of bindings) {
         const opened = await openReadOnlyRepository(repo, work, report?.branches);
@@ -187,6 +191,12 @@ export async function investigate(input: {
           named = await opened.named(namedRefs, claim);
           if (named.omitted || named.rows.some(r => r.status === "unresolved" || r.status === "identity_unconfirmed"))
             warnings.push("原单中的部分版本号未能匹配该仓库和本人账号，已单独核对其他来源");
+        }
+        const linked = await linkBranchHistory(input.branchHistory ?? [],repo.repo,opened.index,
+          refs => opened.named(refs,claim));
+        if (linked) {
+          branchHistory.push(linked);
+          if (linked.partial) warnings.push("分支历史只覆盖了部分推送，已保留可核实的提交和其他材料");
         }
         repositories.set(repo.repo, opened);
         for (const commit of opened.index.commits) {
@@ -211,6 +221,7 @@ export async function investigate(input: {
     }
     const { commits, complete, branchCount, headsRead } = session.index;
     log.github = { count: commits.length, complete, branchCount, headsRead, commits: [], inspected: 0,
+      ...(branchHistory.length ? { branchHistory } : {}),
       ...(named ? { named } : {}), report: report && reportMatches(report, commits) };
     log.tools.push({ tool: "find_my_github_commits", via, count: commits.length, status: !complete ? "partial" : commits.length ? "ok" : "empty" });
     if (commits.length) tools.inspect_commit_changes = async ({ sha }) => {

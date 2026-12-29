@@ -1,4 +1,5 @@
 import { analyzeChanges, readChanges } from "./github-files.js";
+import { historySummary, readBranchHistory, type BranchHistory } from "./branch-history.js";
 import { spawn } from "node:child_process";
 import { tencentDocument, tencentConfigured } from "./tencent-docs.js";
 import { branchName, gitMarker, matchBranch, submittedUrls } from "./submitted-references.js";
@@ -243,7 +244,22 @@ export async function github(
   const api = githubRequest;
   const path = "/repos/" + repo + "/";
   const identity = binding.accounts[member];
-  if (kind === "branch" && fromDescription) {
+  const accountId = binding.accountIds?.[member];
+  const historyFor = async (branch:string) => {
+    if (kind !== "branch" || !window || !binding.repositoryId || !accountId || !identity) return;
+    return readBranchHistory(suffix => api(path + suffix, accessToken), binding.repo, branch,
+      { login:identity, id:accountId }, window);
+  };
+  // A branch may have been merged, deleted, recreated or advanced since
+  // submission. Prefer its exact in-window activity to a present-day alias.
+  // The optional lookup must not break a valid live reference.
+  let historyError: unknown;
+  const optionalHistory = (name:string) => historyFor(name).catch((err:unknown) => {
+    historyError = err;
+    return undefined;
+  });
+  let history = kind === "branch" ? await optionalHistory(ref) : undefined;
+  if (kind === "branch" && fromDescription && !history) {
     const names:string[]=[];
     for(let page=1; page<=5; page++){
       const batch = z.array(z.object({name:z.string()})).parse(await api(path+"branches?per_page=100&page="+page,accessToken));
@@ -251,7 +267,12 @@ export async function github(
       if(names.includes(requested)||batch.length<100) break;
       if(page===5) return fail("分支列表未读完，请提供完整的分支链接。");
     }
-    ref=matchBranch(requested,names);
+    try { ref=matchBranch(requested,names); }
+    catch (err) {
+      if (historyError && !(historyError instanceof MaterialUnavailable)) throw historyError;
+      throw err;
+    }
+    if (ref !== requested) history = await optionalHistory(ref);
   }
   const branchPath = path + "git/ref/heads/" + ref.split("/").map(encodeURIComponent).join("/");
   async function resolveBranch() {
@@ -264,7 +285,7 @@ export async function github(
       return fail("不能精确定位到所提交的分支。");
     return String(value.object.sha);
   }
-  const head = kind === "branch" ? await resolveBranch() : undefined;
+  const head = kind === "branch" ? history?.events.at(-1)?.sha ?? await resolveBranch() : undefined;
   const commit = kind === "commit" || kind === "branch";
   const obj = await api(
     path + (commit ? "commits" : kind === "pull" ? "pulls" : "issues") + "/" + (head ?? ref),
@@ -279,7 +300,6 @@ export async function github(
   )
     return fail("提交版本与链接不符");
   if (!commit && String(obj.number) !== ref) return fail("仓库对象与链接不符");
-  const accountId = binding.accountIds?.[member];
   const idMismatch = !!binding.repositoryId && (!accountId || accountId !== (obj.author?.id ?? obj.user?.id));
   const author = obj.author?.login ?? obj.user?.login;
   const sha = obj.sha ?? obj.head?.sha;
@@ -328,12 +348,18 @@ export async function github(
   const branchGuard = head
     ? {
         head,
+        ...(history ? { history } : {}),
         confirm: async () => {
+          if (history) {
+            const fresh = await historyFor(ref);
+            if (!fresh || digest(fresh) !== digest(history)) return fail("本时段分支活动发生变化，需重新核对");
+            return;
+          }
           if (head !== (await resolveBranch())) return fail("审核期间分支已有新提交，请核对提交时的具体版本。");
         },
       }
     : null;
-  await branchGuard?.confirm();
+  if (!history) await branchGuard?.confirm();
   const actual = Date.parse(obj.commit?.author?.date ?? obj.updated_at);
   const distant =
     window &&
@@ -345,6 +371,7 @@ export async function github(
   const label = kind === "branch" ? "分支" : kind === "pull" ? "合并请求" : kind === "issues" ? "议题" : "提交";
   const location = [
     label + " " + (kind === "branch" ? ref + " · " : "") + String(sha ?? ref).slice(0, 12),
+    ...(history ? ["按原时段核实本人建分支及推送 " + history.events.length + " 次"] : []),
     ...(window && !identity ? ["未核实提交人身份"] : []),
     ...(activity ? ["时段内本人提交 " + activity.inWindow + (activity.truncated ? "+" : "") + " 次"] : []),
     ...(commit || kind === "pull"
@@ -363,6 +390,7 @@ export async function github(
     text: JSON.stringify({
       kind,
       ...(head ? { branch: ref, head } : {}),
+      ...(history ? { branchActivity: historySummary(history) } : {}),
       ref: obj.sha ?? obj.head?.sha ?? obj.number,
       title: obj.commit?.message ?? obj.title,
       time: obj.commit?.author?.date ?? obj.updated_at,
@@ -380,7 +408,7 @@ export async function github(
       description: String(obj.body ?? "").slice(0, 1000),
     }),
     weak:
-      (fromDescription && requested !== ref) || idMismatch ||
+      !!history?.partial || (fromDescription && requested !== ref) || idMismatch ||
       !!distant ||
       !changes.length ||
       incomplete ||
@@ -461,7 +489,7 @@ export async function parseFile(data: Buffer) {
     });
   });
 }
-export type BranchGuard = { head: string; confirm: () => Promise<void> };
+export type BranchGuard = { head: string; history?: BranchHistory; confirm: () => Promise<void> };
 export async function readMaterial(
   db: Database,
   config: ServerConfig,
