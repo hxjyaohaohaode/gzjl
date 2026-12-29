@@ -332,7 +332,7 @@ function ReviewDetail({ row: r, mine, embedded, history }: { row: Row; mine: boo
         <strong>{r.facts.serviceIncident ? "系统将在稍后重试" : returned ? "退回原因与补法" :
           r.state === "approved" ? "通过依据" : r.state === "manual" ? "需要核对" : "处理说明"}</strong>
         <p>{split < 0 ? verdict : verdict.slice(0, split)}</p>
-        {split >= 0 && <p><strong>在原单补充</strong>　{verdict.slice(split + marker.length)}</p>}
+        {split >= 0 && <p><strong>在原单补充</strong>{" "}{verdict.slice(split + marker.length)}</p>}
       </div>}
       {r.eligibleAt && (
         <div className="review-clock">
