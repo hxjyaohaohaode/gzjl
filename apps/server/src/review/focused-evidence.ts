@@ -51,6 +51,15 @@ export function commitExcerpts(row: ChangeSummary, repo: string | undefined) {
     parts.push({ at:at+" · 检查分组", text:"本版本 GitHub Actions 按任务名归类。" + summary +
       "。仅说明对应检查任务的状态，不能推出某个用例的结果，也不能将其他检查失败归到本项工作。" });
   }
+  for (const [i,r] of (row.receipts??[]).entries()) {
+    const state=r.status==="pass"?"通过":"未通过";
+    const where=r.head===row.sha?"本提交":"直接后继提交 "+r.head.slice(0,12)+"，仅更新依赖锁文件";
+    parts.push({at:at+" · 用例回执 "+(i+1),text:
+      "变更清单第 "+r.file+" 项的第 "+r.declaration+" 个新增用例"+(r.topics.length?"（"+r.topics.join("、")+"）":"")+"，在"+where+"的运行 "+r.run+
+      "、任务 "+r.job+" 中按完整用例名匹配到"+state+"记录。时间 "+r.at+
+      (r.during?"，在申报时段内":"，在申报时段外，仅作后续背景")+
+      (r.jobPassed?"。":"。该任务整体未通过。")+"该结果仅适用于此用例，不能证明全部测试或整段工时。"});
+  }
   for (const d of row.dependencies ?? []) {
     parts.push({ at: at + " · 依赖版本 " + d.name,
       text: "package-lock.json 中 " + d.name + " 从 " + d.from + " 变为 " + d.to + "，仅核实版本变化，不证明审计或测试通过" });

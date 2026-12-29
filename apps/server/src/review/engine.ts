@@ -427,8 +427,9 @@ export class ReviewEngine {
           raw = payload.content;
           const canonical = isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
           const assessed = validate(canonical, request);
-          if (!turn && isWork && needsPlacementCheck(assessed.explanation, facts.timeline?.resultPlacement)) {
-            correction = "\n上轮遗漏工作结果归属核对。请明确对比两栏并独立判断，确认相符、可能填反或无法判断均可，说明依据。";
+          if (!turn && isWork && facts.timeline?.resultPlacement && (!assessed.placement ||
+              needsPlacementCheck(assessed.explanation, facts.timeline.resultPlacement))) {
+            correction = "\n请补全 placement 对象并在 explanation 中说明两栏对应什么、是否存在衔接。证据不足时标 unknown，不能推测。";
             continue;
           }
           results.push(assessed);
@@ -761,7 +762,8 @@ export class ReviewEngine {
     const eligible = gh?.commits.filter(c => c.strong || c.corroborated)
       .map(c => "GitHub 提交 " + c.sha.slice(0,12)) ?? [];
     const eligibleCheck = (check: Result["checks"][number]) => check.id !== discovery?.id ||
-      check.status !== "supports" || eligible.some(where => check.at.startsWith(where));
+      check.status !== "supports" || (eligible.some(where => check.at === where || check.at.startsWith(where + " · ")) &&
+        (!check.at.includes(" · 用例回执 ") || !!gh?.testLocations?.includes(check.at)));
     // The exact named and verified dependency delta can support its own task
     // only alongside another independently verified, substantive commit.
     const supportsPackage = (ref:string, check:Result["checks"][number]) => {
@@ -880,7 +882,7 @@ export class ReviewEngine {
     if (uncertain && !missing) gaps.push(describeFinding(uncertain).explanation);
     if (gaps.length) reason = [...new Set(gaps)].join("。").slice(0, 700);
     const correction = work && timeline && verifiedCorrection({
-      primary: first, counter: second, text: [work.content, work.result, work.blockers].join("\n"),
+      primary: passes[0] ?? [], counter: passes[1] ?? [], text: [work.content, work.result, work.blockers].join("\n"),
       zone: owner.timezone, seconds: work.netSeconds, round: c.round,
       maxRounds: p.maxReturnRounds,
       previous: previousIssue, placement: timeline.resultPlacement, independent,

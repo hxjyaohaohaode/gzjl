@@ -1,3 +1,4 @@
+import { receiptSupports, supportedTestLocations } from "./github-test-receipts.js";
 import { reportMatches, submittedReport } from "./submitted-report.js";
 import { claimsRelease, releaseReading, verifiedReleases, type ReleaseTrace } from "./release-evidence.js";
 import { commitExcerpts } from "./focused-evidence.js";
@@ -23,9 +24,11 @@ type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; too
   repositories?: string[];
   releases?: ReleaseTrace;
   github?: {
+    testLogs?: { attempted:number; unavailable:number; matched:number };
     pace?: CodeTimeline;
     named?: Awaited<ReturnType<Session["named"]>>;
     packageLocations?: string[];
+    testLocations?: string[];
     report?: ReturnType<typeof reportMatches> | undefined;
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
     commits: Pick<ChangeSummary, "strong" | "corroborated" | "meaningfulLines" | "substantive" | "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
@@ -111,6 +114,7 @@ const concise = (d: ChangeSummary) => ({
   files: d.files, additions: d.additions, deletions: d.deletions, tests: d.tests, generated: d.generated,
   checks: d.checks, passed: d.passed, merge: d.merge, reviewed: d.reviewed,
   ...(d.families ? { families:d.families } : {}),
+  ...(d.receipts?.length ? { receipts:d.receipts } : {}),
 });
 
 // Only search texts fetched through the organization's approved readers.
@@ -156,7 +160,7 @@ export async function investigate(input: {
   const log: Lookup = { scope, tools: [], planner: "not_needed" };
   const tools: ToolSet = {};
   let via: Trace["via"] = "model";
-  let session: Omit<Session, "named"> | undefined;
+  let session: Omit<Session, "named"|"receipts"> | undefined;
   const repositories = new Map<string, Session>();
   const repoBySha = new Map<string, string>();
   let partial = false;
@@ -324,8 +328,29 @@ export async function investigate(input: {
     const rows = [...details.values()].sort((a,b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
     gh.complete = gh.complete && !partial && rows.length === gh.count;
     gh.inspected = rows.length;
+    // An optional log is supplemental. Missing permissions or expired links
+    // do not turn a complete diff into a defect in the employee's material.
+    if (gh.complete) for (const [repo,reader] of repositories) {
+      const logs=await reader.receipts?.();
+      if (!logs?.attempted) continue;
+      const stats=gh.testLogs??={attempted:0,unavailable:0,matched:0};
+      stats.attempted+=logs.attempted;
+      stats.unavailable+=logs.blocked;
+      for (const [sha,receipts] of logs.evidence) {
+        const row=details.get(sha);
+        if (!row || repoBySha.get(sha)!==repo) continue;
+        // Prioritize failures before bounding the visible list. Truncation
+        // must not hide a failure behind a long sequence of passing tests.
+        const priority = (r:typeof receipts[number]) => !r.during ? 2 : r.status==="fail" || !r.jobPassed ? 0 : 1;
+        row.receipts=receipts.sort((a,b) => priority(a)-priority(b)).slice(0,12);
+        stats.matched+=row.receipts.length;
+      }
+    }
+    gh.testLocations = rows.flatMap(row=>supportedTestLocations(row.sha,row.receipts??[]));
+    const testedHeads = new Set(rows.flatMap(row=>(row.receipts??[])
+      .filter(r=>receiptSupports(row.receipts!,r)).map(r=>r.head)));
     gh.packageLocations = rows.filter(row => row.reviewed && row.committedInWindow && !row.merge &&
-        row.passed === row.checks && row.generated === row.files)
+        (row.passed === row.checks || testedHeads.has(row.sha)) && row.generated === row.files)
       .flatMap(row => (row.dependencies ?? []).map(d => "GitHub 提交 " + row.sha.slice(0,12) + " · 依赖版本 " + d.name));
     gh.commits = rows.map(concise);
     gh.pace = changeTimeline(work, rows, gh.complete, policy.workReviewMinutes);

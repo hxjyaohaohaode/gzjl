@@ -9,11 +9,11 @@ const fail = (reason: string): never => {
   throw new MaterialUnavailable(reason);
 };
 
-export const githubRequest = async (path: string, token: string, body?: object) => {
+export const githubRequest = async (path: string, token: string, body?: object, signal?:AbortSignal) => {
   const res = await fetch("https://api.github.com" + path, {
     method: body ? "POST" : "GET",
     redirect: "error",
-    signal: AbortSignal.timeout(10000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
     headers: {
       Authorization: "Bearer " + token,
       Accept: "application/vnd.github+json",
@@ -196,6 +196,8 @@ export async function privateRepositories(org: string, installation: string, pag
 
 export async function repositoryAccess(binding: BoundRepo, kind: string | undefined) {
   const identity = binding[publicIdentity];
+  if (kind === "actions" && (identity || !binding.repositoryId))
+    return fail("只读取已授权私库的测试记录。");
   if (identity) {
     const token = await installationToken(binding.installation, { metadata: "read" }, { repository_ids: [identity] });
     const repo = repository.parse(await githubRequest("/repos/" + binding.repo, token));
@@ -209,6 +211,7 @@ export async function repositoryAccess(binding: BoundRepo, kind: string | undefi
       ? { contents: "read", checks: "read" }
       : kind === "pull"
         ? { pull_requests: "read", contents: "read", checks: "read" }
+        : kind === "actions" ? { actions: "read" }
         : kind === "issues"
           ? { issues: "read" }
           : { metadata: "read" };
@@ -229,6 +232,14 @@ export async function repositoryAccess(binding: BoundRepo, kind: string | undefi
   )
     return fail("公司私库已变更或不再可用，请重新核对授权。");
   return token;
+}
+
+// Actions are optional and scoped to the deployment's pinned private repository.
+// A public link, an arbitrary repo from a form or another tenant never opts in.
+export function permitsJobLogs(org:string,b:CompanyRepository) {
+  const tenant=tenantRepository(org);
+  return !!tenant && !!b.repositoryId && b.repositoryId===tenant.repositoryId &&
+    b.repo.toLowerCase()===tenant.repo.toLowerCase() && b.installation===tenant.installation;
 }
 
 export async function verifyCompanyRepository(org: string, row: CompanyRepository) {

@@ -81,7 +81,17 @@ const semanticTerms = [
   ["缓存", /(?:cache|cached|caching)/i], ["会话", /session/i], ["中间件", /middleware/i],
   ["只读", /read[_-]?only/i], ["断言", /\b(?:expect|assert|verify)\b/i],
   ["权限", /\b(?:permission\w*|authorize\w*|capabilit\w*)\b/i],
+  ["时间窗口", /\b(?:time[-_ ]?)?windows?\b/i],
+  ["分钟边界", /\bminute[-_ ]boundar(?:y|ies)\b/i],
+  ["重复请求", /\bduplicate[-_ ]requests?\b/i],
+  ["重试", /\bretr(?:y|ies)\b/i],
+  ["回退", /\broll[-_ ]?back\b/i],
 ] as const;
+
+// Return only controlled vocabulary, never an arbitrary log or title.
+export function testTopics(title:string) {
+  return semanticTerms.flatMap(([name,pattern]) => pattern.test(title) ? [name] : []).slice(0,5);
+}
 export function analyzeChanges(files: ChangedFile[], claim: string, locations?: ChangeLocation[]) {
   const terms = new Set<string>();
   for (const word of maskEvidence(claim).match(/[a-zA-Z][\w-]{2,48}|[\p{Script=Han}]{3,}/gu) ?? []) {

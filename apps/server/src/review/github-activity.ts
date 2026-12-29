@@ -6,6 +6,8 @@ import type { CompanyRepository, ReviewPolicy } from "@workbench/shared";
 import { githubRequest, repositoryAccess, submittedBindings, tenantScope } from "./company-github.js";
 import { analyzeChanges, maskEvidence, readChanges, shaSchema, type ChangeLocation, type RepositoryReader } from "./github-files.js";
 import { MaterialUnavailable } from "./material-unavailable.js";
+import { collectReceipts, receiptInput, type ReceiptInput, type TestReceipt } from "./github-test-receipts.js";
+import { openJobReader } from "./github-job-reader.js";
 
 type Scope = {
   organizationId: string;
@@ -24,6 +26,7 @@ const commitSchema = z.object({
 const checkSchema = z.object({
   total_count: z.int().nonnegative(),
   check_runs: z.array(z.object({ conclusion: z.string().nullable(), name: z.string().optional(),
+    id:z.number().optional(),details_url:z.string().nullish(),
     head_sha: z.string().optional(), app:z.object({slug:z.string().optional()}).nullish() })),
 });
 
@@ -156,7 +159,8 @@ export async function indexCommits(get: RepositoryReader, actor: Actor, window: 
 
 export type FileFact = { path: string; status: string; additions: number; deletions: number; patchRead: boolean };
 export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: Commit, claim: string,
-  recordFiles?: (files: FileFact[]) => void) {
+  recordFiles?: (files: FileFact[]) => void,
+  capture?: (files:Parameters<typeof receiptInput>[3],checks:Parameters<typeof receiptInput>[4],parent:string)=>void) {
   const path = "commits/" + entry.sha;
   const row = commitSchema.extend({ files: z.array(z.unknown()), parents: z.array(z.unknown()).optional() }).parse(await get(path));
   if (row.sha !== entry.sha || !byActor(row, actor) || entry.authored !== row.commit.author.date ||
@@ -179,10 +183,13 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
   const corroborated = reviewed && !metrics.patchGaps && !merge && entry.committedInWindow && checks.total_count === 0 &&
     metrics.matches.length > 0 && metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
   const families = checkFamilies(checks, row.sha);
+  const parent=z.object({sha:shaSchema}).safeParse(row.parents?.[0]);
+  if(reviewed && !merge && entry.committedInWindow && !metrics.patchGaps && parent.success)
+    capture?.(files,checks.check_runs,parent.data.sha);
   return { ...entry, ...metrics, locations, passed, checks: checks.total_count, merge, reviewed, strong, corroborated,
     ...(families.length ? { families } : {}) };
 }
-export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
+export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>> & {receipts?:TestReceipt[]};
 
 type NamedCommit = {
   ref: string;
@@ -244,10 +251,13 @@ export async function openReadOnlyRepository(binding: CompanyRepository, work: S
   };
   const index = await indexCommits(get, actor, work, branchFilter);
   const summaries = new Map<string, FileFact[]>();
+  const inputs:ReceiptInput[]=[];
   return {
     index,
     named: (refs: string[], claim: string) => resolveNamedCommits(get, actor, work, index, refs, claim),
-    inspect: (commit: Commit, claim: string) => inspectCommit(get, actor, commit, claim, files => summaries.set(commit.sha, files)),
+    inspect: (commit: Commit, claim: string) => inspectCommit(get, actor, commit, claim, files => summaries.set(commit.sha, files),
+      (files,checks,parent)=>inputs.push(receiptInput(binding.repo,commit.sha,parent,files,checks))),
+    receipts: ()=>collectReceipts(inputs,work,openJobReader(work.organizationId,binding)),
     page: (sha: string, page: number) => summaries.get(sha)?.slice((page - 1) * 25, page * 25),
   };
 }

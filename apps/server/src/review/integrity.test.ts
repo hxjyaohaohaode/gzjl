@@ -73,6 +73,18 @@ it("requires reciprocal matching, independent confirmations and a distinct corre
     expect(verifiedCorrection({...pair,...change})).toBeNull();
 });
 
+it("requires two grounded statements about the result field, without overriding a plausible continuation",()=>{
+  const observed:Result={...judgement,placement:{status:"misplaced",taskRef:"C1",resultRef:"C2"},
+    checks:[{id:"repo",at:"commit",quote:"test",status:"supports"}]};
+  const pair={...base,placement:{start:"12:00",otherStart:"16:00"},primary:[observed],counter:[observed],
+    independent:new Set(["repo"])};
+  expect(verifiedCorrection(pair)?.reason).toContain("导出任务");
+  for(const change of [{checks:[]},{placement:{...observed.placement!,status:"continuation" as const}},
+    {explanation:"工作结果没有填反，确实属于另一时段的延续。"},{explanation:"无法排除结果错位。"},
+    {placement:undefined},{decision:"supported" as const}])
+    expect(verifiedCorrection({...pair,counter:[{...observed,...change}]})).toBeNull();
+});
+
 it("recovers only documented empty-field returns and voluntary withdrawals, preserving dispute limits",()=>{
   const prior = { state:"superseded",round:1,decision:"returned",reason:"请在原单补上本轮进展、排查结果或尚未完成的原因，原有材料会保留。",
     facts:{origin:"initial",automation:true,prompt:"review-v9-materials",submission:{工作结果:""}} };

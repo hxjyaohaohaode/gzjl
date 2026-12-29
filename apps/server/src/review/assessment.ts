@@ -62,7 +62,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v16-verified-clock";
+export const promptVersion = "review-v17-targeted-tests";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -105,6 +105,11 @@ const billSchema = z.strictObject({
 const refList = z.array(z.string().max(32).regex(/^M[1-9]\d*\.[1-9]\d*$/)).max(128);
 const assessment = z.strictObject({
   claimRef: z.string().regex(/^C[1-9]\d*$/),
+  placement: z.strictObject({
+    status: z.enum(["misplaced", "aligned", "continuation", "unknown"]),
+    taskRef: z.string().regex(/^C[1-9]\d*$/),
+    resultRef: z.string().regex(/^C[1-9]\d*$/),
+  }).nullish(),
   supports: refList, contradicts: refList, unknown: refList,
   gap: z.enum(["none","task","duration","evidence","dispute","system"]).optional(),
   tasks: z.array(z.strictObject({ ref: z.string().regex(/^T[1-9]\d*$/),
@@ -223,6 +228,14 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
     throw new InvalidAssessment("字段不符合约定（" + fields.join("、") + "）");
   }
   const { claimRef, supports, contradicts, unknown, tasks, ...result } = parsed.data;
+  if (result.placement) {
+    const { taskRef, resultRef, status } = result.placement;
+    if (!isWork || !claims.some(c => c.ref === taskRef && c.field === "申报") ||
+        !claims.some(c => c.ref === resultRef && c.field === "工作结果"))
+      throw new InvalidAssessment("归属核对的 taskRef 必须对应申报，resultRef 必须对应工作结果。只用本单 claims 的 C 编号");
+    if (status === "misplaced" && result.decision === "supported")
+      throw new InvalidAssessment("归属与结论冲突。若确定结果写在另一时段，本单不能填 supported。若有延续，请说明实际衔接");
+  }
   if (isWork && packet.materials.length && packet.materials.every(m => m.image?.announcement)) {
     const prose = [result.explanation, ...((tasks ?? []).map(t => t.reason))];
     if (prose.some(s => s.split(/[，。；！\n]/).some(clause =>

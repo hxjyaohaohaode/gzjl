@@ -20,6 +20,16 @@ const answer = {
   explanation: "搜索模块改动与回归记录相符", workload: "consistent", decision: "supported",
   nextStep: "", alternative: null,
 };
+it("links each side of a result-placement finding to the correct submitted field",()=>{
+  const packet=referencePacket(files);
+  const placement={status:"misplaced",taskRef:"C1",resultRef:"C2"};
+  const parse=(change:object,decision="uncertain")=>validateReading(
+    JSON.stringify({...answer,decision,placement:{...placement,...change}}),files,claims,packet,true);
+  expect(parse({}).placement).toEqual(placement);
+  for (const change of [{taskRef:"C2"},{resultRef:"C1"},{taskRef:"C42"},{resultRef:"T1"}])
+    expect(()=>parse(change)).toThrow(InvalidAssessment);
+  expect(()=>parse({},"supported")).toThrow(InvalidAssessment);
+});
 it("recognizes group instructions as communication and keeps broken OCR apart from execution evidence", () => {
   const parts = ["团队（7）","大家记得","在平台侧边栏","开启通知","谢谢伙伴们","ai","yong","dao","通","知","开","启","设置","项"]
     .map((text,i) => ({at: "截图 · 第 " + (i+1) + " 行", score:0.96, text}));

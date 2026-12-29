@@ -73,6 +73,24 @@ export function hasOtherEvidence(readings: Reading[], independent: Set<string>, 
 type Gap = "overlap" | "result" | "task" | "duration" | "evidence" | "branch" | "placement";
 type Correction = { code: Gap; reason: string };
 type Overlap = { start: string; end: string; seconds: number };
+
+function placementConfirmation(r: Result) {
+  if (r.decision !== "uncertain" || (r.gap !== "evidence" && r.gap !== "task") || r.workload === "conflict") return false;
+  if (r.placement && r.placement.status !== "misplaced") return false;
+  // A speculation, a negated mismatch or a quoted suggestion must never
+  // be counted as the second confirmation.
+  const s = r.explanation;
+  if (/并非|未见.{0,10}错位|没有.{0,6}(?:填反|错位|写反)|(?:不能|不足以|无法|尚难|难以|未能).{0,8}(?:判|确认|确定|认定|排除)|不排除.{0,12}延续|可能是.{0,6}延续|是否.{0,6}(?:错位|写反|填反)/u.test(s)) return false;
+  return /结果|成果|两栏/u.test(s) &&
+    /错位|写反|填反|填错|错填|混入|交叉|贴反|互换|对调|不对应|不符|不一致|不匹配|另.{0,5}时段|属于另|对应另/u.test(s);
+}
+
+function placementDetail(r: Result) {
+  const summary = plainReview(r.explanation, 180);
+  if (!r.placement || /已隐去|系统错误|手动|虚报|造假|作弊|扣薪|欺诈|指令|验证码|口令|密钥|密码/u.test(summary)) return "";
+  return summary.replace(/[。！]+$/u,"") + "。";
+}
+
 export function verifiedCorrection(input: {
   primary: Result[]; counter: Result[]; text: string; zone: string; seconds: number;
   round: number; maxRounds: number; previous?: string | undefined; parallel: boolean;
@@ -101,12 +119,14 @@ export function verifiedCorrection(input: {
     return accept("result", "原单的「工作结果」一栏为空，当前规则要求填写。请写明本轮实际进展或排查结论，尚未完成时写明卡在哪一步。已交的材料无需重传。");
   if (input.missing || input.systemBlocked) return null;
   if (input.placement) {
-    const confirms = (r: Result) => r.decision === "uncertain" && (r.gap === "evidence" || r.gap === "task") &&
-      /结果|成果/.test(r.explanation) && /错位|写反|填反|填错|错填|混入|交叉|对调|不对应|不符|不一致|不匹配|另.{0,5}时段/.test(r.explanation);
-    if (!primary.some(confirms) || !counter.some(confirms) || both.some(r => r.decision === "supported")) return null;
+    const a = primary.find(placementConfirmation), b = counter.find(placementConfirmation);
+    if (!a || !b || both.some(r => r.decision === "supported" ||
+        r.placement && r.placement.status !== "misplaced")) return null;
+    if (input.independent && [a,b].some(r => !r.placement ||
+        !r.checks.some(c => c.status === "supports" && input.independent?.has(c.id)))) return null;
     const { start, otherStart } = input.placement;
-    return accept("placement", "需补正 · 工作结果。"+ start + " 开始的这条工时，结果栏与同日 " + otherStart +
-      " 开始的另一条工作内容相符，另一条的结果又对应本单，可能贴反了。请对照这两条原单，把本单结果改为对应本时段的实际进展。如有跨时段延续，说明衔接点即可，无需重传材料。");
+    return accept("placement", "需补正 · 工作结果。" + placementDetail(b) + start + " 和同日 " + otherStart +
+      " 两单的结果可能贴反了。请在本单「工作结果」写回这个时段的实际进展。若两个时段是连续工作，说明衔接点即可。已交的材料不用重传。");
   }
   if (input.ambiguousBranch && both.every(r => r.decision === "uncertain"))
     return accept("branch", "本单中的分支简称匹配了多个版本。请在原单注明这次工作的分支全名或对应提交，也可补充其他能定位改动的材料。");

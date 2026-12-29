@@ -150,12 +150,15 @@ export function repairInstruction(packet: Packet, tasks: string[], hint: string,
 
 export const placementPrompt = "\n本单检测到双向错位线索。单独检查 claims 中全部 field=工作结果 的段落，与 field=申报 的任务和时段内独立记录逐一比对。" +
   "核实工作确实做过与结果填在正确的单上是两个问题。请在 explanation 指出两栏分别对应什么，说明是否错位、是否可能是跨时段延续。" +
-  "若只是填反，decision 填 uncertain，gap 填 evidence，建议只修改结果栏。若两栏实际相符则说明对应依据。不得把另一单的工作量计入本单。";
+  "在顶层增加 placement 对象。taskRef 为申报中最能代表本段实际工作的 C 编号，resultRef 为工作结果中最能解释判断的 C 编号。" +
+  "status 只选 aligned（相符）、continuation（有跨段衔接）、misplaced（实质对象不符且有依据排除延续）、unknown（不能确定）。" +
+  "不能仅凭交叉提示下结论。原单结果若只是填反，decision 填 uncertain，gap 填 evidence，建议只修改结果栏。" +
+  "结果归属问题不等于原始证据有矛盾。原件已支持的实际工作仍标 supports。不要把另一单的工作量计入本单。";
 
 // A missing comparison is not confirmation of a swapped field. Ask once
 // without changing the evidence, then keep a disagreement for review.
 export function needsPlacementCheck(text:string, placement:unknown) {
-  return !!placement && !/(?:结果|成果|两栏|错位|填反|写反|互换|对调|跨时段|延续)/u.test(text);
+  return !!placement && !/(?:结果栏|两栏|错位|填反|写反|互换|对调|跨时段|延续|(?:结果|成果).{0,12}(?:对应|相符|不符|匹配|归属))/u.test(text);
 }
 
 export function workPrompt(required: boolean, second: boolean, scope?: string) {
@@ -179,6 +182,7 @@ export function workPrompt(required: boolean, second: boolean, scope?: string) {
     "若含 focusedCheck，按其中的待核点回查新定位的片段和全部原始材料。待核点不是结论或证据，不能据其通过或退回。若含 amendment，先确认原来要求改的哪一点已补齐，若仍存疑，明确说明补交的哪一处仍无法解答什么问题。",
     "核验压缩包时区分每个子文件的来源和时间。同包优先选两至三处相互关联的摘录，先选含命令、时间、文件路径或变更版本的操作记录，再选能核对实际结果的反馈。核对样例里的实际字段，摘要、版本名、文件数量都不能替代原件。对照申报时段、作者与改动，后补的报告可以解释早先工作，不能用报告生成时间代替实际工作时间。查到的测试用例只证明写过测试；不是每项本地工作都需要单独提交运行报告。",
     "若存在“依赖版本”摘录，它可核对该组件版本变化，只把这处原始摘录关联到相应的依赖任务，不能据此确认测试结果或整段投入。另一项代码工作需要另找对应的实现或测试依据。检查分组仅是当前版本的任务状态，分清接口、浏览器、前端与其他任务。不能只因其他任务失败否定已查实的改动，也不能拿汇总证明某个用例通过。",
+    "优先引用本项的用例回执，区分编写测试、单个用例的实跑结果与全套检查。时段外回执只作背景。不可再索要已经匹配的用例截图。日志未授权、过期或缺失时改核原件，不能算作员工材料问题。若有压测或通过数，逐个核实运行范围，未匹配不能声称验证成功。",
     "用中文给经办人和员工写两句 explanation。先说明实际查到什么，再指出能证明的范围和最关键的差异。nextStep 只给一个能消除该差异的最小动作，写清在原单哪里补什么、要看到什么结果。不要索要现有材料、整套重传、要求开放私聊或补做未申报工作。无需补正用空字符串。不得复述申报、列内部编号或堆砌材料状态。",
     '结构示例，编号必须换成本包真实值 {"claimRef":"C1","citations":{"M1":[{"ref":"M1.1","status":"supports","tasks":["T1"]}],"M2":[{"ref":"M2.1","status":"unknown","tasks":[]}]},"tasks":[{"ref":"T1","status":"supports","reason":"本项实际核实的操作和反馈"}],"decision":"supported","workload":"consistent","gap":"none","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}',
   ].join("\n");
