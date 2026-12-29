@@ -61,7 +61,7 @@ import {
   checkResultField, validateReading, verifyNarrative, verifyScope, type Result,
 } from "./assessment.js";
 
-import { coverageRepair, decodeWorkResponse, needsPlacementCheck, placementPrompt, repairInstruction, workChecklist, workPrompt } from "./work-protocol.js";
+import { coverageRepair, decodeWorkResponse, needsPlacementCheck, placementPrompt, repairInstruction, taskPointerRepair, workChecklist, workPrompt } from "./work-protocol.js";
 
 function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number, tasks: number) {
   const jsonOnly = provider.generationOptions.protocol === "openai_compatible" && /deepseek/i.test(model);
@@ -408,6 +408,7 @@ export class ReviewEngine {
       // trust unvalidated model text as instructions for the next call.
       let correction = "", question = content;
       let repair: ReturnType<typeof coverageRepair>;
+      let pointer: ReturnType<typeof taskPointerRepair>;
       for (let turn = 0; turn < 2; turn++) {
         const purpose = turn ? "repair" : processReview ? "process_check" : second ? "countercheck" : "review";
         const requestCost = base + Buffer.byteLength(question) + Buffer.byteLength(correction);
@@ -435,7 +436,7 @@ export class ReviewEngine {
             providerId: payload.id ?? null,
           }).where(eq(reviewUsage.id, id));
           raw = payload.content;
-          const canonical = isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
+          const canonical = pointer ? pointer.apply(raw) : isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
           const assessed = validate(canonical, request);
           results.push(assessed);
           await saveCheckpoint(this.db, c.organizationId, keys[index]!, canonical, p.checkpointHours);
@@ -445,6 +446,16 @@ export class ReviewEngine {
             e.phase = processReview ? "投入核对" : second ? "独立复核" : "初核";
             if (turn) throw e;
             progress.repairs++;
+            const pick = isWork ? taskPointerRepair(raw,packet,refs,e.hint) : undefined;
+            if (pick) {
+              const narrow = JSON.stringify({claims, tasks:facts.tasks, ...pick.question});
+              if (Buffer.byteLength(narrow) + Buffer.byteLength(pick.instruction) < Buffer.byteLength(content)) {
+                pointer = pick;
+                question = narrow;
+                correction = pick.instruction;
+                continue;
+              }
+            }
             const plan = isWork ? coverageRepair(raw, packet, refs, e.hint) : undefined;
             if (plan) {
               const narrow = JSON.stringify({ ...header, checked:plan.checked, materials:plan.missing,

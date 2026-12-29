@@ -12,14 +12,16 @@ const item = z.strictObject({
   ref: z.string().regex(/^T[1-9]\d*$/),
   status: relation,
   reason: z.string().trim().min(2).max(450),
-  missing: missingFact.nullish(),
+  missing: z.preprocess(v => v === "" ? null : v, missingFact.nullish()),
   evidence: z.array(excerpt).max(128),
 });
 const outcome = z.enum(["verified", "duration", "task", "evidence", "system", "dispute", "missing_result"]);
 const bundle = z.object({
   outcome,
   tasks: z.array(item).max(100),
-  background: z.array(excerpt).max(128).default([]),
+  // A bare background anchor is context only. It may never verify a task.
+  background: z.array(z.union([excerpt, excerpt.shape.ref.transform(ref =>
+    ({ ref, status: "unknown" as const }))])).max(128).nullish(),
 });
 
 type Citation = z.infer<typeof excerpt> & { tasks: string[] };
@@ -44,16 +46,38 @@ export function linkedResponse(input: unknown): unknown {
   const add = (source: z.infer<typeof excerpt>, key?: string) => {
     const current = byRef.get(source.ref);
     if (current && current.status !== source.status)
-      throw new InvalidAssessment("同一片段出现不同结论。只在能核实的工作下引用，其余填 unknown");
+      throw new InvalidAssessment("同一片段同时支持和反驳，须重新核对原件，不得合并相反意见");
     if (current && !key) throw new InvalidAssessment("分项证据不应重复列入背景引用");
     if (!current) byRef.set(source.ref, { ...source, tasks: key ? [key] : [] });
     else if (key && !current.tasks.includes(key)) current.tasks.push(key);
   };
-  const rows = tasks.map(({ evidence, ...row }) => {
-    for (const source of evidence) add(source, row.ref);
-    return row;
+  // A quote may prove one operation and be inconclusive for a second.
+  // Keep neutral links scoped to the latter. In particular, never let the
+  // union of all positive anchors turn the second operation into a success.
+  const neutral = new Map<string, Set<string>>();
+  for (const row of tasks) for (const source of row.evidence) {
+    if (source.status !== "unknown") add(source, row.ref);
+    else {
+      const refs = neutral.get(row.ref) ?? new Set<string>();
+      refs.add(source.ref);
+      neutral.set(row.ref, refs);
+    }
+  }
+  for (const row of tasks) for (const ref of neutral.get(row.ref) ?? []) {
+    const current = byRef.get(ref);
+    if (current?.tasks.includes(row.ref) && current.status !== "unknown")
+      throw new InvalidAssessment("同一工作对同一片段给出不同结论，请重新核对");
+    if (!current || current.status === "unknown") add({ref,status:"unknown"}, row.ref);
+  }
+  for (const source of background ?? []) {
+    if (source.status === "unknown" && byRef.has(source.ref)) continue;
+    add(source);
+  }
+  const rows = tasks.map(row => {
+    const context = [...(neutral.get(row.ref) ?? [])].filter(ref => byRef.get(ref)?.status !== "unknown");
+    return {ref:row.ref,status:row.status,reason:row.reason,missing:row.missing,
+      ...(context.length ? { context } : {})};
   });
-  for (const source of background) add(source);
   if (!byRef.size || byRef.size > 128) throw new InvalidAssessment("请按材料核对引用，使用 1 至 128 个不同的真实片段");
   const rest = { ...input } as Record<string, unknown>;
   delete rest.outcome;

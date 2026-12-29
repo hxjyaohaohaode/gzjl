@@ -10,7 +10,8 @@ const citation = z.strictObject({
   status: relation,
   tasks: z.array(taskKey).max(100),
 });
-const task = z.strictObject({ ref: taskKey, status: relation, reason: z.string(), missing: missingFact.nullish() });
+const task = z.strictObject({ ref: taskKey, status: relation, reason: z.string(), missing: missingFact.nullish(),
+  context:z.array(citation.shape.ref).max(128).optional() });
 type Citation = z.infer<typeof citation>;
 type Material = Packet["materials"][number];
 
@@ -67,6 +68,8 @@ export function coverageRepair(raw: string, packet: Packet, tasks: string[], hin
   if (!hint.startsWith("漏核材料 ")) return;
   const obj = linkedResponse(unpack(raw));
   if (!obj || typeof obj !== "object" || !("citations" in obj)) return;
+  // A repair that retains only global citations would lose local neutrality.
+  if ("tasks" in obj && Array.isArray(obj.tasks) && obj.tasks.some(t => t?.context?.length)) return;
   const retained = checkedRows(obj.citations, packet);
   if (retained.some(v => !packet.anchors.has(v.ref) || v.tasks.some(t => !tasks.includes(t)))) return;
   const cited = new Set(retained.map(v => v.ref));
@@ -126,7 +129,43 @@ export function decodeWorkResponse(raw: string, packet: Packet, tasks: string[],
       target.add(item.ref);
     }
   }
-  return JSON.stringify({ ...rest, ...groups, tasks: rows.data.map(row => ({ ...row, refs: [...refs.get(row.ref)!] })) });
+  return JSON.stringify({ ...rest, ...groups, tasks: rows.data.map(row => {
+    const bound = refs.get(row.ref)!;
+    for (const ref of row.context ?? []) {
+      if (!seen.has(ref) || bound.has(ref)) throw new InvalidAssessment("背景引用须来自同包其他工作的片段");
+      bound.add(ref);
+    }
+    return { ...row, refs: [...bound] };
+  }) });
+}
+
+// For a single missing pointer, keep the entire reviewed packet immutable.
+// Only the original question, task keys and grounded excerpts are sent again.
+// No generated prose, new decision or guessed task can cross this boundary.
+export function taskPointerRepair(raw:string, packet: Packet, tasks:string[], hint:string) {
+  if (!hint.startsWith("审核结论未定位到具体工作") || !tasks.length) return;
+  const canonical = JSON.parse(decodeWorkResponse(raw,packet,tasks));
+  if (canonical.gapTaskRef || canonical.placement || !["evidence","task","duration"].includes(canonical.gap)) return;
+  const rows = z.array(z.object({ref:taskKey, status:relation, refs:z.array(citation.shape.ref),
+    missing:missingFact.nullish()})).safeParse(canonical.tasks);
+  if (!rows.success || rows.data.length !== tasks.length) return;
+  const ids = [...new Set(rows.data.flatMap(t=>t.refs))];
+  if (ids.some(k => !packet.anchors.has(k))) return;
+  const excerpts = ids.map(ref => {
+    const a = packet.anchors.get(ref)!;
+    return {ref, at:a.at, text:a.quote};
+  });
+  const patch = z.strictObject({gapTaskRef:taskKey});
+  return {
+    question:{reviewedTasks:rows.data,excerpts,question:canonical.gap},
+    instruction:"\n本次只为本轮补定位，不重写审核。根据原单工作、已核实片段及分项状态选最需说明的一项。duration 指投入过程，evidence 指交付依据，task 指工作内容。不得编造缺口。仅输出含一个 gapTaskRef 的 JSON 对象，值从以下编号选择："+tasks.join("、")+"。若无从选择则填 null。",
+    apply:(answer:string)=>{
+      const selected = patch.safeParse(unpack(answer));
+      if (!selected.success || !tasks.includes(selected.data.gapTaskRef))
+        throw new InvalidAssessment("审核结论未定位到具体工作，补核编号无效");
+      return JSON.stringify({...canonical,gapTaskRef:selected.data.gapTaskRef});
+    },
+  };
 }
 
 export function repairInstruction(packet: Packet, tasks: string[], hint: string, work: boolean) {
@@ -137,7 +176,9 @@ export function repairInstruction(packet: Packet, tasks: string[], hint: string,
   // The hint is from our validator. Do not reflect a model answer, external
   // content or an untrusted JSON property into the system message.
   const safe = hint.replace(/[^\p{Script=Han}a-zA-Z0-9，。、（）. ]/gu, "").slice(0, 96);
-  const specific = !work ? "" : /归属|placement/.test(hint)
+  const specific = !work ? "" : /未定位到具体工作/.test(hint)
+    ? "上次漏了 gapTaskRef。只要选择 duration、evidence 或 task，且没有结果归属核对，就必须在顶层填写最关键一项的 T 编号，不能填 null。不要因此更改结论。"
+    : /归属|placement/.test(hint)
     ? "只用本单 claims 内的完整编号，placement.taskRef 取 field 为申报的段，resultRef 取工作结果段。两处不得填 T 或 M 编号。不确定时将 status 标为 unknown。"
     : /重述申请|没有说明差异|照抄/.test(hint)
     ? "explanation 需写出已定位的一项操作及其反馈。若发现缺口，nextStep 写原单具体栏位、需要说明的差异和最小补法；无缺口留空。"

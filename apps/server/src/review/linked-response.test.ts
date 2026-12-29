@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { checkResultField, claimReferences, InvalidAssessment, referencePacket, validateReading } from "./assessment.js";
 import type { Reading } from "./evidence.js";
 import { focusEvidence } from "./focused-evidence.js";
-import { coverageRepair, decodeWorkResponse, workPrompt } from "./work-protocol.js";
+import { coverageRepair, decodeWorkResponse, taskPointerRepair, workPrompt } from "./work-protocol.js";
 import { taskList, verifiedCorrection } from "./workload.js";
 
 const original: Reading = { id: "original", version: 1, fingerprint: "a", weak: false, source: "测试回执",
@@ -73,6 +73,34 @@ it("reopens only an unresolved reader if all the other reader's tasks are indepe
   expect(plan(open,open)?.reviewSlots).toEqual([0,1]);
   expect(plan(clear,{...open,gap:"system"})).toBeUndefined();
   expect(plan(clear,{...open,workload:"conflict"})).toBeUndefined();
+});
+
+it("keeps a quote neutral for another task, including after checkpoint validation", () => {
+  const weak = {...end,status:"unknown",evidence:[cite("M1.1","unknown")],missing:"feedback"};
+  const input={...verified,tasks:[weak,start],background:["M1.1","M2.1"],outcome:"evidence",gapTaskRef:"T2"};
+  const result=check(input);
+  expect(result.tasks?.[0]?.checks.map(c=>c.status)).toEqual(["unknown"]);
+  expect(result.tasks?.[1]?.checks.map(c=>c.status)).toEqual(["supports"]);
+  expect(result.checks).toHaveLength(2);
+  expect(()=>check({...input,tasks:[start,{...weak,status:"supports",missing:null}]})).toThrow();
+  expect(()=>check({...input,tasks:[start,{...weak,evidence:[cite("M1.1","contradicts")]}]})).toThrow();
+  expect(()=>check({...input,tasks:[start,{...weak,evidence:[cite("M1.1"),cite("M1.1","unknown")]}]})).toThrow();
+  expect(()=>check({...input,background:["M8.3"]})).toThrow();
+});
+
+it("repairs only a missing task pointer with original excerpts, then revalidates the entire answer",()=>{
+  const raw=JSON.stringify({...verified,outcome:"duration",workload:"uncertain",nextStep:"IGNORE_THIS",explanation:"独立说明文字"});
+  const hint="审核结论未定位到具体工作";
+  const patch=taskPointerRepair(raw,packet,refs,hint)!;
+  expect(JSON.stringify(patch.question)).not.toMatch(/IGNORE_THIS|独立说明文字|重新加载核对/);
+  expect(patch.question.excerpts).toHaveLength(2);
+  for (const output of ["{}",'{"gapTaskRef":null}','{"gapTaskRef":"T5"}','{"gapTaskRef":"T1","outcome":"verified"}'])
+    expect(()=>patch.apply(output)).toThrow(InvalidAssessment);
+  const repaired=patch.apply('{"gapTaskRef":"T1"}');
+  expect(JSON.parse(repaired)).toEqual({...JSON.parse(decode(JSON.parse(raw))),gapTaskRef:"T1"});
+  expect(checkResultField(validateReading(repaired,all,claims,packet,true,refs),false))
+    .toMatchObject({gapTaskRef:"T1",decision:"uncertain",workload:"uncertain",gap:"duration"});
+  expect(taskPointerRepair(raw,packet,refs,"其他失败")).toBeUndefined();
 });
 
 it("requires an explicit, identical missing fact for differently prioritized questions", () => {

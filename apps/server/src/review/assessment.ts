@@ -62,7 +62,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v20-linked-tasks";
+export const promptVersion = "review-v21-scoped-references";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -115,7 +115,7 @@ const assessment = z.strictObject({
   supports: refList, contradicts: refList, unknown: refList,
   gap: z.enum(["none","task","duration","evidence","dispute","system"]).optional(),
   tasks: z.array(z.strictObject({ ref: z.string().regex(/^T[1-9]\d*$/),
-    status: z.enum(["supports","unknown","contradicts"]), refs: refList, reason: z.string().trim().min(2).max(450),
+    status: z.enum(["supports","unknown","contradicts"]), refs: refList, context: refList.optional(), reason: z.string().trim().min(2).max(450),
     missing: missingFact.nullish() })).max(100).optional(),
   decision: z.enum(["supported", "missing_result", "uncertain"]),
   workload: z.enum(["consistent", "uncertain", "conflict"]),
@@ -300,8 +300,12 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
   const resolved = tasks?.map(task => {
     if (seen.has(task.ref) || !taskRefs?.includes(task.ref)) throw new InvalidAssessment("工作编号重复或超出任务清单");
     seen.add(task.ref);
+    const neutral = new Set(task.context);
+    if ([...neutral].some(ref => !task.refs.includes(ref) || !byRef.has(ref)))
+      throw new InvalidAssessment("背景引用不在该任务或本包已验证的片段内");
     const linked = [...new Set(task.refs)].map(ref => {
       const existing = byRef.get(ref) ?? context.get(ref);
+      if (existing && neutral.has(ref)) return { ...existing, status: "unknown" as const };
       if (existing) return existing;
       const anchor = packet.anchors.get(ref);
       if (!anchor) throw new InvalidAssessment(task.ref + " 引用的 " + ref + " 在本包不存在。请只复制已列出的真实片段编号");
