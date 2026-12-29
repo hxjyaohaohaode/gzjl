@@ -79,10 +79,31 @@ it("requires two grounded statements about the result field, without overriding 
   const pair={...base,placement:{start:"12:00",otherStart:"16:00"},primary:[observed],counter:[observed],
     independent:new Set(["repo"])};
   expect(verifiedCorrection(pair)?.reason).toContain("导出任务");
+  const effort = { ...observed, gap: "duration" as const,
+    explanation:"预览项有实际文件变更，但结果栏对应另一组工作，未对应本次交付。" };
+  expect(verifiedCorrection({...pair,counter:[effort]})?.code).toBe("placement");
+  expect(verifiedCorrection({...pair,primary:[effort],counter:[effort]})).toBeNull();
+  expect(verifiedCorrection({...pair,parallel:true,counter:[effort]})).toBeNull();
+  expect(verifiedCorrection({...pair,counter:[{...effort,placement:null}]})).toBeNull();
   for(const change of [{checks:[]},{placement:{...observed.placement!,status:"continuation" as const}},
     {explanation:"工作结果没有填反，确实属于另一时段的延续。"},{explanation:"无法排除结果错位。"},
     {placement:undefined},{decision:"supported" as const}])
     expect(verifiedCorrection({...pair,counter:[{...observed,...change}]})).toBeNull();
+});
+
+it("separates a common unresolved deliverable from two different concerns", () => {
+  const gap: Result = { ...judgement, gapTaskRef:"T2",
+    tasks:[{ref:"T2",status:"unknown",reason:"未发现本次导出操作的对应反馈",checks:[]}],
+    explanation:"记录里有预览操作，未核实导出后的文件是否可读。", nextStep:"请在原单指明导出后读取文件的反馈。" };
+  const second: Result = { ...gap, claim:"另一个工作描述", gap:"duration" };
+  const input={ ...base, primary:[gap], counter:[second] };
+  expect(verifiedCorrection(input)?.code).toBe("evidence");
+  expect(verifiedCorrection({...input,primary:[second],counter:[gap]})?.reason).toContain("读取文件");
+  for(const change of [{gapTaskRef:null},{gapTaskRef:"T1"},{tasks:[]},{gap:"dispute" as const},
+    {decision:"supported" as const},{workload:"conflict" as const}])
+    expect(verifiedCorrection({...input,counter:[{...second,...change}]})).toBeNull();
+  for(const change of [{systemBlocked:true},{previous:"duration"},{previous:"evidence"},{round:3}])
+    expect(verifiedCorrection({...input,...change})).toBeNull();
 });
 
 it("recovers only documented empty-field returns and voluntary withdrawals, preserving dispute limits",()=>{
@@ -106,6 +127,28 @@ it("accepts a shared time question across two differently worded claims only wit
   const input={...base,primary:[r],counter:[{...r,claim:"导出表头"}]};
   expect(verifiedCorrection(input)).toBeNull();
   expect(verifiedCorrection({...input,independent:new Set(["file"])})?.code).toBe("duration");
+});
+
+it("accepts different locations only in the same independent original for the same unresolved time question",()=>{
+  const one = (at:string,claim:string):Result => {
+    const check={id:"material",at,quote:claim,status:"supports" as const};
+    return {...judgement, claim, gap:"duration", gapTaskRef:"T1", checks:[check],
+      explanation:"测试任务只记录了导出结果，准备和复测过程仍缺少对应的记录。",
+      nextStep:"请在原单说明准备、复测的顺序及反馈。",
+      tasks:[{ref:"T1",status:"supports",checks:[check],reason:"导出结果已确认"}]};
+  };
+  for(const [left,right] of [
+    ["GitHub 提交 123456789abc","GitHub 提交 123456789abd"],
+    ["压缩包第 2 项 · zip · 压缩包第 1 项","压缩包第 2 项 · zip · 压缩包第 3 项"],
+  ] as const) {
+    const a=one(left+" · 文件 1","导出记录"), b=one(left+" · 文件 2","表头核对");
+    const input={...base,primary:[a],counter:[b],independent:new Set(["material"])};
+    expect(verifiedCorrection(input)?.code).toBe("duration");
+    expect(verifiedCorrection({...input,counter:[one(right+" · 文件 2",b.claim)]})).toBeNull();
+    expect(verifiedCorrection({...input,counter:[{...b,gapTaskRef:"T2"}]})).toBeNull();
+    expect(verifiedCorrection({...input,independent:new Set<string>()})).toBeNull();
+    expect(verifiedCorrection({...input,parallel:true})).toBeNull();
+  }
 });
 
 it("keeps exact anchored settings, blocks invented settings and contradictory totals in all prose fields",()=>{

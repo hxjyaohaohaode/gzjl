@@ -3,6 +3,7 @@ import { correctionHistory } from "./submission-integrity.js";
 import { commitClock, type CommitClock } from "./commit-clock.js";
 import { deliveryReading, matchDelivery } from "./delivery-evidence.js";
 import { focusEvidence, groupLogLines } from "./focused-evidence.js";
+import { pendingProcess, processPrompt, tracedTask, type ProcessTrace } from "./process-check.js";
 import { checkpointKey, readCheckpoints, saveCheckpoint } from "./checkpoints.js";
 import { coveredTasks, hasOtherEvidence, requiresMoreThanCode, taskList, verifiedCorrection } from "./workload.js";
 import { confirmedTextFiles, confirmedImages, needsHumanTimeCheck } from "./adjudication.js";
@@ -333,11 +334,12 @@ export class ReviewEngine {
     claim: string,
     facts: { resultProvided: boolean | undefined; investigation?: { scope: string } | undefined; commitClock?: CommitClock;
       timeline?: { resultPlacement?: { start:string; otherStart:string } } | undefined;
-      tasks: { ref: string }[]; seconds?: number | undefined },
+      processCheck?: ProcessTrace[]; tasks: { ref: string }[]; seconds?: number | undefined },
     items: Reading[],
-    progress: { packets: number; reused: number },
+    progress: { packets: number; reused: number; repairs: number },
     fields: { field:string; text:string }[] | undefined,
     second = false,
+    processReview = false,
   ) {
     const model = second && p.secondModel ? p.secondModel : provider.model;
     const { jsonOnly, maxOutputTokens } = outputBudget(provider, p, model, items.length);
@@ -345,11 +347,16 @@ export class ReviewEngine {
     const claims = claimReferences(fields ?? claim);
     if (!claims.length) claims.push({ field: "申报", ref: "C1", text: "本次仅提交了材料，需从原件识别交付与实际工作" });
     const requiredEmpty = c.kind === "work_session" && p.requireResult && facts.resultProvided === false;
-    const header = { claims, facts, requireResult: p.requireResult,
+    const hasPair = c.kind === "work_session" && !!facts.timeline?.resultPlacement;
+    const placementFields = hasPair ? {
+      taskRef: claims.filter(v => v.field === "申报").map(v => v.ref),
+      resultRef: claims.filter(v => v.field === "工作结果").map(v => v.ref),
+    } : undefined;
+    const header = { claims, facts, placementFields, requireResult: p.requireResult,
       resultField: requiredEmpty ? "required_empty" : facts.resultProvided ? "filled" : "optional" };
     const isWork = c.kind === "work_session";
     const instruction = (isWork ? workPrompt : reviewPrompt)(requiredEmpty, second, facts.investigation?.scope) +
-      (isWork && facts.timeline?.resultPlacement ? placementPrompt : "");
+      (hasPair ? placementPrompt : "") + (processReview ? processPrompt : "");
     const base = Buffer.byteLength(instruction) + maxOutputTokens + 512;
     const room = p.contextTokens - base - packetCost(header);
     if (room <= 0) throw new ReviewCapacity("审核上下文不足以容纳本单的时段和历史摘要，请管理员调高审核预算");
@@ -374,7 +381,10 @@ export class ReviewEngine {
     const validate = (raw: string, { group, packet }: typeof prepared[number]) => {
       const reading = validateReading(raw, group, claims, packet, isWork, refs);
       if (isWork) checkResultField(reading, requiredEmpty);
-      return verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds, claim, facts.commitClock);
+      const result = verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds, claim, facts.commitClock);
+      if (hasPair && (!result.placement || needsPlacementCheck(result.explanation, facts.timeline?.resultPlacement)))
+        throw new InvalidAssessment("缺少结果归属核对，请补全 placement 并说明两栏分别对应什么、是否存在延续");
+      return result;
     };
     const keys = prepared.map((v,i) => checkpointKey(c, provider.configurationVersion, model, instruction, v.content, i));
     const cached = await readCheckpoints(this.db, c.organizationId, keys);
@@ -399,7 +409,7 @@ export class ReviewEngine {
       let correction = "", question = content;
       let repair: ReturnType<typeof coverageRepair>;
       for (let turn = 0; turn < 2; turn++) {
-        const purpose = turn ? "repair" : second ? "countercheck" : "review";
+        const purpose = turn ? "repair" : processReview ? "process_check" : second ? "countercheck" : "review";
         const requestCost = base + Buffer.byteLength(question) + Buffer.byteLength(correction);
         if (requestCost > p.contextTokens) throw new ReviewCapacity("本包引用校验超出当前上下文，请管理员调高审核预算");
         const id = await reserve(this.db, c, p, model, purpose, requestCost, [requestCost, ...costs.slice(index + 1).filter(Boolean)], this.clock());
@@ -427,17 +437,14 @@ export class ReviewEngine {
           raw = payload.content;
           const canonical = isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
           const assessed = validate(canonical, request);
-          if (!turn && isWork && facts.timeline?.resultPlacement && (!assessed.placement ||
-              needsPlacementCheck(assessed.explanation, facts.timeline.resultPlacement))) {
-            correction = "\n请补全 placement 对象并在 explanation 中说明两栏对应什么、是否存在衔接。证据不足时标 unknown，不能推测。";
-            continue;
-          }
           results.push(assessed);
           await saveCheckpoint(this.db, c.organizationId, keys[index]!, canonical, p.checkpointHours);
           break;
         } catch (e) {
           if (e instanceof InvalidAssessment) {
+            e.phase = processReview ? "投入核对" : second ? "独立复核" : "初核";
             if (turn) throw e;
+            progress.repairs++;
             const plan = isWork ? coverageRepair(raw, packet, refs, e.hint) : undefined;
             if (plan) {
               const narrow = JSON.stringify({ ...header, checked:plan.checked, materials:plan.missing,
@@ -538,7 +545,7 @@ export class ReviewEngine {
       c,
       evidence.flatMap((r) => (r.sha256 ? [r.sha256] : [])),
     );
-    const progress = { packets: 0, reused: 0 };
+    const progress = { packets: 0, reused: 0, repairs: 0 };
     const tasks = work ? taskList(work.content) : [];
     const writingHints = work ? contentGaps(work.content, work.result, work.netSeconds, p.workReviewMinutes) : [];
     // A repeated outcome can describe a concrete delivery. Keep writing hints
@@ -771,19 +778,51 @@ export class ReviewEngine {
       const name = check.at.split(" · 依赖版本 ")[1];
       return !!name && tasks.some(t => t.ref === ref && t.text.toLowerCase().includes(name));
     };
-    const focusedCheck = work && !hard && !missing && !transient && !timeline?.resultPlacement && first.length === 1 && second.length === 1
+    // A genuine contradiction, an unread source, a large unaccounted span,
+    // or a disputed amendment must not turn into a vote for approval. Only
+    // ask an independent reader about a concrete unexamined sequence.
+    const findUnexaminedProcess = () => work && verifiedCode && discovery && gh?.processes?.length &&
+        !hard && !thin && !unusual && !missing && !transient && !timeline?.resultPlacement &&
+        !unread.length && !gaps.length && !investigation?.warnings.length && !writingReview &&
+        work.netSeconds < p.workReviewMinutes * 60 && first.length === 1 && second.length === 1 &&
+        (!previousIssue || previousIssue === "withdrawn" || previousIssue === "result")
+      ? pendingProcess([first[0]!, second[0]!], discovery.id, gh.processes, tasks.map(t => t.ref),
+          (ref, c) => eligibleCheck(c) || supportsPackage(ref, c)) : undefined;
+    let process = findUnexaminedProcess();
+    const focusedCheck = work && !process && !hard && !missing && !transient && !timeline?.resultPlacement && first.length === 1 && second.length === 1
       ? focusEvidence(readings, [first, second], claim, verifiedCode && eligible.length
         ? check => eligibleCheck(check) && readings.some(r => r.id === check.id && !r.weak) : undefined) : undefined;
-    const priorReadings = focusedCheck ? [...first, ...second].map(r => ({
+    const summarizeReadings = () => [...first, ...second].map(r => ({
       decision:r.decision, gap:r.gap, workload:r.workload, reason:plainReview(r.explanation,240),
       checks:r.checks.map(v => ({ at:plainReview(v.at,80), status:v.status, quoteHash:digest(v.quote) })),
-    })) : undefined;
+    }));
+    const priorReadings = focusedCheck ? summarizeReadings() : undefined;
     if (focusedCheck) {
-      // Only one additional pair, using previously unexamined locations.
       // Both passes re-read the originals without seeing each other's votes.
       const focused = { ...context, focusedCheck };
       first = await this.inspect(c, p, provider, claim, focused, readings, progress, fields);
       second = await this.inspect(c, p, provider, claim, focused, readings, progress, fields, true);
+      process = findUnexaminedProcess();
+    }
+    let processCheck;
+    if (process && discovery) {
+      const fresh = await this.inspect(c, p, provider, claim, { ...context, processCheck: process.traces },
+        readings, progress, fields, process.slot === 1, true);
+      const answer = fresh.length === 1 ? fresh[0] : undefined;
+      const { target } = process;
+      const related = answer && process.traces.map(trace => tracedTask(answer, discovery.id, trace, target)).find(Boolean);
+      const complete = !!answer && !!related && supports(answer) &&
+        tasks.every(t => answer.tasks?.some(v => v.ref === t.ref && v.status === "supports" &&
+          v.checks.some(check => check.id === discovery.id && check.status === "supports" &&
+            (eligibleCheck(check) || supportsPackage(v.ref, check)))));
+      processCheck = { priorReadings: summarizeReadings(), resolved: complete, task: related, slot: process.slot,
+        readings: fresh.map(r => ({ decision: r.decision, workload: r.workload, gap: r.gap,
+          reason: plainReview(r.explanation, 240),
+          checks: r.checks.map(v => ({ at: plainReview(v.at, 80), status: v.status, quoteHash: digest(v.quote) })) })) };
+      if (complete) {
+        if (process.slot === 0) first = fresh;
+        else second = fresh;
+      }
     }
     let verdict = "manual",
       reason = "核验未完成，请查看各项核对结果。";
@@ -1010,6 +1049,8 @@ export class ReviewEngine {
       decision: r.decision,
       workload: r.workload ?? null,
       gap: r.gap,
+      placement: r.placement ?? undefined,
+      gapTaskRef: r.gapTaskRef ?? undefined,
       tasks: r.tasks?.map(t => ({ ref: t.ref, status: t.status, reason: plainReview(t.reason, 220), locations: t.checks.map(c => plainReview(c.at, 85)) })),
       ...describeFinding(r),
       checks: r.checks.map(({ id, at, status, quote }) => ({ id, at, status, quoteHash: digest(quote) })),
@@ -1018,7 +1059,8 @@ export class ReviewEngine {
       facts: {
         ...(c.facts as object),
         ...facts,
-        reconciliation, finance, focusedCheck: focusedCheck ? { ...focusedCheck, priorReadings } : null,
+        reconciliation, finance, processCheck: processCheck ?? null,
+        focusedCheck: focusedCheck ? { ...focusedCheck, priorReadings } : null,
         correction: correction?.code, priorIssueChecked: previousIssue, independentPassRequired: needsIndependentPass,
         pageProof: verifiedPages.map(r => ({ id: r.id, fingerprint: r.fingerprint })),
         taskCoverage: findings.map(({ pass, tasks }) => ({ pass, tasks })),

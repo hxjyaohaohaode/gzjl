@@ -56,8 +56,8 @@ export function maskEvidence(s: string) {
 
 // Extract only words that already occur in the application from changed
 // lines. Never forward patches, new identifiers, literals or credentials.
-export type ChangeLocation = { path: string; kind: string; lines: number; complete: boolean;
-  terms: string[]; assertionsAdded: number; assertionsRemoved: number; hunks: number; resultMarkers: boolean };
+export type ChangeLocation = { ordinal: number; path: string; kind: string; lines: number; complete: boolean;
+  terms: string[]; addedTopics: string[]; assertionsAdded: number; assertionsRemoved: number; hunks: number; resultMarkers: boolean };
 // A complete package-lock diff can corroborate a named dependency change.
 // It is generated data, not executable work, hours, or a successful audit.
 function dependencyChanges(file: ChangedFile, terms:Set<string>) {
@@ -92,6 +92,19 @@ const semanticTerms = [
 export function testTopics(title:string) {
   return semanticTerms.flatMap(([name,pattern]) => pattern.test(title) ? [name] : []).slice(0,5);
 }
+
+// A Chinese description can name the operation while the patch uses
+// compound identifiers. Only emit a category present in the claim.
+function changedTopics(claim: string, added: string) {
+  const topics = new Set<string>(semanticTerms.flatMap(([term, pattern]) =>
+    claim.includes(term) && pattern.test(added) ? [term] : []));
+  if (claim.includes("窗口") && /(?:^|[^a-z])windows?(?:$|[^a-z])|[a-z]Window[A-Z]/m.test(added))
+    topics.add("时间窗口");
+  if (/请求/.test(claim) && /计数/.test(claim) &&
+      /request[^\n]{0,150}count|count[^\n]{0,150}request/i.test(added)) topics.add("请求计数");
+  return [...topics];
+}
+
 export function analyzeChanges(files: ChangedFile[], claim: string, locations?: ChangeLocation[]) {
   const terms = new Set<string>();
   for (const word of maskEvidence(claim).match(/[a-zA-Z][\w-]{2,48}|[\p{Script=Han}]{3,}/gu) ?? []) {
@@ -106,7 +119,7 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
   const samples: { name: string; weight: number }[] = [];
   const modules = new Map<string, { files: number; additions: number; deletions: number }>();
   const symbols = new Set<string>();
-  for (const file of files) {
+  for (const [index, file] of files.entries()) {
     additions += file.additions;
     deletions += file.deletions;
     if (/(?:^|\/)(?:dist|build|vendor|node_modules|coverage|generated|__generated__)(?:\/|$)|(?:\.min\.(?:css|js)|\.lock|\.map|(?:package|pnpm)-lock\.\w+)$/i.test(file.filename)) {
@@ -145,13 +158,16 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
       if (/\.(?:[jt]sx?|py|go|sql|rs|java|vue|css|cs|php|swift|kt|rb|c|cc|cpp|h)$/i.test(name)) codeFiles++;
     } else if (delta) formattingOnly++;
     const matched: string[] = [];
+    const substantiveDelta = [...changed].filter(([, n]) => n !== 0).map(([line]) => line).join("\n").toLowerCase();
     if (count) for (const [term, pattern] of semanticTerms)
-      if (claim.includes(term) && pattern.test(delta) && matched.length < 6) matched.push(term);
+      if (claim.includes(term) && pattern.test(substantiveDelta) && matched.length < 6) matched.push(term);
     for (const term of terms) {
-      if (delta.includes(term) || name.toLowerCase().includes(term)) {
+      if (substantiveDelta.includes(term) || name.toLowerCase().includes(term)) {
         sample.weight += 2000;
-        if (hits.size < 16) hits.add(term);
-        if (matched.length < 6 && delta.includes(term)) matched.push(term);
+        if (substantiveDelta.includes(term)) {
+          if (hits.size < 16) hits.add(term);
+          if (matched.length < 6) matched.push(term);
+        }
       }
     }
     // Count only unmatched lines from the actual patch. Keep the source,
@@ -167,9 +183,14 @@ export function analyzeChanges(files: ChangedFile[], claim: string, locations?: 
         if (report && amount > 0 && /\b(?:\d+\s+(?:passed|failed|tests?)|exit code[=: ]+\d+|pass(?:ed)?\s*[:：]|fail(?:ed)?\s*[:：])|(?:测试|回归|断言|验收).{0,20}(?:通过|失败)/i.test(line))
           resultMarkers = true;
       }
-      locations.push({ path: name, kind: report ? "记录或配置" : isTest ? "测试" : "实现或资源", lines: count,
+      // Semantic evidence may not come solely from a filename, a removed
+      // implementation, or a comment. Keep only the shared vocabulary.
+      const added = [...changed].filter(([line,n]) => n > 0 && !/^(?:# |-- |\*)/.test(line))
+        .map(([line]) => line.replace(/\s+\/\/.*$/, "")).join("\n");
+      const addedTopics = changedTopics(claim, added);
+      locations.push({ ordinal:index + 1, path: name, kind: report ? "记录或配置" : isTest ? "测试" : "实现或资源", lines: count,
         complete: lines.length === file.additions + file.deletions, hunks: file.patch.match(/^@@ /gm)?.length ?? 0,
-        terms: matched, assertionsAdded, assertionsRemoved, resultMarkers });
+        terms: matched, addedTopics, assertionsAdded, assertionsRemoved, resultMarkers });
     }
     for (const tag of ["function", "class", "interface", "import", "export", "select", "create table",
       "alter table", "router", "test(", "expect(", "assert", "async", "@media", "def "])

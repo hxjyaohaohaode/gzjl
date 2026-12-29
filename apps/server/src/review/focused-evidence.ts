@@ -68,7 +68,9 @@ export function commitExcerpts(row: ChangeSummary, repo: string | undefined) {
     parts.push({ at: at + " · 文件 " + (i+1), text: [
       change.path, change.kind, change.complete ? "差异已读" : "差异不完整",
       change.hunks + " 处差异块，" + change.lines + " 行有效变化",
-      change.terms.length ? "改动行与申报有关的术语 " + change.terms.join("、") : "",
+      change.addedTopics.length ? "新增内容涉及 " + change.addedTopics.join("、") : "",
+      change.terms.some(t => !change.addedTopics.includes(t))
+        ? "改动行与申报有关的术语（含移除）" + change.terms.filter(t => !change.addedTopics.includes(t)).join("、") : "",
       change.assertionsAdded || change.assertionsRemoved ? "断言行新增 " + change.assertionsAdded + "、移除 " +
         change.assertionsRemoved + "，仅证明用例变更" : "",
       change.resultMarkers ? "记录中有测试结果文字，需区分自述和实际检查" : "",
@@ -103,6 +105,7 @@ export function focusEvidence(readings: Reading[], passes: Result[][], subject: 
   const terms = words(subject + " " + uncertain.map(v => v.nextStep).join(" "));
   const seen = new Set(decisions.flatMap(v => v.checks.map(check => check.id + ":" + check.at)));
   const refs = new Set(uncertain.flatMap(r => r.tasks?.filter(needsSource).map(t => t.ref) ?? []));
+  for (const r of uncertain) if (r.gapTaskRef) refs.add(r.gapTaskRef);
   const hits = readings.flatMap((r,i) => {
     if (r.source === "申报正文" || r.source === "本人提供的文字") return [];
     const ranked = r.parts.flatMap((p,j) => {

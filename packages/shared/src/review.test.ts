@@ -122,6 +122,15 @@ it("renders local deadlines and gives category-specific instructions without quo
   expect(noticeCategory("work_time", "需补正 · 交付依据。请从时段内选一次操作")).toBe("work_proof");
   expect(noticeCategory("work_return", "需补正 · 工作内容。截图只提到审核时长")).toBe("work_task");
   expect(noticeCategory("work_return", "需补正 · 工时与过程。已确认起止时间")).toBe("work_process");
+  const misplaced = "需补正 · 工作结果。两单结果可能填反，若跨时段延续请写明衔接。";
+  for (const notice of ["work_return", "again", "work_time", "work_proof"] as const)
+    expect(noticeCategory(notice, misplaced)).toBe("work_placement");
+  expect(noticeCategory("missing_result", misplaced)).toBe("missing_result");
+  const placement = reviewDigest([{type:"work_placement",path:"/work?record=1&version=2"}],"https://local.test");
+  expect(placement.text).toContain("工作结果归属");
+  expect(placement.html).toContain("衔接点");
+  expect(placement.text).not.toMatch(/休息区间|起止时间/);
+  expect(noticeCategory("expense_return", misplaced)).toBe("expense_return");
   expect(noticeCategory("expense_return", "需补正 · 工作内容。发票原件")).toBe("expense_receipt");
   expect(noticeCategory("expense_return", "金额和退款不符")).toEqual("expense_amount");
   expect(noticeCategory("expense_return", "缺发票原件")).toEqual("expense_receipt");

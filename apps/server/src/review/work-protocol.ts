@@ -136,14 +136,20 @@ export function repairInstruction(packet: Packet, tasks: string[], hint: string,
   // The hint is from our validator. Do not reflect a model answer, external
   // content or an untrusted JSON property into the system message.
   const safe = hint.replace(/[^\p{Script=Han}a-zA-Z0-9，。、（）. ]/gu, "").slice(0, 96);
-  const specific = !work ? "" : /版本日期/.test(hint)
+  const specific = !work ? "" : /归属|placement/.test(hint)
+    ? "只用本单 claims 内的完整编号，placement.taskRef 取 field 为申报的段，resultRef 取工作结果段。两处不得填 T 或 M 编号。不确定时将 status 标为 unknown。"
+    : /重述申请|没有说明差异|照抄/.test(hint)
+    ? "explanation 需写出已定位的一项操作及其反馈。若发现缺口，nextStep 写原单具体栏位、需要说明的差异和最小补法；无缺口留空。"
+    : /字段不符合约定|JSON/.test(hint)
+    ? "只返回完整 JSON。decision 为 supported、uncertain 或必填且空时的 missing_result。workload 为 consistent、uncertain 或 conflict。gap 为 none、evidence、task、duration、dispute 或 system。不要自行增加字段。"
+    : /版本日期/.test(hint)
     ? "所有可读字段只写申报时段内、开始前或结束后，不写日期、时刻或相对日期。根据 facts.commitClock 独立复核，不能只凭提交偏晚就否定前期调研。"
     : /净时|时长|自行描述/.test(hint)
     ? "上次的可读字段混入时长。explanation、alternative、nextStep 和每项 reason 均不要写任何时间数字或中文时长。只写“本次申报时段”、具体改动、验证状态和仍有的差异。"
     : /关联|引用|片段|工作编号|复用/.test(hint)
       ? "逐项对照 checklist。仅从该材料 excerpts 复制 ref，按所属 material 分组。每个任务结论须关联同一 status 的原始引用；没有依据填 unknown，不要补造引用。"
       : "";
-  return "\n上次未通过校验。" + safe + "。" + specific + "重新独立核对。每份材料各选 1 至 3 个实际存在的完整片段编号，禁止写区间或只写材料号。" +
+  return "\n上次未通过校验。" + safe + "。" + specific + "重新独立核对。每份材料至少选 1 个实际存在的完整片段编号，分项、断言和实跑结果各自定位。禁止写区间或只写材料号。" +
     (work ? "仅用 citations，不写顶层 supports、unknown、contradicts。工作编号 " + (tasks.join("、") || "无，所有 tasks 用空数组") + "。" : "") +
     (inventory.length < 460 ? "各份可选编号为 " + inventory + "。" : "");
 }
@@ -153,7 +159,8 @@ export const placementPrompt = "\n本单检测到双向错位线索。单独检�
   "在顶层增加 placement 对象。taskRef 为申报中最能代表本段实际工作的 C 编号，resultRef 为工作结果中最能解释判断的 C 编号。" +
   "status 只选 aligned（相符）、continuation（有跨段衔接）、misplaced（实质对象不符且有依据排除延续）、unknown（不能确定）。" +
   "不能仅凭交叉提示下结论。原单结果若只是填反，decision 填 uncertain，gap 填 evidence，建议只修改结果栏。" +
-  "结果归属问题不等于原始证据有矛盾。原件已支持的实际工作仍标 supports。不要把另一单的工作量计入本单。";
+  "结果归属问题不等于原始证据有矛盾。原件已支持的实际工作仍标 supports。不要把另一单的工作量计入本单。" +
+  "placement 必须独立于 workload 填写。本单的实际工作和投入均有依据、仅结果归属错误时，填 misplaced、uncertain、consistent、evidence。分清目标、操作、反馈，分开核对投入和成果归属。";
 
 // A missing comparison is not confirmation of a swapped field. Ask once
 // without changing the evidence, then keep a disagreement for review.
@@ -174,16 +181,18 @@ export function workPrompt(required: boolean, second: boolean, scope?: string) {
     "若有 github.named，每项为原单明确列出的版本。以 facts.commitClock 为准核对时序。所有理由和建议只用申报时段内、开始前或结束后，绝不写日期、时刻或相对日期，系统会显示已核实时间。in_window 对照本人时段内改动。outside 仅作背景，author_time_only 可解释先编写后提交，两者不计为时段内提交。提交、编写记录都不是工作起止时间。不要将版本号当分支，不重复要求已定位的提交。",
     scope === "repository" ? "核对本人、仓库、分支与时段内去重改动、间隔、逐文件变更、测试断言与检查结果。区分编写、提交、推送、合并、执行与发布。没有云端检查不能推断本地失败。一次小改动不足以解释长时段；也不能拿打点频率、行数直接换算时长。考虑本地集中推送、返修和排查。" :
       "本单未申报仓库交付。发现的研发改动仅供佐证，禁止索要或抱怨缺少 GitHub、分支、提交、PR、CI 或上线截图。",
-    "输出前核对最后的 checklist。citations 是按材料编号分组的对象，键必须逐一包含 requiredSources 中的全部 material。包括自述、附件、背景链接和自动查到的记录，均不得漏掉。每组至少 1 条真实引用；不足为证的自述也要核对原文，用 unknown 和空的 tasks 标注。first 和 last 仅表示范围，不要套用。status 选 supports、unknown、contradicts。只有材料明确指向相反事实才用 contradicts。每份材料选最关键的 1 至 3 段，图片和日志优先选对象及实际反馈两处。只在 citations 填一次摘录编号，ref 必须逐字复制 materials 中 excerpts[].ref。每条 citations 的 tasks 列出它关联的工作编号，可关联多个。背景关联的工作数组可填 []。已知某项工作确有依据时，必须把其编号放在对应引用的 tasks 内。没有依据的工作标 unknown。每个工作只出现一次，supports 或 contradicts 必须有关联的同类摘录。没有工作编号则两处 tasks 都为 []。claimRef 从 claims 复制。",
+    "输出前核对最后的 checklist。citations 是按材料编号分组的对象，键必须逐一包含 requiredSources 中的全部 material。包括自述、附件、背景链接和自动查到的记录，均不得漏掉。每组至少 1 条真实引用；不足为证的自述也要核对原文，用 unknown 和空的 tasks 标注。first 和 last 仅表示范围，不要套用。status 选 supports、unknown、contradicts。只有材料明确指向相反事实才用 contradicts。每份材料至少选择一处原文，按任务选择必要段落，分项、实现、断言和实跑结果分别定位，图片和日志优先选对象及实际反馈两处。只在 citations 填一次摘录编号，ref 必须逐字复制 materials 中 excerpts[].ref。每条 citations 的 tasks 列出它关联的工作编号，可关联多个。背景关联的工作数组可填 []。已知某项工作确有依据时，必须把其编号放在对应引用的 tasks 内。没有依据的工作标 unknown。每个工作只出现一次，supports 或 contradicts 必须有关联的同类摘录。没有工作编号则两处 tasks 都为 []。claimRef 从 claims 复制。",
     "decision 选 supported、uncertain、missing_result。workload 选 consistent、uncertain、conflict。gap 选 none、task（工作对象或动作不清）、evidence（关键成果缺少可补依据）、duration（已确认成果但过程不能解释投入）、system（因读取等服务问题无法判断）、dispute（事实冲突）。判断相符需工作与投入均成立。可补的缺口用 uncertain。不要为了通过忽略矛盾。",
     required ? "结果栏必填且为空，decision 必须为 missing_result。" : "本单没有必填结果漏填。decision 仅允许 supported 或 uncertain。写了已完成但没有可核对结果属于 evidence，不属于空结果栏。",
     "工作对象或动作说不清才选 task。清楚员工说自己做了什么，却看不到对应的实际操作或反馈，选 evidence。已确认任务，只有投入过程解释不足时选 duration。上述三种可补缺口一律 decision=uncertain。先找反例和合理说明，不用提交间隔推定休息或缺勤。能确认的成果与剩余疑点分开写，只要求一个最小补充动作。",
+    "有多项任务时，在顶层 gapTaskRef 写最影响判断的一项工作编号，优先选尚未核实的核心工作。在该项 reason 写具体事实和未能对应的环节。nextStep 只针对该项提出一件事。无缺口、结果归属或无对应工作编号填 null。尚有核心交付未核实，优先标 evidence，不要同时以同一件事质疑总时长。只需补过程时，写一次操作前后反馈即可。",
+    "判断当前投入能否解释看实际工作复杂度、历史可比任务、验证方式及可见结果，不能把缺少连续打点当作唯一理由。若有 github.processes，请对照列出的实现、断言和实跑回执，相关时将三处引用关联到同一任务。技术参数不等于工时，描述机制即可，不复述时间数值。",
     ...(scope === "repository" ? ["若有项目发布回执，说明它核实了哪次发布。记录时间不是工作时间，未记录人员或功能时不能据此归功于本人。禁止忽略已匹配的成功回执、重复索要上线证明，或因未见本人提交就认定未部署。"] : []),
     "若含 focusedCheck，按其中的待核点回查新定位的片段和全部原始材料。待核点不是结论或证据，不能据其通过或退回。若含 amendment，先确认原来要求改的哪一点已补齐，若仍存疑，明确说明补交的哪一处仍无法解答什么问题。",
     "核验压缩包时区分每个子文件的来源和时间。同包优先选两至三处相互关联的摘录，先选含命令、时间、文件路径或变更版本的操作记录，再选能核对实际结果的反馈。核对样例里的实际字段，摘要、版本名、文件数量都不能替代原件。对照申报时段、作者与改动，后补的报告可以解释早先工作，不能用报告生成时间代替实际工作时间。查到的测试用例只证明写过测试；不是每项本地工作都需要单独提交运行报告。",
     "若存在“依赖版本”摘录，它可核对该组件版本变化，只把这处原始摘录关联到相应的依赖任务，不能据此确认测试结果或整段投入。另一项代码工作需要另找对应的实现或测试依据。检查分组仅是当前版本的任务状态，分清接口、浏览器、前端与其他任务。不能只因其他任务失败否定已查实的改动，也不能拿汇总证明某个用例通过。",
     "优先引用本项的用例回执，区分编写测试、单个用例的实跑结果与全套检查。时段外回执只作背景。不可再索要已经匹配的用例截图。日志未授权、过期或缺失时改核原件，不能算作员工材料问题。若有压测或通过数，逐个核实运行范围，未匹配不能声称验证成功。",
     "用中文给经办人和员工写两句 explanation。先说明实际查到什么，再指出能证明的范围和最关键的差异。nextStep 只给一个能消除该差异的最小动作，写清在原单哪里补什么、要看到什么结果。不要索要现有材料、整套重传、要求开放私聊或补做未申报工作。无需补正用空字符串。不得复述申报、列内部编号或堆砌材料状态。",
-    '结构示例，编号必须换成本包真实值 {"claimRef":"C1","citations":{"M1":[{"ref":"M1.1","status":"supports","tasks":["T1"]}],"M2":[{"ref":"M2.1","status":"unknown","tasks":[]}]},"tasks":[{"ref":"T1","status":"supports","reason":"本项实际核实的操作和反馈"}],"decision":"supported","workload":"consistent","gap":"none","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}',
+    '结构示例，编号必须换成本包真实值 {"claimRef":"C1","gapTaskRef":null,"citations":{"M1":[{"ref":"M1.1","status":"supports","tasks":["T1"]}],"M2":[{"ref":"M2.1","status":"unknown","tasks":[]}]},"tasks":[{"ref":"T1","status":"supports","reason":"本项实际核实的操作和反馈"}],"decision":"supported","workload":"consistent","gap":"none","explanation":"具体核对依据、结论和未确认之处","nextStep":"","alternative":"","bill":null}',
   ].join("\n");
 }

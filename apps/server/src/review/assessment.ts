@@ -62,7 +62,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v17-targeted-tests";
+export const promptVersion = "review-v18-evidence-resolution";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -105,6 +105,7 @@ const billSchema = z.strictObject({
 const refList = z.array(z.string().max(32).regex(/^M[1-9]\d*\.[1-9]\d*$/)).max(128);
 const assessment = z.strictObject({
   claimRef: z.string().regex(/^C[1-9]\d*$/),
+  gapTaskRef: z.string().regex(/^T[1-9]\d*$/).nullish(),
   placement: z.strictObject({
     status: z.enum(["misplaced", "aligned", "continuation", "unknown"]),
     taskRef: z.string().regex(/^C[1-9]\d*$/),
@@ -131,6 +132,7 @@ export type Result = Omit<z.infer<typeof assessment>, "supports" | "contradicts"
 };
 export class InvalidAssessment extends Error {
   constructor(readonly hint: string) { super(hint); }
+  phase?: "初核" | "独立复核" | "投入核对";
 }
 
 export function checkResultField(result: Result, requiredEmpty: boolean) {
@@ -304,5 +306,7 @@ export function validateReading(raw: string, readings: Reading[], claims: Return
   }
   if (taskRefs && taskRefs.length > 1 && seen.size !== taskRefs.length)
     throw new InvalidAssessment("tasks 数组要逐项覆盖 " + taskRefs.join("、") + "，缺少依据的任务填 unknown");
+  if (result.gapTaskRef && (!isWork || !seen.has(result.gapTaskRef)))
+    throw new InvalidAssessment("差异对应的工作编号必须来自已经逐项核对的任务清单，无对应任务请填 null");
   return { ...result, checks, claim, ...(resolved ? { tasks: resolved } : {}) };
 }

@@ -20,6 +20,13 @@ const example = {
 const parse = (value:unknown) => validateReading(decodeWorkResponse(JSON.stringify(value),packet,["T1","T2"]),
   [material],claims,packet,true,["T1","T2"]);
 
+it("links each stated gap to a task actually examined in this packet", () => {
+  const uncertain = { ...example, decision:"uncertain", gap:"duration", workload:"uncertain" };
+  expect(parse({ ...uncertain, gapTaskRef:"T2" }).gapTaskRef).toBe("T2");
+  expect(() => parse({ ...uncertain, gapTaskRef:"T3" })).toThrow();
+  expect(parse({ ...example, gapTaskRef:null }).gapTaskRef).toBeNull();
+});
+
 it("resolves each excerpt once even across tasks; rejects ambiguous polarity, foreign references or an uncovered task", () => {
   const result = parse({...example, citations:[...example.citations, example.citations[1]]});
   expect(result.checks).toHaveLength(2);

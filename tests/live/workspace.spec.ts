@@ -240,7 +240,11 @@ test("real API, database and file bytes connect the employee and management work
     const management = await call(owner.request, "GET", "/api/payroll/management");
     const period = management.periods.find((item: { automatic: boolean; startsAt: string; endsAt: string }) => item.automatic && Date.parse(item.startsAt) <= Date.now() && Date.parse(item.endsAt) > Date.now());
     expect(period).toBeTruthy();
-    await Promise.all([loadEmployee("/reimbursements"), loadOwner("/payroll-management/periods")]);
+    // The employee just reloaded /work to verify persistence. Follow the
+    // real navigation link so the socket's first reconciliation can finish
+    // on that same document, even if it starts after the last HTTP read.
+    // The owner still exercises a direct link to the settlement period.
+    await Promise.all([visitWorkspaceRoute(employee, "/reimbursements"), loadOwner("/payroll-management/periods")]);
     await expect(owner.getByRole("heading", { name: "月度薪资", exact: true })).toBeVisible();
     await expect(owner.getByText("新建结算周期", { exact: true })).toHaveCount(0);
     await expect(owner.getByRole("button", { name: "计算并查看薪资总览" })).toHaveCount(0);
@@ -291,7 +295,7 @@ test("real API, database and file bytes connect the employee and management work
     expect(JSON.stringify(calculated)).toContain("128.35");
 
     // Exercise every timer transition through the UI against persisted state.
-    await loadEmployee("/work");
+    await visitWorkspaceRoute(employee, "/work");
     await employee.getByLabel("准备做什么").fill(`计时状态验收${suffix}`);
     await employee.getByRole("button", { name: "开始计时", exact: true }).click();
     await employee.getByRole("button", { name: "暂停", exact: true }).click();

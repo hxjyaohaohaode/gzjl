@@ -383,6 +383,7 @@ export const reviewTemplates = {
   ],
   expense_receipt: ["报销原件待补充", "凭证信息不完整或无法辨认。请提供显示票号、开票日期和合计的清晰原件。"],
   work_task: ["工作内容待说明", "请在原单指出你具体负责的一项操作和实际结果。如果这次只负责沟通或排查，写明已确认的反馈或定位到的问题即可。"],
+  work_placement: ["请核对工作结果归属", "请对照两条原单的「工作内容」和「工作结果」。若填反，请将本段进展写回对应原单。若工作跨时段延续，说明衔接点即可。已有材料无需重传。"],
   work_process: ["工作过程待说明", "已记录本次产出。请在原单举一个关键步骤，写明遇到的情况、采取的操作和观察到的结果。无需逐分钟填写，也无需为通过审核改短真实工时。"],
   work_time: ["工时时段待确认", "请核对起止时间、跨日归属和休息区间。若时间准确，请说明实际过程并申请复核。"],
   work_proof: [
@@ -405,8 +406,9 @@ export function noticeCategory(type: ReviewNotice, reason: string): ReviewNotice
   // A finding can mention a verified time range while asking for evidence.
   // Prefer the selected gap over incidental words in the explanation. Also
   // repair the delivery category of older notices still in the outbox.
-  const structured = /^需补正\s*·\s*(交付依据|工时与过程|工作内容)[。；\s]/u.exec(reason.trim());
+  const structured = /^需补正\s*·\s*(交付依据|工时与过程|工作内容|工作结果)[。；\s]/u.exec(reason.trim());
   if (structured && (type === "work_return" || type === "again" || type === "work_time" || type === "work_proof")) {
+    if (structured[1] === "工作结果") return "work_placement";
     if (structured[1] === "交付依据") return "work_proof";
     return structured[1] === "工时与过程" ? "work_process" : "work_task";
   }

@@ -1,4 +1,5 @@
 import { receiptSupports, supportedTestLocations } from "./github-test-receipts.js";
+import { corroborateTests, processTraces, type ProcessTrace } from "./process-check.js";
 import { reportMatches, submittedReport } from "./submitted-report.js";
 import { claimsRelease, releaseReading, verifiedReleases, type ReleaseTrace } from "./release-evidence.js";
 import { commitExcerpts } from "./focused-evidence.js";
@@ -29,6 +30,7 @@ type Lookup = { scope: "submitted" | "repository" | "discovery" | "context"; too
     named?: Awaited<ReturnType<Session["named"]>>;
     packageLocations?: string[];
     testLocations?: string[];
+    processes?: ProcessTrace[];
     report?: ReturnType<typeof reportMatches> | undefined;
     branchCount: number; headsRead: number; count: number; complete: boolean; inspected: number;
     commits: Pick<ChangeSummary, "strong" | "corroborated" | "meaningfulLines" | "substantive" | "sha" | "authored" | "committed" | "branches" | "files" | "additions" | "deletions" | "generated" | "tests" | "passed" | "checks" | "merge" | "reviewed">[];
@@ -325,9 +327,9 @@ export async function investigate(input: {
   let confirm: (() => Promise<void>) | undefined;
   const gh = log.github;
   if (gh && binding) {
-    const rows = [...details.values()].sort((a,b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
-    gh.complete = gh.complete && !partial && rows.length === gh.count;
-    gh.inspected = rows.length;
+    const inspected = [...details.values()].sort((a,b) => a.committed.localeCompare(b.committed) || a.sha.localeCompare(b.sha));
+    gh.complete = gh.complete && !partial && inspected.length === gh.count;
+    gh.inspected = inspected.length;
     // An optional log is supplemental. Missing permissions or expired links
     // do not turn a complete diff into a defect in the employee's material.
     if (gh.complete) for (const [repo,reader] of repositories) {
@@ -346,7 +348,10 @@ export async function investigate(input: {
         stats.matched+=row.receipts.length;
       }
     }
+    const rows = gh.complete ? inspected.map(corroborateTests) : inspected;
     gh.testLocations = rows.flatMap(row=>supportedTestLocations(row.sha,row.receipts??[]));
+    const processes = gh.complete ? processTraces(rows) : [];
+    if (processes.length) gh.processes = processes;
     const testedHeads = new Set(rows.flatMap(row=>(row.receipts??[])
       .filter(r=>receiptSupports(row.receipts!,r)).map(r=>r.head)));
     gh.packageLocations = rows.filter(row => row.reviewed && row.committedInWindow && !row.merge &&

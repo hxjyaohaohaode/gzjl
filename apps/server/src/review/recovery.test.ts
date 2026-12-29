@@ -50,3 +50,13 @@ it("keeps technical repair instructions out of user-facing retry notices", () =>
     expect(plan.reason).not.toMatch(/refs|M1\.1|unknown|请补交分支|T1/);
   }
 });
+
+it("reports the failing review stage and an allowed label, never the payload or arbitrary field", () => {
+  const e = new InvalidAssessment("字段不符合约定（workload、bill.total、__proto__、private_key）");
+  e.phase = "独立复核";
+  const plan = recoveryPlan(e,1,new Date(0));
+  expect(plan.reason).toMatch(/独立复核.*投入判断、票据明细.*员工无需补交/);
+  expect(plan.reason).not.toMatch(/private|workload|proto|bill/);
+  expect(plan.retryAt?.getTime()).toBe(300000);
+  expect(recoveryPlan(new InvalidAssessment("归属错误"),1,new Date(0)).reason).toContain("结果栏");
+});

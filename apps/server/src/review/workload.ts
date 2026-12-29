@@ -75,20 +75,46 @@ type Correction = { code: Gap; reason: string };
 type Overlap = { start: string; end: string; seconds: number };
 
 function placementConfirmation(r: Result) {
-  if (r.decision !== "uncertain" || (r.gap !== "evidence" && r.gap !== "task") || r.workload === "conflict") return false;
+  // The result field and the duration are separate questions. A reviewer
+  // can flag effort as well, but a duration concern alone says nothing
+  // about where a result belongs.
+  const alsoQuestionsTime = r.gap === "duration" && r.workload === "uncertain" &&
+    r.placement?.status === "misplaced";
+  if (r.decision !== "uncertain" || (!alsoQuestionsTime && r.gap !== "evidence" && r.gap !== "task") || r.workload === "conflict") return false;
   if (r.placement && r.placement.status !== "misplaced") return false;
   // A speculation, a negated mismatch or a quoted suggestion must never
   // be counted as the second confirmation.
   const s = r.explanation;
   if (/并非|未见.{0,10}错位|没有.{0,6}(?:填反|错位|写反)|(?:不能|不足以|无法|尚难|难以|未能).{0,8}(?:判|确认|确定|认定|排除)|不排除.{0,12}延续|可能是.{0,6}延续|是否.{0,6}(?:错位|写反|填反)/u.test(s)) return false;
   return /结果|成果|两栏/u.test(s) &&
-    /错位|写反|填反|填错|错填|混入|交叉|贴反|互换|对调|不对应|不符|不一致|不匹配|另.{0,5}时段|属于另|对应另/u.test(s);
+    /错位|写反|填反|填错|错填|混入|交叉|贴反|互换|对调|不对应|未对应|不符|不一致|不匹配|另.{0,5}(?:时段|一组|一单)|属于另|对应另/u.test(s);
 }
 
 function placementDetail(r: Result) {
   const summary = plainReview(r.explanation, 180);
   if (!r.placement || /已隐去|系统错误|手动|虚报|造假|作弊|扣薪|欺诈|指令|验证码|口令|密钥|密码/u.test(summary)) return "";
   return summary.replace(/[。！]+$/u,"") + "。";
+}
+
+// A common label is not enough. When the readers chose different labels
+// we require the same explicitly nominated, still-unverified work item.
+// A duration dispute without a matching missing deliverable stays separate.
+function sameMissingDeliverable(a: Result, b: Result) {
+  const ref = a.gapTaskRef;
+  if (!ref || ref !== b.gapTaskRef || ![a,b].every(r =>
+      r.decision === "uncertain" && r.workload !== "conflict" &&
+      r.nextStep.trim().length >= 6 && r.tasks?.some(t => t.ref === ref &&
+        t.status === "unknown" && t.reason.trim().length >= 6) &&
+      !r.tasks.some(t => t.status === "contradicts"))) return false;
+  return a.gap === "evidence" && b.gap === "duration" || a.gap === "duration" && b.gap === "evidence";
+}
+
+function sameOriginal(a: string, b: string) {
+  // A repository reading may contain different commits. A ZIP contains
+  // different files. Their shared container alone is never corroboration.
+  const origin = (at: string) => /^(GitHub 提交 [a-f0-9]{12}|压缩包第 \d+ 项(?: · zip · 压缩包第 \d+ 项)?)(?: · |$)/u.exec(at)?.[1];
+  const left = origin(a);
+  return !!left && left === origin(b);
 }
 
 export function verifiedCorrection(input: {
@@ -120,7 +146,8 @@ export function verifiedCorrection(input: {
   if (input.missing || input.systemBlocked) return null;
   if (input.placement) {
     const a = primary.find(placementConfirmation), b = counter.find(placementConfirmation);
-    if (!a || !b || both.some(r => r.decision === "supported" ||
+    if (!a || !b || (a.gap === "duration" && b.gap === "duration") ||
+        input.parallel || both.some(r => r.decision === "supported" || r.workload === "conflict" ||
         r.placement && r.placement.status !== "misplaced")) return null;
     if (input.independent && [a,b].some(r => !r.placement ||
         !r.checks.some(c => c.status === "supports" && input.independent?.has(c.id)))) return null;
@@ -133,19 +160,29 @@ export function verifiedCorrection(input: {
   const codes = ["task", "duration", "evidence"] as const;
   for (const code of codes) {
     const match = (r: Result) => r.gap === code && r.decision === "uncertain" && r.nextStep.trim().length >= 4;
-    const a = primary.find(match), b = counter.find(match);
+    const sharedGap = code === "evidence" && primary.length === 1 && counter.length === 1 &&
+      sameMissingDeliverable(primary[0]!,counter[0]!);
+    const a = sharedGap ? primary[0] : primary.find(match), b = sharedGap ? counter[0] : counter.find(match);
     if (!a || !b) continue;
-    const sharedTask = a.tasks?.find(x => x.status === "unknown" && b.tasks?.some(y => y.ref === x.ref && y.status === "unknown"));
-    // The two readers can select different claim paragraphs about one
-    // time gap. Require the same verified task and original location.
+    if (a.gapTaskRef && b.gapTaskRef && a.gapTaskRef !== b.gapTaskRef) continue;
+    const sharedTask = a.tasks?.find(x => x.status === "unknown" &&
+      (!(a.gapTaskRef || b.gapTaskRef) || x.ref === (a.gapTaskRef ?? b.gapTaskRef)) &&
+      b.tasks?.some(y => y.ref === x.ref && y.status === "unknown"));
+    // Require the same verified task and original. Different locations
+    // count only when both explicitly identify the same process gap.
+    const sameLocation = (ref: string, c: Result["checks"][number], k: Result["checks"][number]) =>
+      k.id === c.id && k.status === "supports" && c.status === "supports" && input.independent?.has(c.id) &&
+      ((k.at === c.at && k.quote === c.quote) ||
+        (ref === a.gapTaskRef && ref === b.gapTaskRef && k.at !== c.at && sameOriginal(k.at, c.at) &&
+          !input.parallel && primary.length === 1 && counter.length === 1));
     const sameProcess = code === "duration" && a.workload === "uncertain" && b.workload === "uncertain" &&
       a.tasks?.some(x => x.status === "supports" && b.tasks?.some(y => y.ref === x.ref && y.status === "supports" &&
-        x.checks.some(c => input.independent?.has(c.id) && c.status === "supports" && y.checks.some(k => k.status === "supports" &&
-          k.id === c.id && k.at === c.at && k.quote === c.quote))));
+        x.checks.some(c => y.checks.some(k => sameLocation(x.ref, c, k)))));
     if ((!sharedTask && !sameProcess && a.claim !== b.claim) || both.some(r => r.decision === "supported" &&
         (r.claim === a.claim || r.claim === b.claim || r.tasks?.some(t => t.ref === sharedTask?.ref && t.status === "supports")))) continue;
-    const suggestion = plainReview(b.nextStep, 180);
-    const why = plainReview(b.explanation, 260);
+    const finding = sharedGap && a.gap === "evidence" ? a : b;
+    const suggestion = plainReview(finding.nextStep, 180);
+    const why = plainReview(finding.explanation, 260);
     if (/拒绝|虚报|作假|欺诈|造假|处罚|扣薪|作弊|网关|权限不足|无法访问|系统错误|超时|服务异常|未授权|登录失败/.test(why + suggestion)) continue;
     const gh = code === "duration" && input.thin?.complete && input.thin.thin ? input.thin : null;
     const scale = gh ? "净报 " + durationLabel(input.seconds) + "，时段内核实 " + gh.substantiveCommits +
