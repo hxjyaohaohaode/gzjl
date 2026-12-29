@@ -1,4 +1,5 @@
 import { activityReading, projectEvents } from "./investigation.js";
+import { matchDelivery, type SharedNotice } from "./delivery-evidence.js";
 import { needsHumanTimeCheck } from "./adjudication.js";
 import { actorScope, authorizedBinding } from "./github-activity.js";
 import { reviewMemory } from "../memory/review.js";
@@ -435,6 +436,7 @@ export async function validateResolution(
     .for("share");
   const facts = row.facts as {
     invoiceKey?: string;
+    receipt?: SharedNotice;
     correction?: string;
     previousCorrection?: string;
     independentPassRequired?: boolean;
@@ -464,6 +466,11 @@ export async function validateResolution(
   const verifiedLookup = await verifiedDiscovery(db, row, item, policy);
   const verifiedPages = policy.external && !!facts.secondary && !!facts.pageProof?.length &&
     facts.pageProof.every(v => facts.materials?.some(m => m.fingerprint === v.fingerprint && m.source !== "github.com"));
+  const receipt = facts.receipt;
+  const shared = receipt && facts.materials?.some(m => m.fingerprint === receipt.image && m.source === "附件正文或识别结果") &&
+    facts.materials.some(m => m.fingerprint === receipt.fingerprint && m.source === "平台合并通知回执") &&
+    await matchDelivery(db, row, materials, receipt);
+  if (receipt && !shared) throw new ReviewConflict("共用截图对应的通知批次或工时已经变化，请重新核对。");
   if (
     !member ||
     settings?.enabled === false ||
@@ -473,7 +480,7 @@ export async function validateResolution(
     (materials.length === 0 && !verifiedInline && !verifiedLookup && !verifiedPages &&
       !(row.kind === "work_session" && row.decision === "returned")) ||
     materials.some((r) => r.status !== "available") ||
-    (await duplicate(
+    (!shared && await duplicate(
       db,
       row,
       materials.flatMap((m) => (m.sha256 ? [m.sha256] : [])),

@@ -34,6 +34,28 @@ def picture(content, label):
             raise ValueError("frames or resolution")
         recognize(ImageOps.exif_transpose(image), label)
 
+def pdf_pages(content, label, remaining):
+    import pypdfium2 as pdf
+    if not content.startswith(b"%PDF-"):
+        raise ValueError("invalid pdf")
+    with pdf.PdfDocument(content) as doc:
+        if not 1 <= len(doc) <= remaining:
+            raise ValueError("page count")
+        for n in range(len(doc)):
+            page = doc[n]
+            try:
+                text = page.get_textpage().get_text_bounded().strip()
+                location = label + str(n + 1)
+                if text:
+                    parts.append(dict(at=location, text=text))
+                else:
+                    if page.get_width() * page.get_height() > 3_000_000:
+                        raise ValueError("page size")
+                    recognize(page.render(scale=2).to_pil(), location)
+            finally:
+                page.close()
+        return remaining - len(doc)
+
 
 def evidence_bundle(doc):
     """One level of inert, numbered log files and images. Never extract paths."""
@@ -57,17 +79,20 @@ def evidence_bundle(doc):
             continue
         ext = key.split("/")[-1].rpartition(".")[2]
         image = ext in {"jpg", "jpeg", "png", "webp"}
-        if not image and ext not in {"txt", "log", "md", "csv", "json", "jsonl", "diff", "patch"}:
+        if not image and ext not in {"txt", "log", "md", "csv", "json", "jsonl", "diff", "patch", "pdf"}:
             raise ValueError("unsupported member")
         images += int(image)
-        if (not 0 < item.file_size <= (8_388_608 if image else 200_000)
+        if (not 0 < item.file_size <= (8_388_608 if image or ext == "pdf" else 200_000)
                 or len(rows) >= 32 or images > 8):
             raise ValueError("bundle limits")
         rows.append((item, ext, image))
+    remaining_pages = 25
     for index, (item, ext, image) in enumerate(rows, 1):
         content = doc.read(item)
         label = f"压缩包第 {index} 项 · {ext}"
-        if image:
+        if ext == "pdf":
+            remaining_pages = pdf_pages(content, label + " · 页 ", remaining_pages)
+        elif image:
             if not content.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) and not (
                     content.startswith(b"RIFF") and content[8:12] == b"WEBP"):
                 raise ValueError("invalid picture")
@@ -78,28 +103,18 @@ def evidence_bundle(doc):
                 raise ValueError("unreadable member")
             # Keep line numbers stable even when empty lines are removed.
             for line, value in enumerate(text.splitlines(), 1):
+                if len(value) >= 50000:
+                    raise ValueError("single line length")
                 if value.strip():
                     parts.append(dict(at=f"{label} · 第 {line} 行", text=value))
-                    if len(parts) > 2000:
+                    if len(parts) > 6000:
                         raise ValueError("coverage")
-        if sum(len(v["text"]) for v in parts) > 50000:
+        if sum(len(v["text"]) for v in parts) > 180000:
             raise ValueError("coverage")
 
 
 if data.startswith(b"%PDF-"):
-    import pypdfium2 as pdf
-    doc = pdf.PdfDocument(data)
-    if not 1 <= len(doc) <= 25:
-        raise ValueError("page count")
-    for n in range(len(doc)):
-        page = doc[n]
-        text = page.get_textpage().get_text_bounded().strip()
-        if text:
-            parts.append(dict(at="p"+str(n+1), text=text))
-        else:
-            if page.get_width() * page.get_height() > 3_000_000:
-                raise ValueError("page size")
-            recognize(page.render(scale=2).to_pil(), "p"+str(n+1))
+    pdf_pages(data, "p", 25)
 elif data.startswith(b"PK"):
     doc = zipfile.ZipFile(io.BytesIO(data))
     if len(doc.infolist()) > 500 or sum(f.file_size for f in doc.infolist()) > 16_000_000:
@@ -165,6 +180,7 @@ else:
         raise ValueError("binary")
     parts.append(dict(at="text", text=text))
 parts = [p for p in parts if p["text"].strip()]
-if not parts or len(parts) > 2000 or sum(len(v["text"]) for v in parts) > 50000:
+bundle = data.startswith(b"PK") and not office
+if not parts or len(parts) > (6000 if bundle else 2000) or sum(len(v["text"]) for v in parts) > (180000 if bundle else 50000):
     raise ValueError("coverage")
 print(json.dumps(parts, ensure_ascii=True))

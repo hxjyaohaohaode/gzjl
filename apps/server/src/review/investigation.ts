@@ -1,4 +1,5 @@
 import { reportMatches, submittedReport } from "./submitted-report.js";
+import { commitExcerpts } from "./focused-evidence.js";
 import { linkedClaim } from "./corroboration.js";
 import { submittedGitMarkers, submittedUrls } from "./submitted-references.js";
 import { changeTimeline, type CodeTimeline } from "./workload.js";
@@ -219,7 +220,11 @@ export async function investigate(input: {
         log.tools.push({ tool: "list_changed_files", via, status: files?.length ? "ok" : "empty", count: files?.length ?? 0 });
         return files?.length ? { files, page, total: details.get(sha!)!.files } : { error: "该提交或页码不在本次核验范围内" };
       };
-      return { count: selected.length, partial, samplesOnly: selected.length > 4, inspected: details.size, changes: selected.slice(0, sha ? 1 : 4).map(c => details.get(c.sha)) };
+      return { count: selected.length, partial, samplesOnly: selected.length > 4, inspected: details.size,
+        changes: selected.slice(0, sha ? 1 : 4).map(c => {
+          const row = details.get(c.sha);
+          return row && { ...concise(row), matches:row.matches, paths:row.paths, locations:row.locations.slice(0,3) };
+        }) };
     };
     return { count: commits.length, complete, branchCount, headsRead, commits: commits.slice(0, 20).map(({ sha, title, committed }) => ({ sha, title, committed })) };
   };
@@ -252,7 +257,18 @@ export async function investigate(input: {
     materials: submitted.map((m, i) => ({ material: i + 1, source: m.source, parts: m.parts.length, preview: m.parts[0]?.text.slice(0, 140) })),
   };
   try {
-    log.planner = await runTools(provider, policy.contextTokens, query, tools, input.request);
+    // Every original is already read. Avoid paying for round after round of
+    // re-reading a small screenshot or a set of files already inspected.
+    const located = () => {
+      const trace = log.tools.filter(t => t.via === "model");
+      const done = (!binding || !!log.github && attempted.size >= log.github.count) &&
+        (!meeting || !!log.calendar) && (!projectIds.length || !!log.activity);
+      const hits = trace.filter(t => (t.tool === "search_evidence" || t.tool === "read_evidence_section") &&
+        t.status === "ok").length;
+      return (done && hits >= (submitted.some(r => r.parts.length > 120) ? 3 : 2)) ||
+        (trace.length >= 4 && (!binding || !!log.github));
+    };
+    log.planner = await runTools(provider, policy.contextTokens, query, tools, input.request, located);
   } catch (e) {
     if (e instanceof MaterialUnavailable || (e as { retryable?: boolean })?.retryable ||
         (e as Error)?.name === "TimeoutError" || e instanceof TypeError) throw e;
@@ -282,10 +298,7 @@ export async function investigate(input: {
     if (!gh.complete) warnings.push(gh.reason || "部分分支或文件未能读完，当前统计只覆盖已查到的改动");
     if (rows.length) {
       scopeKey = digest(bindings.map(b => actorScope(b, work.membershipId)));
-      const parts = rows.map(row => ({
-        at: "GitHub 提交 " + row.sha.slice(0, 12),
-        text: JSON.stringify({ ...row, repo: repoBySha.get(row.sha), pathsAreSamples: row.paths.length < row.files, groupsAreSamples: row.groups.length < row.moduleCount }),
-      }));
+      const parts = rows.flatMap(row => commitExcerpts(row, repoBySha.get(row.sha)));
       reading = {
         id: work.id, version: work.version, source: "github.com", parts,
         weak: !gh.complete || gh.report?.matchedInWindow === 0 || !rows.some(d => d.strong || d.corroborated),

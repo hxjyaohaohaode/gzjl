@@ -56,7 +56,9 @@ export function maskEvidence(s: string) {
 
 // Extract only words that already occur in the application from changed
 // lines. Never forward patches, new identifiers, literals or credentials.
-export function analyzeChanges(files: ChangedFile[], claim: string) {
+export type ChangeLocation = { path: string; kind: string; lines: number; complete: boolean;
+  terms: string[]; assertionsAdded: number; assertionsRemoved: number; hunks: number; resultMarkers: boolean };
+export function analyzeChanges(files: ChangedFile[], claim: string, locations?: ChangeLocation[]) {
   const terms = new Set<string>();
   for (const word of maskEvidence(claim).match(/[a-zA-Z][\w-]{2,48}|[\p{Script=Han}]{3,}/gu) ?? []) {
     if (/^[a-zA-Z]/.test(word)) terms.add(word.toLowerCase());
@@ -76,7 +78,8 @@ export function analyzeChanges(files: ChangedFile[], claim: string) {
       generated++;
       continue;
     }
-    if (/(?:^|[/.\\_-])(?:tests?|spec|__tests__|e2e)(?:[/.\\_-]|$)/i.test(file.filename)) tests++;
+    const isTest = /(?:^|[/.\\_-])(?:tests?|spec|__tests__|e2e)(?:[/.\\_-]|$)/i.test(file.filename);
+    if (isTest) tests++;
     const name = maskEvidence(file.filename).slice(0, 160);
     const moduleName = name.includes("/") ? name.split("/").slice(0, -1).slice(0, 2).join("/") : "根目录";
     const totals = modules.get(moduleName) ?? { files: 0, additions: 0, deletions: 0 };
@@ -105,11 +108,30 @@ export function analyzeChanges(files: ChangedFile[], claim: string) {
       substantive++;
       if (/\.(?:[jt]sx?|py|go|sql|rs|java|vue|css|cs|php|swift|kt|rb|c|cc|cpp|h)$/i.test(name)) codeFiles++;
     } else if (delta) formattingOnly++;
+    const matched: string[] = [];
     for (const term of terms) {
       if (delta.includes(term) || name.toLowerCase().includes(term)) {
         sample.weight += 2000;
         if (hits.size < 16) hits.add(term);
+        if (matched.length < 6 && delta.includes(term)) matched.push(term);
       }
+    }
+    // Count only unmatched lines from the actual patch. Keep the source,
+    // assertion operands and log contents inside the reader.
+    if (count && locations) {
+      const report = /\.(log|txt|md|json|xml|csv|jsonl)$/i.test(name);
+      let assertionsAdded = 0, assertionsRemoved = 0, resultMarkers = false;
+      for (const [line, amount] of changed) {
+        if (isTest && /\b(?:assert(?:[A-Z]\w*|\.\w+)?|expect|should|verify|require\.\w+)\s*(?:\(|\s|\.)/u.test(line)) {
+          if (amount > 0) assertionsAdded += amount;
+          if (amount < 0) assertionsRemoved -= amount;
+        }
+        if (report && amount > 0 && /\b(?:\d+\s+(?:passed|failed|tests?)|exit code[=: ]+\d+|pass(?:ed)?\s*[:：]|fail(?:ed)?\s*[:：])|(?:测试|回归|断言|验收).{0,20}(?:通过|失败)/i.test(line))
+          resultMarkers = true;
+      }
+      locations.push({ path: name, kind: report ? "记录或配置" : isTest ? "测试" : "实现或资源", lines: count,
+        complete: lines.length === file.additions + file.deletions, hunks: file.patch.match(/^@@ /gm)?.length ?? 0,
+        terms: matched, assertionsAdded, assertionsRemoved, resultMarkers });
     }
     for (const tag of ["function", "class", "interface", "import", "export", "select", "create table",
       "alter table", "router", "test(", "expect(", "assert", "async", "@media", "def "])

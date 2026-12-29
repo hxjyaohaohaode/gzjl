@@ -49,6 +49,16 @@ class BundleTest(unittest.TestCase):
         self.assertEqual(extract(rows[:-1]).returncode, 0)
         self.assertNotEqual(extract(rows).returncode, 0)
 
+    def test_multiple_logs_cross_the_previous_total_without_truncating(self):
+        row = "test result 100 passed\n" * 1450
+        result = extract([("a.log", row), ("b.log", row), ("end.txt", "complete")])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parts = json.loads(result.stdout)
+        self.assertEqual(len(parts), 2901)
+        self.assertEqual(parts[-1]["text"], "complete")
+        for entries in [[("x.log", row * 5), ("y.log", row)], [("invalid.pdf", b"not a pdf")]]:
+            self.assertNotEqual(extract(entries).returncode, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

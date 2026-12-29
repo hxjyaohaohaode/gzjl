@@ -25,6 +25,10 @@ export function recoveryPlan(error: unknown, attempts: number, now: Date, policy
     // Validation hints belong to the next model request. They can contain
     // schema paths, internal references or instructions not meant for staff.
     problem = /仓库交付/.test(error.hint) ? "模型要求了本单未申报的仓库材料，已拦截该要求" :
+      /重复或超出|不同结论|混用/.test(error.hint) ? "模型对同一处证据给出了重复或不一致的标注，系统已拦截本轮结论" :
+      /漏核材料/.test(error.hint) ? "有已读材料未被模型逐份核对，系统将重新核对遗漏部分" :
+      /工作编号|工作清单|任务清单|任务编号|工作分项|关联|复用/.test(error.hint) ? "部分工作项没有关联到对应的原件依据，本轮结论未采纳" :
+      /不存在|不在本包|位置或原文/.test(error.hint) ? "模型引用的位置在本轮原件中找不到，本轮结论未采纳" :
       /片段|引用|任务清单|工作编号|漏核材料|refs/.test(error.hint) ? "模型的证据引用字段不符合原件定位要求，尚未形成结论" :
       /时长|时间|净时/.test(error.hint) ? "模型描述的时长未通过原单复算，已拦截该结论" :
       "模型返回的审核字段不符合完整性要求，尚未形成结论";

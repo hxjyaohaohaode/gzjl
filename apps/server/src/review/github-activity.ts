@@ -3,8 +3,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { Database } from "@workbench/db";
 import { projects, projectMembers } from "@workbench/db/schema";
 import type { CompanyRepository, ReviewPolicy } from "@workbench/shared";
-import { githubRequest, repositoryAccess, resolveBindings, tenantRepository } from "./company-github.js";
-import { analyzeChanges, maskEvidence, readChanges, shaSchema, type RepositoryReader } from "./github-files.js";
+import { githubRequest, repositoryAccess, submittedBindings, tenantScope } from "./company-github.js";
+import { analyzeChanges, maskEvidence, readChanges, shaSchema, type ChangeLocation, type RepositoryReader } from "./github-files.js";
 import { MaterialUnavailable } from "./material-unavailable.js";
 
 type Scope = {
@@ -35,16 +35,13 @@ export async function authorizedBinding(
 ) {
   if (!policy.external || (policy.projectId && !projectIds.includes(policy.projectId))) return null;
   const { organizationId: org, membershipId: member } = work;
-  const tenant = policy.githubBindings === null ? tenantRepository(org) : null;
-  const permitted = resolveBindings(org, policy.githubBindings).filter(b =>
-    (!requestedRepo || b.repo.toLowerCase() === requestedRepo.toLowerCase()) &&
+  const permitted = submittedBindings(org, policy.githubBindings, requestedRepo).filter(b =>
     b.repositoryId && b.accounts[member] && b.accountIds?.[member] &&
-    ((b.project === org && tenant?.repositoryId === b.repositoryId && tenant.installation === b.installation &&
-      tenant.repo.toLowerCase() === b.repo.toLowerCase()) ||
+    ((policy.githubBindings === null && tenantScope(b, org)) ||
      (projectIds.includes(b.project) && (!policy.projectId || b.project === policy.projectId))));
   if (permitted.length !== 1) return null;
   const binding = permitted[0]!;
-  if (binding.project !== org || tenant?.repositoryId !== binding.repositoryId) {
+  if (policy.githubBindings !== null || !tenantScope(binding, org)) {
     const [active] = await db.select({ id: projectMembers.id }).from(projectMembers)
       .innerJoin(projects, eq(projects.id, projectMembers.projectId))
       .where(and(eq(projects.organizationId, org), eq(projects.id, binding.project),
@@ -145,20 +142,21 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
   if (row.sha !== entry.sha || !byActor(row, actor) || entry.authored !== row.commit.author.date ||
       entry.committed !== row.commit.committer.date) throw new MaterialUnavailable("提交身份或版本已变化");
   const { files, complete } = await readChanges(get, { sha: entry.sha, initial: row.files });
-  const metrics = analyzeChanges(files, claim);
+  const locations: ChangeLocation[] = [];
+  const metrics = analyzeChanges(files, claim, locations);
   recordFiles?.(files.map(f => ({ path: maskEvidence(f.filename).slice(0, 200), status: f.status,
     additions: f.additions, deletions: f.deletions, patchRead: !!f.patch })));
   const checks = checkSchema.parse(await get(path + "/check-runs?per_page=100"));
   const passed = checks.check_runs.filter(c => c.conclusion === "success").length;
   const merge = (row.parents?.length ?? 0) > 1;
   const reviewed = complete && checks.total_count === checks.check_runs.length;
-  const strong = reviewed && !merge && entry.committedInWindow && passed > 0 && passed === checks.total_count &&
+  const strong = reviewed && !metrics.patchGaps && !merge && entry.committedInWindow && passed > 0 && passed === checks.total_count &&
     metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
   // A repository with no check runs can still corroborate a concrete change.
   // This is weaker than passing CI and requires independent adjudication.
-  const corroborated = reviewed && !merge && entry.committedInWindow && checks.total_count === 0 &&
+  const corroborated = reviewed && !metrics.patchGaps && !merge && entry.committedInWindow && checks.total_count === 0 &&
     metrics.matches.length > 0 && metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
-  return { ...entry, ...metrics, passed, checks: checks.total_count, merge, reviewed, strong, corroborated };
+  return { ...entry, ...metrics, locations, passed, checks: checks.total_count, merge, reviewed, strong, corroborated };
 }
 export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
 

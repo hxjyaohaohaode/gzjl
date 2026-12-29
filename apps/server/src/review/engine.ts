@@ -1,4 +1,6 @@
 import { receiptReview } from "./receipts.js";
+import { deliveryReading, matchDelivery } from "./delivery-evidence.js";
+import { focusEvidence, groupLogLines } from "./focused-evidence.js";
 import { checkpointKey, readCheckpoints, saveCheckpoint } from "./checkpoints.js";
 import { coveredTasks, hasOtherEvidence, requiresMoreThanCode, taskList, verifiedCorrection } from "./workload.js";
 import { confirmedTextFiles, confirmedImages, needsHumanTimeCheck } from "./adjudication.js";
@@ -56,6 +58,8 @@ import {
   validateReading, verifyNarrative, verifyScope, type Result,
 } from "./assessment.js";
 
+import { decodeWorkResponse, repairInstruction, workPrompt } from "./work-protocol.js";
+
 function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number) {
   const jsonOnly = provider.generationOptions.protocol === "openai_compatible" && /deepseek/i.test(model);
   // The response contains references and an explanation, never a second copy
@@ -100,11 +104,10 @@ async function reserve(
       );
     // Preflight the entire remaining pass. Recheck under the organization lock
     // at each request because another case may have used some of the budget.
-    if (
-      Number(usage!.tokens) + remaining.reduce((sum, n) => sum + n, 0) > p.monthlyTokens ||
-      Number(usage!.daily) + remaining.length > p.dailyCalls
-    )
-      throw new ReviewCapacity("本期审核预算已用完，等待滚动额度恢复");
+    if (Number(usage!.daily) + remaining.length > p.dailyCalls)
+      throw new ReviewCapacity("滚动 24 小时的模型调用余量不足以完成本轮核验，等待次数恢复");
+    if (Number(usage!.tokens) + remaining.reduce((sum, n) => sum + n, 0) > p.monthlyTokens)
+      throw new ReviewCapacity("滚动 31 天的 Token 余量不足以完成本轮核验，等待预算恢复");
     const renewed = await tx
       .update(cases)
       .set({ updatedAt: now })
@@ -340,7 +343,8 @@ export class ReviewEngine {
     const requiredEmpty = c.kind === "work_session" && p.requireResult && facts.resultProvided === false;
     const header = { claims, facts, requireResult: p.requireResult,
       resultField: requiredEmpty ? "required_empty" : facts.resultProvided ? "filled" : "optional" };
-    const instruction = reviewPrompt(requiredEmpty, second, facts.investigation?.scope);
+    const isWork = c.kind === "work_session";
+    const instruction = (isWork ? workPrompt : reviewPrompt)(requiredEmpty, second, facts.investigation?.scope);
     const base = Buffer.byteLength(instruction) + maxOutputTokens + 512;
     const room = p.contextTokens - base - packetCost(header);
     if (room <= 0) throw new ReviewCapacity("审核上下文不足以容纳本单的时段和历史摘要，请管理员调高审核预算");
@@ -351,7 +355,7 @@ export class ReviewEngine {
       const content = JSON.stringify({ ...header, materials: packet.materials });
       return { group, packet, content, cost: base + Buffer.byteLength(content) };
     };
-    let limit = Math.min(262144, room);
+    let limit = Math.min(isWork ? 524288 : 262144, room);
     let prepared = packets(items, limit).map(prepare);
     while (prepared.some(v => v.cost > p.contextTokens)) {
       limit = Math.floor(limit / 2);
@@ -381,7 +385,9 @@ export class ReviewEngine {
       let correction = "";
       for (let turn = 0; turn < 2; turn++) {
         const purpose = turn ? "repair" : second ? "countercheck" : "review";
-        const id = await reserve(this.db, c, p, model, purpose, cost, costs.slice(index).filter(Boolean), this.clock());
+        const requestCost = cost + Buffer.byteLength(correction);
+        if (requestCost > p.contextTokens) throw new ReviewCapacity("本包引用校验超出当前上下文，请管理员调高审核预算");
+        const id = await reserve(this.db, c, p, model, purpose, requestCost, [requestCost, ...costs.slice(index + 1).filter(Boolean)], this.clock());
         const t = Date.now();
         try {
           const payload = await requestAiChatCompletion(
@@ -402,14 +408,15 @@ export class ReviewEngine {
             input: payload.usage?.prompt_tokens ?? null, output: payload.usage?.completion_tokens ?? null,
             providerId: payload.id ?? null,
           }).where(eq(reviewUsage.id, id));
-          results.push(verifyNarrative(verifyScope(validateReading(payload.content, group, claims, packet, c.kind === "work_session", refs), facts.investigation?.scope), c.kind === "work_session", facts.seconds));
-          await saveCheckpoint(this.db, c.organizationId, keys[index]!, payload.content, p.checkpointHours);
+          const canonical = isWork ? decodeWorkResponse(payload.content, packet, refs) : payload.content;
+          const valid = validateReading(canonical, group, claims, packet, isWork, refs);
+          results.push(verifyNarrative(verifyScope(valid, facts.investigation?.scope), isWork, facts.seconds));
+          await saveCheckpoint(this.db, c.organizationId, keys[index]!, canonical, p.checkpointHours);
           break;
         } catch (e) {
           if (e instanceof InvalidAssessment) {
             if (turn) throw e;
-            correction = "\n请独立重核原始材料，修正以下校验问题。" + e.hint.slice(0, 96) +
-              "。先在顶层三个数组中逐份选用真实片段，编号在这三个数组中只能出现一次。tasks 内的 refs 必须从这三个数组复制，可以跨任务复用。";
+            correction = repairInstruction(packet, refs, e.hint, isWork);
             continue;
           }
           await this.db.update(reviewUsage).set({ status: "failed", elapsed: Date.now() - t })
@@ -493,7 +500,7 @@ export class ReviewEngine {
     const evidence = await evidenceFor(this.db, org, c.kind, c.entityId);
     if (evidenceFingerprint(evidence) !== c.evidenceKey)
       throw new MaterialUnavailable("材料版本有变化，需重新核验");
-    const repeated = await duplicate(
+    const reusedFile = await duplicate(
       this.db,
       c,
       evidence.flatMap((r) => (r.sha256 ? [r.sha256] : [])),
@@ -541,7 +548,7 @@ export class ReviewEngine {
           at: v.score === undefined ? (v.at === "text" ? "文本第 " + (index + 1) + " 段" : v.at) : (v.at === "image" ? "截图" : v.at) + " · 第 " + (index + 1) + " 行",
         })) };
         if (!r.parts.some(part => part.text.replaceAll("[已隐去]", "").trim())) throw new MaterialUnavailable("该项没有可辨认的正文");
-        readings.push(r);
+        readings.push(work ? { ...r, parts:groupLogLines(r.parts) } : r);
         const image = imageContext(r);
         evidenceLog.push({
           source: r.source,
@@ -588,6 +595,9 @@ export class ReviewEngine {
         }
       },
     }) : null;
+    const receipt = reusedFile && work ? await matchDelivery(this.db, c, evidence, undefined, readings) : undefined;
+    const repeated = reusedFile && !receipt;
+    if (receipt) readings.push(deliveryReading(c, receipt));
     const discovery = investigation?.reading;
     if (investigation?.activity) readings.push(investigation.activity);
     if (discovery) readings.push(discovery);
@@ -645,7 +655,7 @@ export class ReviewEngine {
         pinned && submittedRead === 1 && readings[0]?.source === "github.com" && !readings[0].weak
           ? digest([pinned, c.version, readings[0].fingerprint])
           : null,
-      repeated,
+      repeated, receipt: receipt ?? null,
       expected: sources.length,
       read: submittedRead,
       materials: readings.map(({ id, version, source, fingerprint, weak }) => ({
@@ -661,7 +671,7 @@ export class ReviewEngine {
       model: provider.model,
       modelVersion: provider.configurationVersion,
       prompt: promptVersion,
-      citationProtocol: 3,
+      citationProtocol: work ? 4 : 3,
       reviewLimit: outputBudget(provider, p, provider.model, readings.length).maxOutputTokens,
     };
     // Keep coverage and time checks even if a provider or a quota fails.
@@ -674,15 +684,20 @@ export class ReviewEngine {
     const gh = investigation?.log.github;
     const context = {
       ...facts,
+      amendment: c.round > 1 ? {
+        previousGap: (c.facts as { previousCorrection?: string }).previousCorrection,
+        question: plainReview(String((c.facts as { previousReason?: string }).previousReason ?? ""), 260),
+        rule: "先核对原单补交是否解决了上次指出的问题。上次意见是待验证的疑问，不是证据。已经提供的材料不重复索要。",
+      } : undefined,
       ...(memory?.packet ? { memory: memory.packet } : {}),
       // Do not prime the model with writing hints from the submission form.
       gaps: undefined, progress: undefined, activityProof: undefined, modelVersion: undefined, model: undefined, prompt: undefined, reviewLimit: undefined,
       timeline: timeline ? { ...timeline, versionKey: undefined, discrepancies: undefined } : undefined,
       // Do not repeat a long commit list or internal proof digests in each packet.
       investigation: investigation ? { ...investigation.log, tools: undefined, planner: undefined, github: gh ? { ...gh, commits: undefined } : undefined } : undefined,
-      scopeKey: undefined, discoveryProof: undefined, inlineProof: undefined, materials: undefined,
+      scopeKey: undefined, discoveryProof: undefined, inlineProof: undefined, materials: undefined, receipt: undefined,
     };
-    const first = await this.inspect(c, p, provider, claim, context, readings, progress);
+    let first = await this.inspect(c, p, provider, claim, context, readings, progress);
     const flags = Array.isArray(work?.anomalyFlags) ? work.anomalyFlags : [];
     const hard = !!(repeated || (timeline && needsHumanTimeCheck(timeline)) ||
       flags.some(f => f !== "gross_duration_over_16_hours"));
@@ -699,9 +714,22 @@ export class ReviewEngine {
       tasks.length > 1 || writingReview || web || textFile || hasOcr || thin || unread.length || investigation?.warnings.length ||
       (verifiedCode && (noChecks || gh?.pace?.patchGaps)) || work && work.netSeconds >= p.workReviewMinutes * 60 ||
       readings.every(r => r.weak) || !first.every(supports) || first.some(r => r.checks.some(v => v.status === "unknown")));
-    const second = first.length && needsIndependentPass
+    let second = first.length && needsIndependentPass
       ? await this.inspect(c, p, provider, claim, context, readings, progress, true)
       : [];
+    const focusedCheck = work && !hard && !missing && !transient && first.length === 1 && second.length === 1
+      ? focusEvidence(readings, [first, second], claim) : undefined;
+    const priorReadings = focusedCheck ? [...first, ...second].map(r => ({
+      decision:r.decision, gap:r.gap, workload:r.workload, reason:plainReview(r.explanation,240),
+      checks:r.checks.map(v => ({ at:plainReview(v.at,80), status:v.status, quoteHash:digest(v.quote) })),
+    })) : undefined;
+    if (focusedCheck) {
+      // Only one additional pair, using previously unexamined locations.
+      // Both passes re-read the originals without seeing each other's votes.
+      const focused = { ...context, focusedCheck };
+      first = await this.inspect(c, p, provider, claim, focused, readings, progress);
+      second = await this.inspect(c, p, provider, claim, focused, readings, progress, true);
+    }
     let verdict = "manual",
       reason = "核验未完成，请查看各项核对结果。";
     const all = [...first, ...second];
@@ -709,7 +737,8 @@ export class ReviewEngine {
     let passes = observed;
     const independent = new Set(readings.filter(r => !r.weak).map(r => r.id));
     if (work && hasOcr) {
-      for (const id of confirmedImages(readings, first, second, work.content, work.result)) independent.add(id);
+      for (const id of confirmedImages(readings, first, second, work.content, work.result))
+        if (id !== receipt?.fileId) independent.add(id);
     }
     // A readable online original can corroborate a task after double citation
     // and a matching re-read. A login screen or a URL string can never do so.
@@ -886,6 +915,8 @@ export class ReviewEngine {
       reason = reviewSummary({ subject: work.content, outcome: work.result, seconds: work.netSeconds,
         findings: all, unread: otherSourceSufficient ? [] : unread, gaps, github: gh, independent: independent.size, approved: verdict === "approved" }) || reason;
     }
+    if (work && receipt && !reason.includes("合并邮件") && !reason.includes("合并通知"))
+      reason = "已核对同一封邮件包含 " + receipt.count + " 条通知，共用截图无需重传。" + reason;
     if (bill && verdict === "manual") {
       const detail = all[0] && describeFinding(all[0]);
       const scope = !p.expense ? "本单保留财务审批权限" :
@@ -919,7 +950,7 @@ export class ReviewEngine {
       facts: {
         ...(c.facts as object),
         ...facts,
-        reconciliation, finance,
+        reconciliation, finance, focusedCheck: focusedCheck ? { ...focusedCheck, priorReadings } : null,
         correction: correction?.code, independentPassRequired: needsIndependentPass,
         pageProof: verifiedPages.map(r => ({ id: r.id, fingerprint: r.fingerprint })),
         taskCoverage: findings.map(({ pass, tasks }) => ({ pass, tasks })),

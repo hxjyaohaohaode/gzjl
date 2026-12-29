@@ -76,6 +76,37 @@ export function resolveBindings(org: string, configured: ReviewPolicy["githubBin
   return configured.filter((binding) => binding.repositoryId && allowed.includes(binding.installation));
 }
 
+const publicLinks = z.array(companyRepository.pick({ repo: true }).extend({
+  repositoryId: z.int().positive(), identityRepositoryId: z.int().positive(),
+})).max(50);
+// A site may pin a public repository to one existing tenant identity map.
+// A server-only marker prevents a request or a saved policy from switching
+// the credential path. No default lookup, alias, OCR or fuzzy branch uses it.
+const publicIdentity = Symbol("public-link-identity");
+type BoundRepo = CompanyRepository & { [publicIdentity]?: number };
+export function submittedBindings(org: string, configured: ReviewPolicy["githubBindings"], requested?: string): BoundRepo[] {
+  const bindings = resolveBindings(org, configured);
+  if (!requested) return bindings;
+  const exact = bindings.filter(row => row.repo.toLowerCase() === requested.toLowerCase());
+  if (exact.length || configured !== null || !process.env.REVIEW_GITHUB_PUBLIC_LINKS) return exact;
+  const links = publicLinks.parse(JSON.parse(process.env.REVIEW_GITHUB_PUBLIC_LINKS))
+    .filter(row => row.repo.toLowerCase() === requested.toLowerCase());
+  const link = links[0], tenant = tenantRepository(org);
+  if (!link || links.length !== 1 || !tenant || tenant.repositoryId !== link.identityRepositoryId) return [];
+  const identity = bindings.filter(b => b.project === org && b.repositoryId === tenant.repositoryId &&
+    b.installation === tenant.installation && b.repo.toLowerCase() === tenant.repo.toLowerCase());
+  if (identity.length !== 1 || !identity[0]?.accountIds) return [];
+  return [{ ...identity[0], repo: link.repo, repositoryId: link.repositoryId, [publicIdentity]: tenant.repositoryId }];
+}
+
+export function tenantScope(binding: BoundRepo, org: string) {
+  if (binding.project !== org) return false;
+  const tenant = tenantRepository(org);
+  return !!tenant && binding.installation === tenant.installation &&
+    (binding[publicIdentity] === tenant.repositoryId ||
+     (binding.repositoryId === tenant.repositoryId && binding.repo.toLowerCase() === tenant.repo.toLowerCase()));
+}
+
 export function githubStatus(org: string, configured: ReviewPolicy["githubBindings"]) {
   const slug = process.env.REVIEW_GITHUB_APP_SLUG ?? "";
   const installUrl = /^[a-z0-9-]{1,100}$/.test(slug)
@@ -163,7 +194,16 @@ export async function privateRepositories(org: string, installation: string, pag
   };
 }
 
-export async function repositoryAccess(binding: CompanyRepository, kind: string | undefined) {
+export async function repositoryAccess(binding: BoundRepo, kind: string | undefined) {
+  const identity = binding[publicIdentity];
+  if (identity) {
+    const token = await installationToken(binding.installation, { metadata: "read" }, { repository_ids: [identity] });
+    const repo = repository.parse(await githubRequest("/repos/" + binding.repo, token));
+    if (repo.private || repo.disabled || repo.archived || repo.id !== binding.repositoryId ||
+        repo.full_name.toLowerCase() !== binding.repo.toLowerCase())
+      return fail("公开仓库已更名、停用或转为私有，需重新核对权限");
+    return token;
+  }
   const permissions: Record<string, "read"> =
     kind === "commit" || kind === "branch"
       ? { contents: "read", checks: "read" }

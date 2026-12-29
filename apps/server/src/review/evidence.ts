@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { tencentDocument, tencentConfigured } from "./tencent-docs.js";
 import { branchName, gitMarker, matchBranch, submittedUrls } from "./submitted-references.js";
 import { createHash } from "node:crypto";
-import { githubRequest, resolveBindings, repositoryAccess, tenantRepository } from "./company-github.js";
+import { githubRequest, resolveBindings, repositoryAccess, submittedBindings, tenantRepository, tenantScope } from "./company-github.js";
 import type { ReviewPolicy } from "@workbench/shared";
 import { MaterialUnavailable } from "./material-unavailable.js";
 export { MaterialUnavailable } from "./material-unavailable.js";
@@ -225,8 +225,8 @@ export async function github(
 ) {
   const { repo, kind, ref: requested } = githubReference(url);
   let ref = requested;
-  const candidates = resolveBindings(org, configured).filter(
-    (b) => (projects.includes(b.project) || (configured === null && b.project === org && tenantRepository(org)?.repositoryId === b.repositoryId)) && b.repo.toLowerCase() === repo.toLowerCase(),
+  const candidates = submittedBindings(org, configured, repo).filter(
+    b => projects.includes(b.project) || (configured === null && tenantScope(b, org)),
   );
   if (candidates.length !== 1) return fail("链接没有唯一匹配的组织、业务项目和私库授权。");
   const binding = candidates[0]!;
@@ -424,7 +424,7 @@ export async function parseFile(data: Buffer) {
     let result = "";
     proc.stdout.on("data", (d) => {
       result += d;
-      if (result.length > 1000000) proc.kill();
+      if (result.length > 3500000) proc.kill();
     });
     proc.on("error", no);
     proc.stdin.on("error", no);
@@ -536,9 +536,9 @@ export async function readMaterial(
         continue;
       }
       clean(url);
-      const tenant = url.hostname === "github.com" && configured === null ? tenantRepository(item.organizationId) : null;
-      const serverScoped = tenant && tenant.repo.toLowerCase() === githubReference(url).repo.toLowerCase() &&
-        resolveBindings(item.organizationId, configured).some(b=>b.project===item.organizationId && b.repositoryId===tenant.repositoryId);
+      const serverScoped = url.hostname === "github.com" && configured === null &&
+        submittedBindings(item.organizationId, configured, githubReference(url).repo)
+          .some(b => tenantScope(b, item.organizationId));
       if (url.hostname === "github.com" && window && !serverScoped) {
         const { repo } = githubReference(url);
         const selected = resolveBindings(item.organizationId, configured).filter(
