@@ -1,5 +1,6 @@
 import { receiptReview } from "./receipts.js";
 import { correctionHistory } from "./submission-integrity.js";
+import { commitClock, type CommitClock } from "./commit-clock.js";
 import { deliveryReading, matchDelivery } from "./delivery-evidence.js";
 import { focusEvidence, groupLogLines } from "./focused-evidence.js";
 import { checkpointKey, readCheckpoints, saveCheckpoint } from "./checkpoints.js";
@@ -59,7 +60,7 @@ import {
   checkResultField, validateReading, verifyNarrative, verifyScope, type Result,
 } from "./assessment.js";
 
-import { coverageRepair, decodeWorkResponse, repairInstruction, workChecklist, workPrompt } from "./work-protocol.js";
+import { coverageRepair, decodeWorkResponse, needsPlacementCheck, placementPrompt, repairInstruction, workChecklist, workPrompt } from "./work-protocol.js";
 
 function outputBudget(provider: EffectiveAiProvider, policy: ReviewPolicy, model: string, items: number) {
   const jsonOnly = provider.generationOptions.protocol === "openai_compatible" && /deepseek/i.test(model);
@@ -330,22 +331,25 @@ export class ReviewEngine {
     p: ReviewPolicy,
     provider: EffectiveAiProvider,
     claim: string,
-    facts: { resultProvided: boolean | undefined; investigation?: { scope: string } | undefined;
+    facts: { resultProvided: boolean | undefined; investigation?: { scope: string } | undefined; commitClock?: CommitClock;
+      timeline?: { resultPlacement?: { start:string; otherStart:string } } | undefined;
       tasks: { ref: string }[]; seconds?: number | undefined },
     items: Reading[],
     progress: { packets: number; reused: number },
+    fields: { field:string; text:string }[] | undefined,
     second = false,
   ) {
     const model = second && p.secondModel ? p.secondModel : provider.model;
     const { jsonOnly, maxOutputTokens } = outputBudget(provider, p, model, items.length);
     const refs = facts.tasks.map(t => t.ref);
-    const claims = claimReferences(claim);
+    const claims = claimReferences(fields ?? claim);
     if (!claims.length) claims.push({ field: "申报", ref: "C1", text: "本次仅提交了材料，需从原件识别交付与实际工作" });
     const requiredEmpty = c.kind === "work_session" && p.requireResult && facts.resultProvided === false;
     const header = { claims, facts, requireResult: p.requireResult,
       resultField: requiredEmpty ? "required_empty" : facts.resultProvided ? "filled" : "optional" };
     const isWork = c.kind === "work_session";
-    const instruction = (isWork ? workPrompt : reviewPrompt)(requiredEmpty, second, facts.investigation?.scope);
+    const instruction = (isWork ? workPrompt : reviewPrompt)(requiredEmpty, second, facts.investigation?.scope) +
+      (isWork && facts.timeline?.resultPlacement ? placementPrompt : "");
     const base = Buffer.byteLength(instruction) + maxOutputTokens + 512;
     const room = p.contextTokens - base - packetCost(header);
     if (room <= 0) throw new ReviewCapacity("审核上下文不足以容纳本单的时段和历史摘要，请管理员调高审核预算");
@@ -370,7 +374,7 @@ export class ReviewEngine {
     const validate = (raw: string, { group, packet }: typeof prepared[number]) => {
       const reading = validateReading(raw, group, claims, packet, isWork, refs);
       if (isWork) checkResultField(reading, requiredEmpty);
-      return verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds, claim);
+      return verifyNarrative(verifyScope(reading, facts.investigation?.scope), isWork, facts.seconds, claim, facts.commitClock);
     };
     const keys = prepared.map((v,i) => checkpointKey(c, provider.configurationVersion, model, instruction, v.content, i));
     const cached = await readCheckpoints(this.db, c.organizationId, keys);
@@ -422,7 +426,12 @@ export class ReviewEngine {
           }).where(eq(reviewUsage.id, id));
           raw = payload.content;
           const canonical = isWork ? decodeWorkResponse(raw, packet, refs, repair?.retained) : raw;
-          results.push(validate(canonical, request));
+          const assessed = validate(canonical, request);
+          if (!turn && isWork && needsPlacementCheck(assessed.explanation, facts.timeline?.resultPlacement)) {
+            correction = "\n上轮遗漏工作结果归属核对。请明确对比两栏并独立判断，确认相符、可能填反或无法判断均可，说明依据。";
+            continue;
+          }
+          results.push(assessed);
           await saveCheckpoint(this.db, c.organizationId, keys[index]!, canonical, p.checkpointHours);
           break;
         } catch (e) {
@@ -651,6 +660,7 @@ export class ReviewEngine {
       submittedAt: (work?.submittedAt ?? bill?.submittedAt ?? c.createdAt).toISOString(),
       tasks, progress, activityProof: investigation?.activity?.fingerprint,
       investigation: investigation?.log,
+      commitClock: work ? commitClock(work, owner.timezone, investigation?.log.github?.named) : undefined,
       scopeKey: investigation?.scopeKey,
       discoveryProof: work && discovery && !discovery.weak && investigation?.scopeKey
         ? digest([org, work.membershipId, work.id, work.version, work.startAt, work.endAt, investigation.scopeKey, discovery.fingerprint])
@@ -724,7 +734,11 @@ export class ReviewEngine {
       investigation: investigation ? { ...investigation.log, tools: undefined, planner: undefined, github: gh ? { ...gh, commits: undefined } : undefined } : undefined,
       scopeKey: undefined, discoveryProof: undefined, inlineProof: undefined, materials: undefined, receipt: undefined,
     };
-    let first = await this.inspect(c, p, provider, claim, context, readings, progress);
+    const fields = work ? [
+      { field:"申报", text:safeText(work.content) }, { field:"工作结果", text:safeText(work.result) },
+      { field:"阻塞", text:safeText(work.blockers) }, { field:"下一步", text:safeText(work.nextStep) },
+    ] : undefined;
+    let first = await this.inspect(c, p, provider, claim, context, readings, progress, fields);
     const flags = Array.isArray(work?.anomalyFlags) ? work.anomalyFlags : [];
     const hard = !!(repeated || (timeline && needsHumanTimeCheck(timeline)) ||
       flags.some(f => f !== "gross_duration_over_16_hours"));
@@ -742,7 +756,7 @@ export class ReviewEngine {
       (verifiedCode && (noChecks || gh?.pace?.patchGaps)) || work && work.netSeconds >= p.workReviewMinutes * 60 ||
       readings.every(r => r.weak) || !first.every(supports) || first.some(r => r.checks.some(v => v.status === "unknown")));
     let second = first.length && needsIndependentPass
-      ? await this.inspect(c, p, provider, claim, context, readings, progress, true)
+      ? await this.inspect(c, p, provider, claim, context, readings, progress, fields, true)
       : [];
     const eligible = gh?.commits.filter(c => c.strong || c.corroborated)
       .map(c => "GitHub 提交 " + c.sha.slice(0,12)) ?? [];
@@ -766,8 +780,8 @@ export class ReviewEngine {
       // Only one additional pair, using previously unexamined locations.
       // Both passes re-read the originals without seeing each other's votes.
       const focused = { ...context, focusedCheck };
-      first = await this.inspect(c, p, provider, claim, focused, readings, progress);
-      second = await this.inspect(c, p, provider, claim, focused, readings, progress, true);
+      first = await this.inspect(c, p, provider, claim, focused, readings, progress, fields);
+      second = await this.inspect(c, p, provider, claim, focused, readings, progress, fields, true);
     }
     let verdict = "manual",
       reason = "核验未完成，请查看各项核对结果。";
@@ -960,6 +974,15 @@ export class ReviewEngine {
     }
     if (work && receipt && !reason.includes("合并邮件") && !reason.includes("合并通知"))
       reason = "已核对同一封邮件包含 " + receipt.count + " 条通知，共用截图无需重传。" + reason;
+    if (work && verdict === "manual" && timeline?.resultPlacement) {
+      const { start, otherStart } = timeline.resultPlacement;
+      reason = start + " 与 " + otherStart + " 两条工时的结果栏分别对应另一条的工作。请先确认是否填反，或是否存在跨时段延续。" + reason;
+    }
+    if (work && facts.commitClock && (facts.commitClock.before || facts.commitClock.after) &&
+        (verdict === "manual" || correction?.code === "duration" || correction?.code === "evidence")) {
+      const timing = facts.commitClock.description;
+      reason = verdict === "returned" ? reason.replace(/^(需补正 · [^。]+。)/u, "$1" + timing) : timing + reason;
+    }
     if (bill && verdict === "manual") {
       const detail = all[0] && describeFinding(all[0]);
       const scope = !p.expense ? "本单保留财务审批权限" :

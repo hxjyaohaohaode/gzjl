@@ -23,8 +23,28 @@ const commitSchema = z.object({
 });
 const checkSchema = z.object({
   total_count: z.int().nonnegative(),
-  check_runs: z.array(z.object({ conclusion: z.string().nullable() })),
+  check_runs: z.array(z.object({ conclusion: z.string().nullable(), name: z.string().optional(),
+    head_sha: z.string().optional(), app:z.object({slug:z.string().optional()}).nullish() })),
 });
+
+// Only disclose coarse check families. Names, log excerpts, URLs and raw
+// details are untrusted. Job success never implies a specific test passed.
+export function checkFamilies(checks: z.infer<typeof checkSchema>, sha: string) {
+  const groups = new Map<string,{passed:number;failed:number;other:number}>();
+  for (const run of checks.check_runs) {
+    if (run.app?.slug !== "github-actions" || run.head_sha !== sha || !run.name) continue;
+    const name = run.name.slice(0,180);
+    const family = /playwright|browser|e2e|浏览器/i.test(name) ? "浏览器" :
+      /\bapi\b|后端|接口/i.test(name) ? "接口" : /\bweb\b|前端/i.test(name) ? "前端" :
+      /依赖|dependencies|audit/i.test(name) ? "依赖" : /lint|静态|typecheck/i.test(name) ? "静态检查" : "其他";
+    const bucket = groups.get(family) ?? {passed:0,failed:0,other:0};
+    if (run.conclusion === "success") bucket.passed++;
+    else if (run.conclusion === "failure" || run.conclusion === "timed_out") bucket.failed++;
+    else bucket.other++;
+    groups.set(family,bucket);
+  }
+  return [...groups].map(([family,counts])=>({family,...counts}));
+}
 
 export async function authorizedBinding(
   db: Pick<Database, "select">,
@@ -147,6 +167,8 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
   recordFiles?.(files.map(f => ({ path: maskEvidence(f.filename).slice(0, 200), status: f.status,
     additions: f.additions, deletions: f.deletions, patchRead: !!f.patch })));
   const checks = checkSchema.parse(await get(path + "/check-runs?per_page=100"));
+  if (checks.check_runs.some(r => r.head_sha && r.head_sha !== row.sha))
+    throw new MaterialUnavailable("检查记录与提交版本不符，暂不用于核验");
   const passed = checks.check_runs.filter(c => c.conclusion === "success").length;
   const merge = (row.parents?.length ?? 0) > 1;
   const reviewed = complete && checks.total_count === checks.check_runs.length;
@@ -156,7 +178,9 @@ export async function inspectCommit(get: RepositoryReader, actor: Actor, entry: 
   // This is weaker than passing CI and requires independent adjudication.
   const corroborated = reviewed && !metrics.patchGaps && !merge && entry.committedInWindow && checks.total_count === 0 &&
     metrics.matches.length > 0 && metrics.substantive > 0 && metrics.inspected + metrics.generated === files.length;
-  return { ...entry, ...metrics, locations, passed, checks: checks.total_count, merge, reviewed, strong, corroborated };
+  const families = checkFamilies(checks, row.sha);
+  return { ...entry, ...metrics, locations, passed, checks: checks.total_count, merge, reviewed, strong, corroborated,
+    ...(families.length ? { families } : {}) };
 }
 export type ChangeSummary = Awaited<ReturnType<typeof inspectCommit>>;
 

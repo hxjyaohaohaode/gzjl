@@ -1,4 +1,5 @@
 import { imageContext } from "./image-context.js";
+import type { CommitClock } from "./commit-clock.js";
 import { z } from "zod";
 import { MaterialUnavailable } from "./material-unavailable.js";
 import type { Reading } from "./evidence.js";
@@ -17,7 +18,7 @@ export function verifyScope(result: Result, scope?: string) {
 
 // Keep arithmetic outside generated prose. A model may conflate a daily
 // aggregate with the current claim even when both inputs are correct.
-export function verifyNarrative(result: Result, work: boolean, netSeconds?: number, original = "") {
+export function verifyNarrative(result: Result, work: boolean, netSeconds?: number, original = "", clock?: CommitClock) {
   const parts = [result.explanation, result.nextStep, result.alternative, ...(result.tasks ?? []).map(t => t.reason)];
   const normalize = (s: string) => s.normalize("NFKC").replace(/[\s\p{P}]/gu, "");
   if (work) {
@@ -26,6 +27,14 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
     const duration = /(?<![\d.])(?=\d)(?:(\d{1,12}(?:\.\d{1,9})?)\s*小时\s*)?(?:(\d+(?:\.\d+)?)\s*分(?:钟|(?=\s*\d+\s*秒))\s*)?(?:(\d+(?:\.\d+)?)\s*秒(?:钟)?)?/gu;
     const source = [original, ...result.checks.map(c => c.quote)].join("\n").normalize("NFKC").replace(/[ \t]/gu, "");
     for (const raw of parts) {
+      // Calendar relations can be false even when the adjacent MM/DD is
+      // correct. Never patch a model's reasoning or accept its inferred date.
+      if (clock && /(?:次日|翌日|隔天|第二天|次天|次晚|前一[天日]|前日|头一天|昨天|明天|同日|当天|当日|次晨|当晚)/u.test(raw) &&
+          /(?:GitHub|版本|提交|推送|申报时段|当班|编写|创作|\d{1,2}[/月]\d{1,2})/iu.test(raw))
+        throw new InvalidAssessment("版本日期请使用系统对照，只写申报时段内、开始前或结束后。不要自行推断相对日期");
+      if (clock && /(?:GitHub|版本|提交|推送|申报时段|当班|编写)/iu.test(raw) &&
+          /(?:\d{1,2}\s*月\s*\d{1,2}\s*[日号]|(?:^|[^\d.])(?:20\d{2}[-/])?(?:0?[1-9]|1[012])[-/](?:0?[1-9]|[12]\d|3[01])(?=\s*(?:日|号|晨|晚|早|下午|上午|\d{1,2}:))|[0-2]?\d[:：][0-5]\d)/u.test(raw.normalize("NFKC")))
+        throw new InvalidAssessment("版本日期和时刻由系统核算。请只描述改动与本次申报时段的关系");
       // Allow an exact technical setting from this case only, never a free
       // number, elapsed effort or a daily total disguised as a time setting.
       const line = raw.normalize("NFKC").replace(
@@ -53,7 +62,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v15-scoped-recheck";
+export const promptVersion = "review-v16-verified-clock";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -150,11 +159,15 @@ function spans(text: string) {
   return output;
 }
 
-export function claimReferences(claim: string) {
-  const lines = claim.split("\n").flatMap(line => {
+export function claimReferences(claim: string | { field:string; text:string }[]) {
+  const fields = typeof claim === "string" ? claim.split("\n").map(line => {
     const label = /^(工作结果|阻塞|下一步)=/.exec(line);
-    return spans(line.slice(label?.[0].length ?? 0)).map(text => ({ field: label?.[1] ?? "申报", text }));
-  });
+    return { field:label?.[1] ?? "申报", text:line.slice(label?.[0].length ?? 0) };
+  }) : claim;
+  // Preserve field ownership on every line. Embedded labels in submitted
+  // text can never switch the source field of a later claim.
+  const lines = fields.flatMap(({field,text}) => text.split(/\r?\n/).flatMap(line =>
+    spans(line).map(value => ({field,text:value}))));
   return lines.map((line, i) => ({ ref: "C" + (i + 1), ...line }));
 }
 

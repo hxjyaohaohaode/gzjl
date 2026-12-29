@@ -110,6 +110,7 @@ const concise = (d: ChangeSummary) => ({
   sha: d.sha, authored: d.authored, committed: d.committed, branches: d.branches,
   files: d.files, additions: d.additions, deletions: d.deletions, tests: d.tests, generated: d.generated,
   checks: d.checks, passed: d.passed, merge: d.merge, reviewed: d.reviewed,
+  ...(d.families ? { families:d.families } : {}),
 });
 
 // Only search texts fetched through the organization's approved readers.

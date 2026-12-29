@@ -45,6 +45,12 @@ export function commitExcerpts(row: ChangeSummary, repo: string | undefined) {
       " 个，缺失或不全的补丁 " + row.patchGaps + " 个。剔除格式和注释后 " + row.meaningfulLines +
       " 行变化。匹配词 " + (row.matches.join("、") || "无") },
   ];
+  if (row.families?.length) {
+    const summary = row.families.map(b => b.family + "通过 " + b.passed + "、失败 " + b.failed +
+      (b.other ? "、其他状态 " + b.other : "")).join("。");
+    parts.push({ at:at+" · 检查分组", text:"本版本 GitHub Actions 按任务名归类。" + summary +
+      "。仅说明对应检查任务的状态，不能推出某个用例的结果，也不能将其他检查失败归到本项工作。" });
+  }
   for (const d of row.dependencies ?? []) {
     parts.push({ at: at + " · 依赖版本 " + d.name,
       text: "package-lock.json 中 " + d.name + " 从 " + d.from + " 变为 " + d.to + "，仅核实版本变化，不证明审计或测试通过" });

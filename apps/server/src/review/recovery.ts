@@ -30,6 +30,7 @@ export function recoveryPlan(error: unknown, attempts: number, now: Date, policy
       /工作编号|工作清单|任务清单|任务编号|工作分项|关联|复用/.test(error.hint) ? "部分工作项没有关联到对应的原件依据，本轮结论未采纳" :
       /不存在|不在本包|位置或原文/.test(error.hint) ? "模型引用的位置在本轮原件中找不到，本轮结论未采纳" :
       /片段|引用|任务清单|工作编号|漏核材料|refs/.test(error.hint) ? "模型的证据引用字段不符合原件定位要求，尚未形成结论" :
+      /版本日期/.test(error.hint) ? "模型自行推断了提交日期，系统将按原始时间重新核对" :
       /时长|时间|净时/.test(error.hint) ? "模型描述的时长未通过原单复算，已拦截该结论" :
       "模型返回的审核字段不符合完整性要求，尚未形成结论";
     delay = Math.max(delay, policy.invalidWaitMinutes * 60);

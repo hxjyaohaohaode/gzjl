@@ -10,6 +10,11 @@ const pair = z.array(z.object({
   tasks: z.array(z.object({ref:z.string(),status:z.enum(["unknown","supports"])})).optional(),
 })).length(2);
 const subjects = z.array(z.object({ref:z.string(),text:z.string()}));
+const clock = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
+const matchedResults = z.object({
+  timeline:z.object({resultPlacement:z.object({start:clock,otherStart:clock})}),
+  submission:z.object({工作内容:z.string().trim().min(1),工作结果:z.string().trim().min(1)}),
+});
 const timing = z.object({
   context: z.object({start:z.iso.datetime(),end:z.iso.datetime(),timezone:z.string()}),
   seconds: z.int().positive(),
@@ -24,6 +29,15 @@ const shared = z.object({
 });
 
 export function reviewFocus(facts: Record<string,unknown>, findings: unknown) {
+  const placement = matchedResults.safeParse(facts);
+  if (placement.success && !facts.serviceIncident && facts.reviewFinishedAt) {
+    const { start,otherStart } = placement.data.timeline.resultPlacement;
+    if (start !== otherStart) return {
+      verified: "核验时，本人 " + start + " 这一单的结果与 " + otherStart + " 那一单的工作内容相符，另一单的结果也对应本单。",
+      question: "请先核对 " + start + " 和 " + otherStart + " 两单的工作结果是否填反。",
+      action: "对照两单的工作内容与工作结果。若确为延续工作，核实衔接即可。若填反，只需在对应原单调整结果栏，无需重复提交材料。",
+    };
+  }
   if (facts.serviceIncident || facts.repeated || !facts.reviewFinishedAt ||
       facts.read !== facts.expected || !facts.read) return;
   const votes = pair.safeParse(findings);
