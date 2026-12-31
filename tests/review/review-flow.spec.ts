@@ -530,3 +530,47 @@ test("acknowledgements stay synced across reload without a provider, a report li
   await expect(page.locator(".ai-chat-answer")).toHaveCount(2);
   expect((await (await page.request.get("/__acceptance/ai-provider-calls")).json()).items).toEqual([]);
 });
+
+test("a reviewer can confirm a text-only handoff from the manual queue on mobile and desktop", async ({page,browser},info)=>{
+  await login(page,"owner@acceptance.test");
+  const path="/api/review/policy";
+  const original=await (await page.request.get(path)).json();
+  const setPolicy=async (mode:string)=>{
+    const {generation}=await (await page.request.get(path)).json();
+    const csrf=(await (await page.request.get("/api/auth/csrf")).json()).csrfToken;
+    const res=await page.request.put(path,{headers:{"x-csrf-token":csrf},data:{generation,policy:{...original.policy,mode}}});
+    expect(res.ok(),await res.text()).toBeTruthy();
+  };
+  const ctx=await browser.newContext({baseURL:liveOrigin,viewport:{width:390,height:844},timezoneId:"Asia/Shanghai"});
+  try {
+    const email="manual-confirmation@acceptance.test";
+    const invitation=await change(page.request,"/api/organization/invitations",{displayName:"工时确认验收员",email,deliveryMode:"manual",orgUnitId:null});
+    const member=await ctx.newPage();
+    const token=new URLSearchParams(new URL(invitation.manualLink).hash.slice(1)).get("token");
+    await change(member.request,"/api/auth/invitations/accept",{token,password});
+    await login(member,email);
+    for(const [index,width] of [390,1440].entries()){
+      await setPolicy("shadow");
+      await page.setViewportSize({width,height:900});
+      const end=Date.now()-1800000-index*7200000;
+      const {session}=await change(member.request,"/api/work-sessions",{source:"manual",content:"逐项确认交接清单并标注结果",
+        result:"已向对方确认漏项并更新清单",timezone:"Asia/Shanghai",startAt:new Date(end-3600000).toISOString(),
+        endAt:new Date(end).toISOString(),breaks:[]});
+      await change(member.request,"/api/work-sessions/"+session.id+"/submit",{expectedVersion:session.version});
+      await setPolicy("off");
+      await page.goto("/approvals/recheck");
+      const row=page.locator("details.rv-case").filter({hasText:"工时确认验收员"});
+      await expect(row).toHaveCount(1);
+      await row.locator("summary").first().click();
+      await row.getByRole("button",{name:"复核通过"}).click();
+      await page.getByRole("button",{name:"确认通过",exact:true}).click();
+      await expect(row).toHaveCount(0);
+      const facts=await (await member.request.get("/api/work-facts/"+session.id)).json();
+      expect(facts.session).toMatchObject({id:session.id,approvalStatus:"approved",content:session.content});
+      await page.screenshot({path:info.outputPath("text-only-approved-"+width+".png")});
+    }
+  } finally {
+    await ctx.close();
+    await setPolicy(original.policy.mode);
+  }
+});

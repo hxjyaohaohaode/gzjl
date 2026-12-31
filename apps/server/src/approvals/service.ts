@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
-import { enqueue, currentCase, resolveCase, validateResolution, type Automatic, evidenceFor, evidenceFingerprint } from "../review/lifecycle.js";
+import { enqueue, currentCase, resolveCase, validateResolution, type Automatic } from "../review/lifecycle.js";
 import type { Database } from "@workbench/db";
 import {
   approvalActions,
@@ -172,6 +172,8 @@ export class ApprovalService {
         and(
           eq(approvalRequests.id, requestId),
           eq(approvalRequests.organizationId, actor.organizationId),
+          eq(workSessions.organizationId, actor.organizationId),
+          ne(workSessions.membershipId, actor.membershipId),
           eq(workSessions.recordKind, "fact"),
         ),
       )
@@ -216,13 +218,16 @@ export class ApprovalService {
       if(!locked) throw new ApprovalConflictError();
       let row=await currentCase(tx,actor.organizationId,"work_session",locked.id);
       if(!row && !restore && !automatic) row=await enqueue(tx,"work_session",locked,requestId,true);
-      if(!row||row.requestId!==requestId)throw new ApprovalConflictError();
-      // Use the same evidence snapshot under the work lock for manual and
-      // automatic decisions. A verified immutable discovery can stand in for an attachment.
-      const verifiedReference = await validateResolution(tx,row,locked,restore,automatic);
-      const proof=await evidenceFor(tx,actor.organizationId,"work_session",locked.id);
-      if (decision === "approved" && !verifiedReference && !proof.some(r => r.status === "available" && ["management_only", "project_visible"].includes(r.visibility)))
-        throw new ApprovalConflictError("该记录缺少审核人可见且已完成核验的证据，请退回补充后再批准。");
+      if (!row || row.requestId !== requestId || row.membershipId !== locked.membershipId ||
+          (!restore && row.version !== locked.version) || (automatic && row.decision !== decision))
+        throw new ApprovalConflictError();
+      const { evidenceKey, visibleEvidenceCount, verifiedReference } =
+        await validateResolution(tx, row, locked, restore, automatic);
+      if (automatic && decision === "approved" && !verifiedReference && !visibleEvidenceCount)
+        throw new ApprovalConflictError("自动批准所需的核验依据已不可用，保留原单供审核员确认。");
+      const confirmation = !automatic && decision === "approved"
+        ? { manualConfirmation: true, visibleEvidenceCount }
+        : {};
       if(restore||decision==="approved"){
         const [closed] = await tx.select({ id: payPeriods.id }).from(payPeriods)
           .where(closedPeriodOverlap(actor.organizationId, locked.startAt, locked.endAt)).limit(1);
@@ -249,6 +254,10 @@ export class ApprovalService {
         .where(
           and(
             eq(approvalRequests.id, requestId),
+            eq(approvalRequests.organizationId, actor.organizationId),
+            eq(approvalRequests.entityId, locked.id),
+            eq(approvalRequests.requestedBy, reviewable.request.requestedBy),
+            or(isNull(approvalRequests.assignedReviewerId), eq(approvalRequests.assignedReviewerId, actor.membershipId)),
             eq(approvalRequests.status, restore?"returned":"pending"),
           ),
         )
@@ -290,7 +299,7 @@ export class ApprovalService {
         activeRequest=replacement!;
         await enqueue(tx,"work_session",session,activeRequest.id,true);
       }
-      await resolveCase(tx,session,{...row,evidenceKey:evidenceFingerprint(proof)},options.resume?"restored":decision,reason??"",!!automatic);
+      await resolveCase(tx,session,{...row,evidenceKey},options.resume?"restored":decision,reason??"",!!automatic);
       if(options.resume){
         // The replacement stays under human control even when automatic review is enabled.
         await tx.update(reviewCases).set({state:"manual"}).where(eq(reviewCases.requestId,activeRequest.id));
@@ -305,7 +314,7 @@ export class ApprovalService {
       await tx.insert(approvalActions).values({
         approvalRequestId: request.id,
         actorMembershipId: human, automationCaseId:automatic?.caseId,
-        action: options.resume?"cancelled":decision, metadata:{replacement:activeRequest.id,restore},
+        action: options.resume?"cancelled":decision, metadata:{replacement:activeRequest.id,restore,...confirmation},
         reason,
         beforeSnapshot,
         afterSnapshot,
@@ -317,7 +326,7 @@ export class ApprovalService {
         entityType: "approval_request",
         entityId: request.id,
         before: { request: reviewable.request, session: beforeSnapshot },
-        after: { request, session: afterSnapshot },
+        after: { request, session: afterSnapshot, ...confirmation },
         reason,
       });
       await tx.insert(outboxEvents).values({

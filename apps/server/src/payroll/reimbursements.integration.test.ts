@@ -832,6 +832,41 @@ it.each([0.98, 0.52])("uses the submitted screenshot without a repository and ve
   expect(event!.reason).not.toMatch(/分支|GitHub/i);
 });
 
+it.each([true,false])("rechecks a missed execution record once and requires actual feedback, present=%s", async measured => {
+  const { db, employee, reviewer } = await fixture();
+  const { organizationId, membershipId } = employee;
+  await db.insert(reviewPolicies).values({organizationId,membershipId:reviewer.membershipId,generation:1,
+    policy:{mode:"active",rollout:100,approve:true,requireResult:true,returnMissing:true}});
+  const [work] = await db.insert(workSessions).values({organizationId,membershipId,startAt:new Date("2026-09-08T04:00Z"),
+    endAt:new Date("2026-09-08T05:00Z"),timezone:"UTC",grossSeconds:3600,netSeconds:3600,source:"manual",
+    content:"排查订单导出字段错位",result:"订单导出表头顺序已修正",visibility:"management_only"}).returning();
+  await checkedDocument(db, employee, "work_session", work!.id, "订单导出回归记录");
+  const [proof] = await db.select().from(attachments);
+  const parts = ["订单导出调整前：空值时会错位", "订单导出调整后：列按字段名映射",
+    measured ? "订单导出回归测试 36/36 通过，空值行列顺序正确" : "计划随后检查所有列的顺序"]
+    .map((text,i)=>({ at:"文本第 "+(i+1)+" 段",text }));
+  await db.update(evidenceReadings).set({reading:{id:proof!.id,version:proof!.version,source:"附件正文或识别结果",
+    weak:true,parts,fingerprint:digest(parts)}});
+  await new WorkSessionService(db).submit(employee,work!.id,work!.version);
+  const rounds:boolean[]=[];
+  const model:typeof fetch=async (_url,init)=>{
+    const request=JSON.parse(String(init!.body));
+    if(request.tools) return Response.json({choices:[{message:{tool_calls:[]}}]});
+    const packet=JSON.parse(request.messages[1].content);
+    rounds.push(!!packet.facts.focusedCheck);
+    const ids=rounds.length===1?["M1.1"]:["M1.2","M1.3"];
+    const content=JSON.stringify({claimRef:"C1",outcome:"verified",workload:"consistent",gapTaskRef:null,
+      tasks:[{ref:"T1",status:"supports",reason:"列映射和空值表现可定位",evidence:ids.map(ref=>({ref,status:"supports"}))}],
+      background:[],explanation:"按字段名映射后，空值行的表头和列位置一致。",nextStep:""});
+    return Response.json({choices:[{message:{content},finish_reason:"stop"}],usage:{prompt_tokens:95,completion_tokens:60}});
+  };
+  await new ReviewEngine(db,reviewConfig(),model,afterWindow).tick();
+  const [event]=await db.select().from(reviewCases);
+  expect(event,JSON.stringify(event)).toMatchObject({state:measured?"approved":"manual"});
+  expect(rounds).toEqual(measured?[false,false,true]:[false,false]);
+  expect(await db.select().from(workSessions)).toMatchObject([{id:work!.id,approvalStatus:measured?"approved":"pending_review"}]);
+});
+
 it("returns only the current original when both readers locate swapped results despite a separate effort doubt", async () => {
   const { db, employee, reviewer } = await fixture();
   const { organizationId, membershipId } = employee;

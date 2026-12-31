@@ -3,7 +3,8 @@ import { reviewPolicySchema } from "@workbench/shared";
 import { changeTimeline, coveredTasks, requiresMoreThanCode, taskList, verifiedCorrection } from "./workload.js";
 import { submittedGitMarkers } from "./submitted-references.js";
 import { meetingContext, sourceScope } from "./investigation.js";
-import { confirmedTextFiles, needsHumanTimeCheck } from "./adjudication.js";
+import { needsHumanTimeCheck } from "./adjudication.js";
+import { textProof } from "./artifact-review.js";
 import { InvalidAssessment, verifyNarrative, type Result } from "./assessment.js";
 import { recoveryPlan, ReviewCapacity } from "./recovery.js";
 import { checkpointKey } from "./checkpoints.js";
@@ -88,7 +89,7 @@ it("validates two separate artifact facts instead of counting a pasted text twic
     {at:"文本第 2 段",text:"PASS 订单导出完成 文件名 orders.csv 列顺序验证通过，二次导出结果一致"}];
   const file={id:"f",version:1,weak:true,source:"附件正文或识别结果",fingerprint:"hash",parts};
   const a={...answer,checks:parts.map(p=>({id:"f",at:p.at,quote:p.text,status:"supports" as const}))};
-  const check=(item:typeof file)=>confirmedTextFiles([item],[a],[a],"订单导出","列顺序验证通过");
+  const check=(item:typeof file)=>textProof([item],[a],[a],"订单导出","列顺序验证通过").ids;
   expect(check(file)).toEqual(["f"]);
   expect(check({...file,source:"本人提供的文字"})).toEqual([]);
   expect(check({...file,parts:parts.slice(0,1)})).toEqual([]);

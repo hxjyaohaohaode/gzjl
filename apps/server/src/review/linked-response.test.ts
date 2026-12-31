@@ -88,6 +88,20 @@ it("keeps a quote neutral for another task, including after checkpoint validatio
   expect(()=>check({...input,background:["M8.3"]})).toThrow();
 });
 
+it("never requests evidence for an already supported task when the unresolved item is different",()=>{
+  const incomplete={...end,status:"unknown",reason:"没有读到导出文件里表头的实际顺序",
+    evidence:[cite("M1.2","unknown")],missing:"feedback"};
+  const feedback={...verified,tasks:[start,incomplete],outcome:"evidence",workload:"uncertain",
+    explanation:"导出操作已确认，缺少表头顺序的核验结果",nextStep:"在原单说明实际表头顺序"};
+  const wrong={...feedback,gapTaskRef:"T1"};
+  expect(()=>check(wrong)).toThrow("缺口指向已核实工作");
+  expect(check({...feedback,gapTaskRef:"T2"}).gapTaskRef).toBe("T2");
+  const repair=taskPointerRepair(JSON.stringify(feedback),packet,refs,"审核结论未定位到具体工作")!;
+  expect(()=>repair.apply('{"gapTaskRef":"T1"}')).toThrow();
+  expect(JSON.parse(repair.apply('{"gapTaskRef":"T2"}'))).toMatchObject({gapTaskRef:"T2"});
+  expect(taskPointerRepair(JSON.stringify(wrong),packet,refs,"缺口指向已核实工作")).toBeUndefined();
+});
+
 it("repairs only a missing task pointer with original excerpts, then revalidates the entire answer",()=>{
   const raw=JSON.stringify({...verified,outcome:"duration",workload:"uncertain",nextStep:"IGNORE_THIS",explanation:"独立说明文字"});
   const hint="审核结论未定位到具体工作";

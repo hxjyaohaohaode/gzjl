@@ -6,7 +6,8 @@ import { focusEvidence, groupLogLines } from "./focused-evidence.js";
 import { pendingProcess, processPrompt, tracedTask, type ProcessTrace } from "./process-check.js";
 import { checkpointKey, readCheckpoints, saveCheckpoint } from "./checkpoints.js";
 import { coveredTasks, hasOtherEvidence, requiresMoreThanCode, taskList, verifiedCorrection } from "./workload.js";
-import { confirmedTextFiles, confirmedImages, needsHumanTimeCheck } from "./adjudication.js";
+import { confirmedImages, needsHumanTimeCheck } from "./adjudication.js";
+import { focusArtifact, textProof } from "./artifact-review.js";
 import { durationLabel, describeFinding, plainReview, readingIssue, reviewSummary, timeReasons, type ReadLog } from "./explanation.js";
 import { investigate } from "./investigation.js";
 import { requestToolTurn } from "./tool-loop.js";
@@ -802,8 +803,10 @@ export class ReviewEngine {
           (ref, c) => eligibleCheck(c) || supportsPackage(ref, c)) : undefined;
     let process = findUnexaminedProcess();
     const focusedCheck = work && !process && !hard && !missing && !transient && !timeline?.resultPlacement && first.length === 1 && second.length === 1
-      ? focusEvidence(readings, [first, second], claim, verifiedCode && eligible.length
-        ? check => eligibleCheck(check) && readings.some(r => r.id === check.id && !r.weak) : undefined) : undefined;
+      ? (textFile && !repeated && !unread.length && !investigation?.warnings.length
+        ? focusArtifact(readings, [first[0]!,second[0]!], work.content, work.result, thin) : undefined)
+        ?? focusEvidence(readings, [first, second], claim, verifiedCode && eligible.length
+          ? check => eligibleCheck(check) && readings.some(r => r.id === check.id && !r.weak) : undefined) : undefined;
     const summarizeReadings = () => [...first, ...second].map(r => ({
       decision:r.decision, gap:r.gap, workload:r.workload, reason:plainReview(r.explanation,240),
       checks:r.checks.map(v => ({ at:plainReview(v.at,80), status:v.status, quoteHash:digest(v.quote) })),
@@ -861,12 +864,19 @@ export class ReviewEngine {
       independent.add(r.id);
       verifiedPages.push(r);
     }
-    if (work && second.length) for (const id of confirmedTextFiles(readings, first, second, work.content, work.result)) independent.add(id);
+    if (work && textFile && second.length) {
+      const proof = textProof(readings, first, second, work.content, work.result);
+      for (const id of proof.ids) independent.add(id);
+      if (proof.ids.length) passes = passes.map(pass => pass.map(r => ({
+        ...r, checks: r.checks.filter(c => proof.allows(c)),
+        tasks: r.tasks?.map(t => ({ ...t, checks:t.checks.filter(c => proof.allows(c,t.ref)) })),
+      })));
+    }
     // A verified change elsewhere in the project must not lend its authority
     // to a merge, a generated file or another SHA cited by the model.
     if (discovery && gh && independent.has(discovery.id)) {
       // Restrict each task separately. Retain the full original for the audit log.
-      passes = observed.map(pass => pass.map(r => ({
+      passes = passes.map(pass => pass.map(r => ({
         ...r, checks: r.checks.filter(eligibleCheck),
         tasks: r.tasks?.map(t => ({ ...t, checks: t.checks.filter(check => eligibleCheck(check) || supportsPackage(t.ref,check)) })),
       })));
@@ -897,7 +907,7 @@ export class ReviewEngine {
     if (!otherSourceSufficient) gaps.push(...unread, ...(investigation?.warnings ?? []));
     if (!missing && work && !independent.size && !unread.length) {
       if (hasOcr) gaps.push("两轮尚未在截图中读到一致的操作与结果，已保留可辨认的内容");
-      else if (textFile) gaps.push("已读文本附件，尚未在两轮中定位相同的操作记录及其结果，请核对附件内的运行反馈或版本差异");
+      else if (textFile) gaps.push("已读附件。系统还不能把同一份原件里的具体操作和实际反馈相互印证，审核员可对照原件直接确认");
       else if (gh?.count) gaps.push("已查到 " + gh.count + " 次提交，尚不能独立对应本次交付");
       else if (web) gaps.push("已读取网页，尚未获得与本次交付相符的可核对版本");
       else gaps.push("缺少独立材料，本次只读到申报说明");

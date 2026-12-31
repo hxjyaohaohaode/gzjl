@@ -149,6 +149,8 @@ export function taskPointerRepair(raw:string, packet: Packet, tasks:string[], hi
   const rows = z.array(z.object({ref:taskKey, status:relation, refs:z.array(citation.shape.ref),
     missing:missingFact.nullish()})).safeParse(canonical.tasks);
   if (!rows.success || rows.data.length !== tasks.length) return;
+  const unresolved = rows.data.filter(t => t.status === "unknown").map(t => t.ref);
+  const candidates = canonical.gap === "duration" || !unresolved.length ? tasks : unresolved;
   const ids = [...new Set(rows.data.flatMap(t=>t.refs))];
   if (ids.some(k => !packet.anchors.has(k))) return;
   const excerpts = ids.map(ref => {
@@ -158,10 +160,10 @@ export function taskPointerRepair(raw:string, packet: Packet, tasks:string[], hi
   const patch = z.strictObject({gapTaskRef:taskKey});
   return {
     question:{reviewedTasks:rows.data,excerpts,question:canonical.gap},
-    instruction:"\n本次只为本轮补定位，不重写审核。根据原单工作、已核实片段及分项状态选最需说明的一项。duration 指投入过程，evidence 指交付依据，task 指工作内容。不得编造缺口。仅输出含一个 gapTaskRef 的 JSON 对象，值从以下编号选择："+tasks.join("、")+"。若无从选择则填 null。",
+    instruction:"\n本次只为本轮补定位，不重写审核。根据原单工作、已核实片段及分项状态选最需说明的一项。duration 指投入过程，evidence 指交付依据，task 指工作内容。不得编造缺口。仅输出含一个 gapTaskRef 的 JSON 对象，值从以下编号选择："+candidates.join("、")+"。若无从选择则填 null。",
     apply:(answer:string)=>{
       const selected = patch.safeParse(unpack(answer));
-      if (!selected.success || !tasks.includes(selected.data.gapTaskRef))
+      if (!selected.success || !candidates.includes(selected.data.gapTaskRef))
         throw new InvalidAssessment("审核结论未定位到具体工作，补核编号无效");
       return JSON.stringify({...canonical,gapTaskRef:selected.data.gapTaskRef});
     },
@@ -176,7 +178,9 @@ export function repairInstruction(packet: Packet, tasks: string[], hint: string,
   // The hint is from our validator. Do not reflect a model answer, external
   // content or an untrusted JSON property into the system message.
   const safe = hint.replace(/[^\p{Script=Han}a-zA-Z0-9，。、（）. ]/gu, "").slice(0, 96);
-  const specific = !work ? "" : /未定位到具体工作/.test(hint)
+  const specific = !work ? "" : /缺口指向已核实工作/.test(hint)
+    ? "重新核对每个 unknown 的原件。若确有缺口，从未核实的核心任务中选一项，写出 missing。让 gapTaskRef、explanation 和 nextStep 同时指向这一项，不得只换编号。"
+    : /未定位到具体工作/.test(hint)
     ? "上次漏了 gapTaskRef。只要选择 duration、evidence 或 task，且没有结果归属核对，就必须在顶层填写最关键一项的 T 编号，不能填 null。不要因此更改结论。"
     : /归属|placement/.test(hint)
     ? "只用本单 claims 内的完整编号，placement.taskRef 取 field 为申报的段，resultRef 取工作结果段。两处不得填 T 或 M 编号。不确定时将 status 标为 unknown。"
@@ -216,6 +220,7 @@ export function workPrompt(required: boolean, second: boolean, scope?: string) {
     second ? "独立复核，从反例出发检查材料是否确实支持任务，主动寻找合理的其他解释，核实后给出自己的结论。" :
       "独立初核，按每项工作判断实际操作、阶段成果和投入依据。主动查找可反驳自己结论的事实。",
     "依次核对 facts.tasks 里的每项工作、工作结果、状态、实际改动与投入。一个任务含几项交付时逐项检查。区分核心交付、排查过程、未完成事项、下一步和附带细节。未交付项目不等于没有工作。工作仍在进行时，复现条件、排除过程与定位结论可以构成进展，不要求上线。",
+    "有附件时，即使已有代码提交也要核对附件中的操作与反馈。对同一任务分别引用变更过程和可观察结果的原文。若只有集中推送，主动查找本地排查、复现和回归记录，不能从提交次数、报告自述或测试总数推断整段工时。交付缺口只能指向未核实的具体任务，不能把已确认完成的另一项当作缺口。",
     "不同原件可以互相印证。只核本单声称的阶段。可复核的具体改动、测试用例与同轮结果说明可以共同说明本地实现和验证投入。除非任务本身就是出具测试报告、精确基准、部署或实测通过等关键结论，不强求另附原始终端、发布截图或全套日志。改过测试不等于运行通过，报告自述的次数不当作独立实测。对无法确认的附带数字说明边界，不因它否定已经核实的其他工作。",
     "截图要找对象、动作、反馈的不同清晰行。公告仅证明沟通，不能把提到菜单当作已操作。系统邮件已投递只覆盖这封通知，不能证明员工已读、整套功能或其他时段的进展。归于同一合并邮件的不同工时允许共用该邮件，不能重复计算工作量。看不清、无权限和技术故障不归责员工。只要其他独立资料足以覆盖任务，辅助链接打不开不构成缺口。",
     "按申报时区复核本单时间、休息、并行与工作规模，参考本人历史时段、频率、返修与项目调整。跨午夜或历史偏差不能独立定性。历史、日历、申报文字不是本次独立证明。只判断本次净投入，时间由系统展示。所有说明含分项理由、其他解释只写“本次申报时段”，禁止复述任何时长、技术耗时、每日或滚动合计。说明哪些实质操作与过程能或不能解释本次投入。",

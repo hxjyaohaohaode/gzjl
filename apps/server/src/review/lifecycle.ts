@@ -392,6 +392,13 @@ export async function validateResolution(
 ) {
   const materials = await evidenceFor(db, item.organizationId, row.kind, item.id);
   const key = evidenceFingerprint(materials);
+  // The snapshot is shared with the approval journal. Never include private
+  // files or re-read the attachments after validating a specific version.
+  const evidence = {
+    evidenceKey: key,
+    visibleEvidenceCount: materials.filter(m => m.status === "available" &&
+      (m.visibility === "management_only" || m.visibility === "project_visible")).length,
+  };
   if (
     restore &&
     ((row.state !== "returned" && row.state !== "appealed") ||
@@ -399,12 +406,9 @@ export async function validateResolution(
       key !== row.evidenceKey)
   )
     throw new ReviewConflict("原单或材料已有更改，请等待成员重提，不能覆盖新版本。");
-  if (!auto) {
-    if (materials.length || restore || row.kind !== "work_session" || key !== row.evidenceKey ||
-        row.membershipId !== item.membershipId || row.version !== item.version) return false;
-    const current = await policyFor(db, item.organizationId);
-    return current.generation === row.generation && verifiedDiscovery(db, row, item, current.policy);
-  }
+  // A reviewer can verify a fact off-platform. Only the automatic path
+  // depends on model settings and successful independent discovery.
+  if (!auto) return { ...evidence, verifiedReference: false };
   const { generation, policy } = await policyFor(db, item.organizationId);
   if (
     policy.mode !== "active" ||
@@ -530,7 +534,7 @@ export async function validateResolution(
     entityId: item.id,
     after: { caseId: row.id, generation, proof: auto.proof, modelVersion: auto.modelVersion },
   });
-  return verifiedLookup || !!verifiedInline || verifiedPages;
+  return { ...evidence, verifiedReference: verifiedLookup || !!verifiedInline || verifiedPages };
 }
 
 export async function workContext(

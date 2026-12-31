@@ -62,7 +62,7 @@ export function verifyNarrative(result: Result, work: boolean, netSeconds?: numb
   return result;
 }
 
-export const promptVersion = "review-v21-scoped-references";
+export const promptVersion = "review-v22-artifact-recheck";
 
 // Keep the wire contract flat. Only the server creates evidence identifiers,
 // resolves a selected span and binds it to an immutable source and location.
@@ -153,6 +153,10 @@ export function checkResultField(result: Result, requiredEmpty: boolean) {
   if (result.tasks?.length && (result.gap === "duration" || result.gap === "evidence" || result.gap === "task") &&
       !result.gapTaskRef && !result.placement)
     throw new InvalidAssessment("审核结论未定位到具体工作。请在 gapTaskRef 指明最需核对的核心工作编号");
+  if (!result.placement && (result.gap === "task" || result.gap === "evidence") &&
+      result.tasks?.some(t => t.status === "unknown") &&
+      result.tasks.some(t => t.ref === result.gapTaskRef && t.status === "supports"))
+    throw new InvalidAssessment("缺口指向已核实工作。gapTaskRef 应选尚未核实的核心工作，说明对应的实际缺口与补法");
   return result;
 }
 

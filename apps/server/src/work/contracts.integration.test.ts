@@ -18,7 +18,7 @@ import { WorkCorrectionService } from "./correction-service.js";
 import { WorkSessionService } from "./service.js";
 import { registerWorkRoutes } from "./routes.js";
 import { checkResultPlacement } from "../review/submission-integrity.js";
-import { reviewPolicies } from "@workbench/db/schema";
+import { approvalActions, auditLogs, reviewCases, reviewPolicies } from "@workbench/db/schema";
 
 const clients: PGlite[] = [];
 beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-09-22T12:00:00Z")); });
@@ -52,6 +52,62 @@ async function insertWork(db: Database, actor: AuthContext, changes: Partial<typ
     content: "真实工作记录", grossSeconds: 3600, netSeconds: 3600, ...changes }).returning();
   return session!;
 }
+
+it("lets an authorized reviewer approve the original text-only handoff without fabricating evidence", async () => {
+  const { db, reviewer, employee, other, work } = await fixture();
+  const organizationId = reviewer.organizationId;
+  await db.insert(reviewPolicies).values({ organizationId, membershipId: reviewer.membershipId,
+    generation: 1, policy: { mode: "active", rollout: 100, approve: true } });
+  const session = await insertWork(db, employee, { content: "复盘服务异常和邮件投递情况", result: "已确认重试时间" });
+  const submitted = await work.submit(employee, session.id, session.version);
+  const [row] = await db.update(reviewCases).set({ state: "manual", decision: "manual" })
+    .where(eq(reviewCases.entityId, session.id)).returning();
+  const approvals = new ApprovalService(db);
+  const approve = (actor: AuthContext, expectedVersion = submitted.version) =>
+    approvals.decide(actor, row!.requestId!, "approved", undefined, { expectedVersion });
+  await expect(approve({ ...employee, grants: reviewer.grants })).rejects.toThrow("审核范围");
+  await expect(approve(other)).rejects.toThrow("审核范围");
+  await expect(approve(reviewer, submitted.version - 1)).rejects.toThrow("已被处理");
+  const result = await approve(reviewer);
+  expect(result.session).toMatchObject({ id: session.id, content: session.content, result: session.result,
+    approvalStatus: "approved", version: submitted.version + 1 });
+  expect(await db.select().from(attachments)).toHaveLength(0);
+  expect(await db.select().from(reviewCases)).toMatchObject([{ id: row!.id, state: "approved", lease: null,
+    facts: { automation: false, recommendation: "manual", retryAt: null } }]);
+  await expect(approve(reviewer)).rejects.toThrow("已被处理");
+  const actions = await db.select().from(approvalActions).where(eq(approvalActions.action, "approved"));
+  expect(actions).toMatchObject([{ actorMembershipId: reviewer.membershipId, automationCaseId: null,
+    metadata: { manualConfirmation: true, visibleEvidenceCount: 0 } }]);
+  const audit = await db.select().from(auditLogs).where(eq(auditLogs.action, "approval.approved"));
+  expect(audit).toMatchObject([{ actorMembershipId: reviewer.membershipId,
+    after: { manualConfirmation: true, visibleEvidenceCount: 0 } }]);
+});
+
+it("restores an unchanged returned work record by human confirmation without a new attachment", async () => {
+  const { db, reviewer, employee, work } = await fixture();
+  await db.insert(reviewPolicies).values({ organizationId: reviewer.organizationId, membershipId: reviewer.membershipId,
+    generation: 1, policy: { mode: "active", rollout: 100, approve: true } });
+  const session = await insertWork(db, employee, { content: "与项目负责人同步进度并核对交接记录", result: "已通过电话确认交接结果" });
+  const submitted = await work.submit(employee, session.id, session.version);
+  const approvals = new ApprovalService(db);
+  const [request] = await db.select().from(approvalRequests).where(eq(approvalRequests.entityId, session.id));
+  const returned = await approvals.decide(reviewer, request!.id, "returned", "请核对交接记录",
+    { expectedVersion: submitted.version });
+  const restore = (expectedVersion: number, note?: string) =>
+    approvals.decide(reviewer, request!.id, "approved", note, { restore: true, expectedVersion });
+  await expect(restore(submitted.version, "已核对")).rejects.toThrow();
+  await expect(restore(returned.session.version)).rejects.toThrow();
+  const restored = await restore(returned.session.version, "已向接收方核对");
+  expect(restored.session).toMatchObject({ id: session.id, approvalStatus: "approved",
+    submissionStatus: "submitted", version: returned.session.version + 1 });
+  expect(await db.select().from(attachments)).toHaveLength(0);
+  expect(await db.select().from(approvalRequests)).toHaveLength(1);
+  const events = await db.select().from(approvalActions);
+  expect(events.map(e => e.action).sort()).toEqual(["approved", "returned", "submitted"]);
+  expect(events.find(e => e.action === "approved")).toMatchObject({ actorMembershipId: reviewer.membershipId,
+    metadata: { restore: true, manualConfirmation: true, visibleEvidenceCount: 0 } });
+  expect(await db.select().from(reviewCases)).toMatchObject([{ state: "approved", facts: { automation: false } }]);
+});
 
 async function payrollFixture() {
   const result = await fixture(); const { db, employee, reviewer } = result;
